@@ -33,6 +33,16 @@ macOS · Windows · Linux
   </tr>
 </table>
 
+## What's different in this fork
+
+This is a personal fork of [popovpsk/pawse](https://github.com/popovpsk/pawse) with a few extras:
+
+- **New spectrum styles:** Monstercat (flat-topped bars smoothed into hills), SoundCloud (thin bars with a reflection) and Dubstep Gutter (a mirrored ring around a disc that pulses with the kick).
+- **Spectrum quick menu in Cover view:** a small translucent panel (gear button on the left) to change style, colour (including Rainbow), height, smoothing and font live while music plays.
+- **Font picker:** in Settings → Appearance and in the quick menu, with each option drawn in its own font. Fonts are looked up by family name, so they need to be installed on the system (for example Figtree, JetBrains Mono, Share Tech Mono, VT323, Orbitron, Space Mono, IBM Plex Mono, Rajdhani, Major Mono Display).
+
+Build it the same way as upstream (see [Building from source](#building-from-source)). Turn off auto-update in Settings, or the updater will replace this build with the official release.
+
 ## Highlights
 
 - **Bit-perfect playback** — **exclusive output** on Windows and macOS, **native sample rate** on Linux, with automatic sample-rate / bit-depth matching and a live bit-perfect indicator.
