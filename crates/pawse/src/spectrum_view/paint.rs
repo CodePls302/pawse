@@ -27,6 +27,12 @@ const ANALYZER_PLOT: (f32, f32) = (34., 38.);
 const LABEL_PAD: f32 = 4.;
 const ANALYZER_GUTTER: f32 = 32.;
 const ANALYZER_RANGE: (f32, f32) = (-12., -96.);
+const MONSTERCAT_RANGE: (f32, f32) = (-14., -70.);
+const SOUNDCLOUD_RANGE: (f32, f32) = (-16., -72.);
+const GUTTER_RANGE: (f32, f32) = (-14., -68.);
+/// Bars cover this band; the outer octaves are mostly empty and would only
+/// add dead bars at the edges.
+const BAR_BAND: (f32, f32) = (32., 14_000.);
 const NOTES: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];
@@ -135,7 +141,7 @@ pub fn plot_width(style: SpectrumStyle, width: f32) -> f32 {
     match style {
         SpectrumStyle::Cover => width - COVER_STROKE,
         SpectrumStyle::Analyzer => width - ANALYZER_GUTTER,
-        SpectrumStyle::Silhouette | SpectrumStyle::Zones => width,
+        _ => width,
     }
 }
 
@@ -178,7 +184,7 @@ pub fn point_step(style: SpectrumStyle, plot_width: f32) -> f32 {
     match style {
         SpectrumStyle::Cover => 3.,
         SpectrumStyle::Silhouette => (plot_width / SILHOUETTE_POINTS).max(3.),
-        SpectrumStyle::Zones | SpectrumStyle::Analyzer => 2.,
+        _ => 2.,
     }
 }
 
@@ -188,6 +194,9 @@ fn range(style: SpectrumStyle) -> (f32, f32) {
         SpectrumStyle::Silhouette => SILHOUETTE_RANGE,
         SpectrumStyle::Zones => ZONES_RANGE,
         SpectrumStyle::Analyzer => ANALYZER_RANGE,
+        SpectrumStyle::Monstercat => MONSTERCAT_RANGE,
+        SpectrumStyle::SoundCloud => SOUNDCLOUD_RANGE,
+        SpectrumStyle::Gutter => GUTTER_RANGE,
     }
 }
 
@@ -208,6 +217,9 @@ fn plot(style: SpectrumStyle, width: f32, height: f32) -> Plot {
             width - ANALYZER_GUTTER,
             height - ANALYZER_PLOT.0 - ANALYZER_PLOT.1,
         ),
+        SpectrumStyle::Monstercat | SpectrumStyle::SoundCloud | SpectrumStyle::Gutter => {
+            (0., 0., width, height)
+        }
     };
     let (top_db, bottom_db) = range(style);
     Plot {
@@ -238,6 +250,9 @@ pub fn draw(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut
         SpectrumStyle::Silhouette => silhouette(frame, origin, plot, window, cx),
         SpectrumStyle::Zones => zones(frame, origin, plot, window, cx),
         SpectrumStyle::Analyzer => analyzer(frame, origin, plot, height, window, cx),
+        SpectrumStyle::Monstercat => monstercat(frame, origin, plot, window),
+        SpectrumStyle::SoundCloud => soundcloud(frame, origin, plot, window),
+        SpectrumStyle::Gutter => gutter(frame, origin, plot, window),
     }
 }
 
@@ -1032,10 +1047,241 @@ fn note(hz: f32) -> String {
     format!("{name}{}", midi.div_euclid(12) - 1)
 }
 
+// ---- bar styles: Monstercat, SoundCloud, Dubstep Gutter -------------------
+
+/// The spectrum folded into `count` bars across `BAR_BAND`, each 0..=1 of
+/// the style's range (the loudest point in the bar wins).
+fn bar_levels(frame: &Frame, plot: Plot, count: usize) -> Vec<f32> {
+    let freqs = frame.analyzer.frequencies();
+    let levels = frame.analyzer.levels();
+    let (lo, hi) = (position(BAR_BAND.0), position(BAR_BAND.1));
+    let mut bars = vec![f32::NAN; count];
+    for (&hz, &db) in freqs.iter().zip(levels) {
+        let t = (position(hz) - lo) / (hi - lo);
+        if !(0. ..1.).contains(&t) {
+            continue;
+        }
+        let i = ((t * count as f32) as usize).min(count - 1);
+        let v = ((db - plot.bottom_db) / (plot.top_db - plot.bottom_db)).clamp(0., 1.);
+        bars[i] = if bars[i].is_nan() { v } else { bars[i].max(v) };
+    }
+    // a bar no point landed in takes the average of its neighbours
+    for i in 0..count {
+        if bars[i].is_nan() {
+            let prev = (0..i).rev().find(|&j| !bars[j].is_nan());
+            let next = (i + 1..count).find(|&j| !bars[j].is_nan());
+            bars[i] = match (prev, next) {
+                (Some(a), Some(b)) => {
+                    let t = (i - a) as f32 / (b - a) as f32;
+                    bars[a] * (1. - t) + bars[b] * t
+                }
+                (Some(a), None) => bars[a],
+                (None, Some(b)) => bars[b],
+                (None, None) => 0.,
+            };
+        }
+    }
+    bars
+}
+
+/// The "monstercat filter": every bar lifts its neighbours by its own height
+/// divided by `falloff` per bar of distance, so peaks read as smooth hills.
+fn monstercat_filter(bars: &mut [f32], falloff: f32) {
+    let n = bars.len();
+    for z in 0..n {
+        let mut v = bars[z];
+        for m in (0..z).rev() {
+            v /= falloff;
+            if v <= bars[m] {
+                break;
+            }
+            bars[m] = v;
+        }
+        let mut v = bars[z];
+        for m in z + 1..n {
+            v /= falloff;
+            if v <= bars[m] {
+                break;
+            }
+            bars[m] = v;
+        }
+    }
+}
+
+fn push_quad(path: &mut Option<Path<Pixels>>, corners: [Point<Pixels>; 4]) {
+    let [a, b, c, d] = corners;
+    let path = path.get_or_insert_with(|| Path::new(a));
+    path.push_triangle((a, b, c), SOLID);
+    path.push_triangle((a, c, d), SOLID);
+}
+
+fn push_rect(path: &mut Option<Path<Pixels>>, origin: Point<Pixels>, x: f32, y: f32, w: f32, h: f32) {
+    if w <= 0. || h <= 0. {
+        return;
+    }
+    let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
+    push_quad(path, [at(x, y), at(x + w, y), at(x + w, y + h), at(x, y + h)]);
+}
+
+fn circle(origin: Point<Pixels>, cx: f32, cy: f32, r: f32, color: Hsla, window: &mut Window) {
+    if r <= 0. {
+        return;
+    }
+    window.paint_quad(
+        fill(
+            Bounds::new(
+                point(origin.x + px(cx - r), origin.y + px(cy - r)),
+                size(px(r * 2.), px(r * 2.)),
+            ),
+            color,
+        )
+        .corner_radii(px(r)),
+    );
+}
+
+/// Monstercat: chunky flat-topped bars in the accent colour (which follows
+/// the cover with the adaptive theme), smoothed into hills, standing on a
+/// row of small resting blocks.
+fn monstercat(frame: &Frame, origin: Point<Pixels>, plot: Plot, window: &mut Window) {
+    let accent = frame.palette.accent;
+    let count = ((plot.width / 15.).round() as usize).clamp(24, 96);
+    let mut bars = bar_levels(frame, plot, count);
+    monstercat_filter(&mut bars, 1.5);
+    let slot = plot.width / count as f32;
+    let bar_w = (slot * 0.74).max(2.);
+    let pad = (slot - bar_w) / 2.;
+    let rest = (bar_w * 0.45).clamp(2., 6.);
+    let room = plot.height - 2.;
+    let mut path = None;
+    for (i, &v) in bars.iter().enumerate() {
+        let h = rest + v.powf(1.15) * (room - rest);
+        let x = plot.left + i as f32 * slot + pad;
+        push_rect(&mut path, origin, x, plot.bottom() - h, bar_w, h);
+    }
+    if let Some(path) = path {
+        window.paint_path(path, accent);
+    }
+}
+
+/// SoundCloud: a dense comb of thin orange bars with a faded reflection
+/// under a thin gap, like its waveform player.
+fn soundcloud(frame: &Frame, origin: Point<Pixels>, plot: Plot, window: &mut Window) {
+    let orange_top = gpui::rgb(0xff7a1a);
+    let orange_bottom = gpui::rgb(0xff3300);
+    let count = ((plot.width / 3.).floor() as usize).clamp(32, 600);
+    let raw = bar_levels(frame, plot, count);
+    // a light 3-tap blur keeps it looking like a waveform, not noise
+    let bars: Vec<f32> = (0..count)
+        .map(|i| {
+            let a = raw[i.saturating_sub(1)];
+            let c = raw[(i + 1).min(count - 1)];
+            (a + raw[i] * 2. + c) / 4.
+        })
+        .collect();
+    let slot = plot.width / count as f32;
+    let bar_w = (slot * 0.66).max(1.);
+    let split = plot.top + plot.height * 0.7;
+    let (up, down) = (split - plot.top - 1., plot.bottom() - split - 2.);
+    let (mut top, mut low) = (None, None);
+    for (i, &v) in bars.iter().enumerate() {
+        let x = plot.left + i as f32 * slot;
+        let v = 0.04 + v.powf(1.3) * 0.96;
+        push_rect(&mut top, origin, x, split - 1. - v * up, bar_w, v * up);
+        push_rect(&mut low, origin, x, split + 1., bar_w, v * down);
+    }
+    if let Some(path) = top {
+        window.paint_path(
+            path,
+            linear_gradient(
+                180.,
+                linear_color_stop(orange_top, 0.),
+                linear_color_stop(orange_bottom, 1.),
+            ),
+        );
+    }
+    if let Some(path) = low {
+        window.paint_path(
+            path,
+            linear_gradient(
+                180.,
+                linear_color_stop(Hsla::from(orange_bottom).opacity(0.42), 0.),
+                linear_color_stop(Hsla::from(orange_top).opacity(0.08), 1.),
+            ),
+        );
+    }
+}
+
+/// Dubstep Gutter / Trap Nation: bars radiating around a disc, mirrored left
+/// and right with the bass at the top; the disc and its glow pulse with the
+/// kick. Two layers: a wide accent layer behind a thinner light one.
+fn gutter(frame: &Frame, origin: Point<Pixels>, plot: Plot, window: &mut Window) {
+    let accent = frame.palette.accent;
+    let light = frame.palette.fg;
+    let side = 64usize;
+    let mut bars = bar_levels(frame, plot, side);
+    monstercat_filter(&mut bars, 1.35);
+    let bass = bars[..side / 8].iter().copied().fold(0., f32::max).powf(2.2);
+    let (cx, cy) = (plot.left + plot.width / 2., plot.top + plot.height / 2.);
+    let reach = plot.width.min(plot.height) / 2. - 2.;
+    let radius = reach * 0.46 * (1. + 0.07 * bass);
+    let room = reach - radius;
+    for (k, alpha) in [(1.5, 0.05), (1.3, 0.08), (1.14, 0.12)] {
+        circle(origin, cx, cy, radius * (k + 0.1 * bass), accent.opacity(alpha * (0.5 + bass)), window);
+    }
+    let total = side * 2;
+    let step = std::f32::consts::TAU / total as f32;
+    let mut back = None;
+    let mut front = None;
+    let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
+    for j in 0..total {
+        // 0 at the top, clockwise; the left half mirrors the right
+        let i = if j < side { j } else { total - 1 - j };
+        let v = bars[i];
+        let theta = (j as f32 + 0.5) * step;
+        let (s, c) = theta.sin_cos();
+        let (dx, dy) = (s, -c);
+        let (nx, ny) = (c, s);
+        let bar = |path: &mut Option<Path<Pixels>>, len: f32, half: f32, from: f32| {
+            let (b0, b1) = (radius + from, radius + from + len);
+            push_quad(
+                path,
+                [
+                    at(cx + dx * b0 + nx * half, cy + dy * b0 + ny * half),
+                    at(cx + dx * b1 + nx * half, cy + dy * b1 + ny * half),
+                    at(cx + dx * b1 - nx * half, cy + dy * b1 - ny * half),
+                    at(cx + dx * b0 - nx * half, cy + dy * b0 - ny * half),
+                ],
+            );
+        };
+        let arc = radius * step;
+        let len = 2. + v.powf(1.25) * room * 0.92;
+        bar(&mut back, len * 1.12, arc * 0.42, 1.);
+        bar(&mut front, len * 0.82, arc * 0.2, 3.);
+    }
+    if let Some(path) = back {
+        window.paint_path(path, accent.opacity(0.9));
+    }
+    if let Some(path) = front {
+        window.paint_path(path, light.opacity(0.85));
+    }
+    circle(origin, cx, cy, radius, accent, window);
+    circle(origin, cx, cy, radius - 2.5, gpui::black().opacity(0.88), window);
+    circle(origin, cx, cy, radius * (0.16 + 0.1 * bass), accent.opacity(0.85), window);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cover_skin::color::Oklch;
+
+    #[test]
+    fn monstercat_filter_turns_a_spike_into_a_hill() {
+        let mut bars = [0., 0., 0., 0.9, 0., 0., 0.];
+        monstercat_filter(&mut bars, 1.5);
+        assert_eq!(bars[3], 0.9);
+        assert!((bars[2] - 0.6).abs() < 1e-6 && (bars[4] - 0.6).abs() < 1e-6);
+        assert!(bars[0] > 0. && bars[0] < bars[1] && bars[1] < bars[2]);
+    }
 
     #[test]
     fn labels_read_like_the_scale() {

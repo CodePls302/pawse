@@ -255,6 +255,9 @@ pub enum SpectrumStyle {
     Silhouette,
     Zones,
     Analyzer,
+    Monstercat,
+    SoundCloud,
+    Gutter,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -301,6 +304,8 @@ impl SpectrumSmoothing {
             SpectrumSmoothing::Auto => match style {
                 SpectrumStyle::Cover | SpectrumStyle::Silhouette => 1.0 / 3.0,
                 SpectrumStyle::Zones | SpectrumStyle::Analyzer => 1.0 / 6.0,
+                SpectrumStyle::Monstercat | SpectrumStyle::Gutter => 1.0 / 6.0,
+                SpectrumStyle::SoundCloud => 1.0 / 12.0,
             },
             SpectrumSmoothing::Third => 1.0 / 3.0,
             SpectrumSmoothing::Sixth => 1.0 / 6.0,

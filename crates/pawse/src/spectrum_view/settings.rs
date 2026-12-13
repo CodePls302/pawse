@@ -12,11 +12,14 @@ use crate::settings_store::{
     notify_save_error,
 };
 
-const STYLES: [SpectrumStyle; 4] = [
+const STYLES: [SpectrumStyle; 7] = [
     SpectrumStyle::Cover,
     SpectrumStyle::Silhouette,
     SpectrumStyle::Zones,
     SpectrumStyle::Analyzer,
+    SpectrumStyle::Monstercat,
+    SpectrumStyle::SoundCloud,
+    SpectrumStyle::Gutter,
 ];
 const TILTS: [SpectrumTilt; 3] = [
     SpectrumTilt::Off,
@@ -42,6 +45,10 @@ fn style_label(style: SpectrumStyle) -> SharedString {
         SpectrumStyle::Silhouette => s.style_silhouette.clone(),
         SpectrumStyle::Zones => s.style_zones.clone(),
         SpectrumStyle::Analyzer => s.style_analyzer.clone(),
+        // brand-inspired looks: names are the same in every language
+        SpectrumStyle::Monstercat => SharedString::new_static("Monstercat"),
+        SpectrumStyle::SoundCloud => SharedString::new_static("SoundCloud"),
+        SpectrumStyle::Gutter => SharedString::new_static("Dubstep Gutter"),
     }
 }
 

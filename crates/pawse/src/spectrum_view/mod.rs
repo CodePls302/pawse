@@ -72,6 +72,24 @@ pub fn placement(style: SpectrumStyle) -> Placement {
             share: 0.38,
             max: 420.,
         }),
+        SpectrumStyle::Monstercat => Placement::Below(Block {
+            gap: 22.,
+            min: 110.,
+            share: 0.26,
+            max: 300.,
+        }),
+        SpectrumStyle::SoundCloud => Placement::Below(Block {
+            gap: 20.,
+            min: 90.,
+            share: 0.2,
+            max: 220.,
+        }),
+        SpectrumStyle::Gutter => Placement::Below(Block {
+            gap: 16.,
+            min: 200.,
+            share: 0.42,
+            max: 460.,
+        }),
     }
 }
 
@@ -81,6 +99,9 @@ fn release_seconds(style: SpectrumStyle) -> f32 {
         SpectrumStyle::Silhouette => 0.3,
         SpectrumStyle::Zones => 0.22,
         SpectrumStyle::Analyzer => 0.16,
+        SpectrumStyle::Monstercat => 0.2,
+        SpectrumStyle::SoundCloud => 0.18,
+        SpectrumStyle::Gutter => 0.14,
     }
 }
 
