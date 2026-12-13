@@ -319,6 +319,82 @@ impl SpectrumColor {
     }
 }
 
+/// Typeface for the whole UI. `System` keeps whatever the theme uses; the
+/// rest name font families installed on the system (fontconfig).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AppFont {
+    #[default]
+    System,
+    Hermes,
+    HermesDisplay,
+    Spotify,
+    JetBrainsMono,
+    FiraCode,
+    ShareTechMono,
+    Vt323,
+    Orbitron,
+    SpaceMono,
+    IbmPlexMono,
+    Rajdhani,
+    MajorMono,
+}
+
+impl AppFont {
+    pub const ALL: [AppFont; 13] = [
+        AppFont::System,
+        AppFont::Hermes,
+        AppFont::HermesDisplay,
+        AppFont::Spotify,
+        AppFont::JetBrainsMono,
+        AppFont::FiraCode,
+        AppFont::ShareTechMono,
+        AppFont::Vt323,
+        AppFont::Orbitron,
+        AppFont::SpaceMono,
+        AppFont::IbmPlexMono,
+        AppFont::Rajdhani,
+        AppFont::MajorMono,
+    ];
+
+    /// Font family name, or `None` to leave the theme's font alone.
+    pub fn family(self) -> Option<&'static str> {
+        match self {
+            AppFont::System => None,
+            AppFont::Hermes => Some("Collapse"),
+            AppFont::HermesDisplay => Some("Mondwest"),
+            AppFont::Spotify => Some("Figtree"),
+            AppFont::JetBrainsMono => Some("JetBrains Mono"),
+            AppFont::FiraCode => Some("FiraCode Nerd Font"),
+            AppFont::ShareTechMono => Some("Share Tech Mono"),
+            AppFont::Vt323 => Some("VT323"),
+            AppFont::Orbitron => Some("Orbitron"),
+            AppFont::SpaceMono => Some("Space Mono"),
+            AppFont::IbmPlexMono => Some("IBM Plex Mono"),
+            AppFont::Rajdhani => Some("Rajdhani"),
+            AppFont::MajorMono => Some("Major Mono Display"),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AppFont::System => "System",
+            AppFont::Hermes => "Hermes",
+            AppFont::HermesDisplay => "Hermes Display",
+            AppFont::Spotify => "Spotify",
+            AppFont::JetBrainsMono => "JetBrains Mono",
+            AppFont::FiraCode => "Fira Code",
+            AppFont::ShareTechMono => "Share Tech Mono",
+            AppFont::Vt323 => "VT323",
+            AppFont::Orbitron => "Orbitron",
+            AppFont::SpaceMono => "Space Mono",
+            AppFont::IbmPlexMono => "IBM Plex Mono",
+            AppFont::Rajdhani => "Rajdhani",
+            AppFont::MajorMono => "Major Mono",
+        }
+    }
+}
+
 /// How tall the spectrum reaches for the same level: moves the top of the
 /// dB scale down (High) or up (Low).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -713,6 +789,8 @@ pub struct UserSettings {
     #[serde(default)]
     pub spectrum_style: SpectrumStyle,
     #[serde(default)]
+    pub app_font: AppFont,
+    #[serde(default)]
     pub spectrum_color: SpectrumColor,
     #[serde(default)]
     pub spectrum_gain: SpectrumGain,
@@ -877,6 +955,7 @@ impl Default for UserSettings {
             spectrum_style: SpectrumStyle::default(),
             spectrum_color: SpectrumColor::default(),
             spectrum_gain: SpectrumGain::default(),
+            app_font: AppFont::default(),
             spectrum_tilt: SpectrumTilt::default(),
             spectrum_smoothing: SpectrumSmoothing::default(),
             spectrum_frame_rate: SpectrumFrameRate::default(),
@@ -1904,6 +1983,15 @@ impl SettingsStore {
         self.save()
     }
 
+    pub fn app_font(&self) -> AppFont {
+        self.settings.app_font
+    }
+
+    pub fn set_app_font(&mut self, font: AppFont) -> anyhow::Result<()> {
+        self.settings.app_font = font;
+        self.save()
+    }
+
     pub fn spectrum_color(&self) -> SpectrumColor {
         self.settings.spectrum_color
     }
@@ -2270,7 +2358,31 @@ pub fn apply_font_scale(scale: FontScale, cx: &mut App) {
 fn reassert_font_scale(cx: &mut App) {
     if cx.has_global::<SettingsStore>() {
         apply_font_scale(cx.global::<SettingsStore>().font_scale(), cx);
+        let font = cx.global::<SettingsStore>().app_font();
+        if font != AppFont::System {
+            apply_app_font(font, cx);
+        }
     }
+}
+
+/// Switches the UI typeface. `System` restores the theme's own font by
+/// re-applying the theme (themes carry their font in their tokens).
+pub fn apply_app_font(font: AppFont, cx: &mut App) {
+    match font.family() {
+        Some(family) => Theme::global_mut(cx).font_family = family.into(),
+        None => {
+            let theme = cx.global::<SettingsStore>().theme();
+            match &theme {
+                ThemeChoice::System => Theme::sync_system_appearance(None, cx),
+                ThemeChoice::Named(name) => apply_named_theme(name, cx),
+            }
+            let theme = Theme::global_mut(cx);
+            if theme.font_family.is_empty() {
+                theme.font_family = ".SystemUIFont".into();
+            }
+        }
+    }
+    cx.refresh_windows();
 }
 
 /// Apply a theme choice to the UI without saving to disk. Used for live preview.
@@ -2287,6 +2399,10 @@ pub fn apply_startup_theme(store: &SettingsStore, cx: &mut App) {
     let t = store.theme();
     apply_theme(&t, cx);
     apply_font_scale(store.font_scale(), cx);
+    let font = store.app_font();
+    if font != AppFont::System {
+        apply_app_font(font, cx);
+    }
 }
 
 /// Apply a theme by name from `ThemeRegistry`. No-op if the name is not yet registered
@@ -2726,6 +2842,7 @@ mod tests {
             spectrum_style: SpectrumStyle::Analyzer,
             spectrum_color: SpectrumColor::Rainbow,
             spectrum_gain: SpectrumGain::High,
+            app_font: AppFont::Hermes,
             spectrum_tilt: SpectrumTilt::Gentle,
             spectrum_smoothing: SpectrumSmoothing::Twelfth,
             spectrum_frame_rate: SpectrumFrameRate::Efficient,

@@ -177,6 +177,20 @@ pub fn panel(_window: &mut Window, cx: &mut App) -> Div {
         .child(v_flex().gap_1p5().child(heading("COLOUR")).child(swatches))
         .child(v_flex().gap_1p5().child(heading("HEIGHT")).child(heights))
         .child(v_flex().gap_1p5().child(heading("SMOOTHING")).child(smooth))
+        .child(
+            v_flex().gap_1p5().child(heading("FONT")).child(crate::font_picker::picker(
+                "qm-font",
+                crate::font_picker::ChipStyle {
+                    idle_bg: gpui::white().opacity(0.07),
+                    hover_bg: gpui::white().opacity(0.16),
+                    idle_fg: gpui::white().opacity(0.88),
+                    selected_bg: colors.accent,
+                    selected_fg: colors.on_accent,
+                },
+                13.,
+                cx,
+            )),
+        )
 }
 
 trait WhenElse: Sized {

@@ -348,6 +348,27 @@ fn appearance_group(
 
     group = group.item(
         SettingItem::new(
+            "Font",
+            SettingField::render(|_window, cx: &mut App| {
+                let style = crate::font_picker::ChipStyle {
+                    idle_bg: crate::theme_colors::Colors::secondary(cx),
+                    hover_bg: crate::theme_colors::Colors::muted(cx),
+                    idle_fg: crate::theme_colors::Colors::foreground(cx),
+                    selected_bg: crate::theme_colors::Colors::primary(cx),
+                    selected_fg: crate::theme_colors::Colors::primary_foreground(cx),
+                };
+                h_flex()
+                    .items_center()
+                    .justify_end()
+                    .max_w(px(460.))
+                    .child(crate::font_picker::picker("settings-font", style, 13., cx).justify_end())
+            }),
+        )
+        .description("Typeface for the whole app. Each option is shown in its own font."),
+    );
+
+    group = group.item(
+        SettingItem::new(
             tr().blur_background.clone(),
             SettingField::render(|_window, cx: &mut App| {
                 let current = cx.global::<SettingsStore>().blur_background();

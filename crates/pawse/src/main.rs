@@ -78,6 +78,7 @@ pub mod shuffle_button;
 pub mod similar_tracks;
 #[cfg(not(target_os = "macos"))]
 pub mod single_instance;
+pub mod font_picker;
 pub mod sleep_timer;
 pub mod spectrum_view;
 pub mod subsonic_settings;
