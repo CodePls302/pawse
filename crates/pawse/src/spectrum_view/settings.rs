@@ -12,7 +12,7 @@ use crate::settings_store::{
     notify_save_error,
 };
 
-const STYLES: [SpectrumStyle; 7] = [
+pub(crate) const STYLES: [SpectrumStyle; 7] = [
     SpectrumStyle::Cover,
     SpectrumStyle::Silhouette,
     SpectrumStyle::Zones,
@@ -31,14 +31,14 @@ const FRAME_RATES: [SpectrumFrameRate; 3] = [
     SpectrumFrameRate::Smooth,
     SpectrumFrameRate::Efficient,
 ];
-const SMOOTHINGS: [SpectrumSmoothing; 4] = [
+pub(crate) const SMOOTHINGS: [SpectrumSmoothing; 4] = [
     SpectrumSmoothing::Auto,
     SpectrumSmoothing::Third,
     SpectrumSmoothing::Sixth,
     SpectrumSmoothing::Twelfth,
 ];
 
-fn style_label(style: SpectrumStyle) -> SharedString {
+pub(crate) fn style_label(style: SpectrumStyle) -> SharedString {
     let s = spectrum_strings();
     match style {
         SpectrumStyle::Cover => s.style_cover.clone(),
@@ -60,7 +60,7 @@ fn tilt_label(tilt: SpectrumTilt) -> SharedString {
     }
 }
 
-fn smoothing_label(smoothing: SpectrumSmoothing) -> SharedString {
+pub(crate) fn smoothing_label(smoothing: SpectrumSmoothing) -> SharedString {
     match smoothing {
         SpectrumSmoothing::Auto => spectrum_strings().smoothing_auto.clone(),
         SpectrumSmoothing::Third => SharedString::new_static("1/3"),

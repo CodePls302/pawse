@@ -52,10 +52,54 @@ pub struct Palette {
     pub accent: Hsla,
     pub fg: Hsla,
     pub muted: Hsla,
+    /// Hues spread across the frequency range instead of one accent.
+    pub rainbow: bool,
+    /// The accent is the theme's own (SoundCloud keeps its orange then).
+    pub themed: bool,
+}
+
+/// Rainbow colour at `t` (0 = lows, 1 = highs): red through to violet.
+pub fn hue(t: f32, alpha: f32) -> Hsla {
+    gpui::hsla((0.98 - 0.8 * t.clamp(0., 1.)).rem_euclid(1.), 0.92, 0.6, alpha)
+}
+
+const RAINBOW_BUCKETS: usize = 24;
+
+/// Quads collected into one path per colour bucket (one bucket unless rainbow).
+struct Batch {
+    paths: Vec<Option<Path<Pixels>>>,
+}
+
+impl Batch {
+    fn new(rainbow: bool) -> Self {
+        Self {
+            paths: (0..if rainbow { RAINBOW_BUCKETS } else { 1 }).map(|_| None).collect(),
+        }
+    }
+
+    /// `t` 0..=1 picks the bucket.
+    fn slot(&mut self, t: f32) -> &mut Option<Path<Pixels>> {
+        let n = self.paths.len();
+        let i = ((t.clamp(0., 1.) * n as f32) as usize).min(n - 1);
+        &mut self.paths[i]
+    }
+
+    fn paint(self, window: &mut Window, color: impl Fn(f32) -> gpui::Background) {
+        let n = self.paths.len();
+        for (i, path) in self.paths.into_iter().enumerate() {
+            if let Some(path) = path {
+                let t = if n == 1 { 0. } else { (i as f32 + 0.5) / n as f32 };
+                window.paint_path(path, color(t));
+            }
+        }
+    }
 }
 
 pub struct Frame<'a> {
     pub analyzer: &'a Analyzer,
+    /// Moves the top of the scale for the non-measuring styles (bars reach
+    /// higher with a positive value).
+    pub gain_db: f32,
     pub style: SpectrumStyle,
     pub palette: Palette,
     pub cover_luma: f32,
@@ -244,7 +288,10 @@ pub fn draw(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut
     if width < 2. || height < 2. || frame.analyzer.frequencies().len() < 2 {
         return;
     }
-    let plot = plot(frame.style, width, height);
+    let mut plot = plot(frame.style, width, height);
+    if !shows_detail(frame.style) {
+        plot.top_db -= frame.gain_db;
+    }
     match frame.style {
         SpectrumStyle::Cover => cover(frame, origin, plot, height, window, cx),
         SpectrumStyle::Silhouette => silhouette(frame, origin, plot, window, cx),
@@ -660,20 +707,31 @@ fn curve(
     if line.len() < 2 {
         return;
     }
+    let rainbow = frame.palette.rainbow && color == frame.palette.accent;
     if let Some((top, bottom)) = fill_alpha {
-        window.paint_path(
-            fill_path(origin, plot, &line),
+        let fill = if rainbow {
+            let a = (top + bottom) / 2.;
+            linear_gradient(90., linear_color_stop(hue(0., a), 0.), linear_color_stop(hue(1., a), 1.))
+        } else {
             linear_gradient(
                 180.,
                 linear_color_stop(color.opacity(top), 0.),
                 linear_color_stop(color.opacity(bottom), 1.),
-            ),
-        );
+            )
+        };
+        window.paint_path(fill_path(origin, plot, &line), fill);
     }
     if let Some((width, alpha)) = stroke
         && let Some(path) = stroke_path(origin, plot, &line, width)
     {
-        window.paint_path(path, color.opacity(alpha));
+        if rainbow {
+            window.paint_path(
+                path,
+                linear_gradient(90., linear_color_stop(hue(0., alpha), 0.), linear_color_stop(hue(1., alpha), 1.)),
+            );
+        } else {
+            window.paint_path(path, color.opacity(alpha));
+        }
     }
 }
 
@@ -1152,22 +1210,27 @@ fn monstercat(frame: &Frame, origin: Point<Pixels>, plot: Plot, window: &mut Win
     let pad = (slot - bar_w) / 2.;
     let rest = (bar_w * 0.45).clamp(2., 6.);
     let room = plot.height - 2.;
-    let mut path = None;
+    let mut batch = Batch::new(frame.palette.rainbow);
     for (i, &v) in bars.iter().enumerate() {
         let h = rest + v.powf(1.15) * (room - rest);
         let x = plot.left + i as f32 * slot + pad;
-        push_rect(&mut path, origin, x, plot.bottom() - h, bar_w, h);
+        let t = i as f32 / (count - 1) as f32;
+        push_rect(batch.slot(t), origin, x, plot.bottom() - h, bar_w, h);
     }
-    if let Some(path) = path {
-        window.paint_path(path, accent);
-    }
+    let rainbow = frame.palette.rainbow;
+    batch.paint(window, |t| if rainbow { hue(t, 1.).into() } else { accent.into() });
 }
 
 /// SoundCloud: a dense comb of thin orange bars with a faded reflection
 /// under a thin gap, like its waveform player.
 fn soundcloud(frame: &Frame, origin: Point<Pixels>, plot: Plot, window: &mut Window) {
-    let orange_top = gpui::rgb(0xff7a1a);
-    let orange_bottom = gpui::rgb(0xff3300);
+    let (orange_top, orange_bottom): (Hsla, Hsla) = if frame.palette.themed {
+        (gpui::rgb(0xff7a1a).into(), gpui::rgb(0xff3300).into())
+    } else {
+        let c = frame.palette.accent;
+        (c, gpui::hsla(c.h, c.s, (c.l * 0.72).max(0.), c.a))
+    };
+    let rainbow = frame.palette.rainbow;
     let count = ((plot.width / 3.).floor() as usize).clamp(32, 600);
     let raw = bar_levels(frame, plot, count);
     // a light 3-tap blur keeps it looking like a waveform, not noise
@@ -1182,33 +1245,32 @@ fn soundcloud(frame: &Frame, origin: Point<Pixels>, plot: Plot, window: &mut Win
     let bar_w = (slot * 0.66).max(1.);
     let split = plot.top + plot.height * 0.7;
     let (up, down) = (split - plot.top - 1., plot.bottom() - split - 2.);
-    let (mut top, mut low) = (None, None);
+    let (mut top, mut low) = (Batch::new(rainbow), Batch::new(rainbow));
     for (i, &v) in bars.iter().enumerate() {
         let x = plot.left + i as f32 * slot;
         let v = 0.04 + v.powf(1.3) * 0.96;
-        push_rect(&mut top, origin, x, split - 1. - v * up, bar_w, v * up);
-        push_rect(&mut low, origin, x, split + 1., bar_w, v * down);
+        let t = i as f32 / (count - 1) as f32;
+        push_rect(top.slot(t), origin, x, split - 1. - v * up, bar_w, v * up);
+        push_rect(low.slot(t), origin, x, split + 1., bar_w, v * down);
     }
-    if let Some(path) = top {
-        window.paint_path(
-            path,
+    top.paint(window, |t| {
+        if rainbow {
+            hue(t, 1.).into()
+        } else {
+            linear_gradient(180., linear_color_stop(orange_top, 0.), linear_color_stop(orange_bottom, 1.))
+        }
+    });
+    low.paint(window, |t| {
+        if rainbow {
+            linear_gradient(180., linear_color_stop(hue(t, 0.4), 0.), linear_color_stop(hue(t, 0.06), 1.))
+        } else {
             linear_gradient(
                 180.,
-                linear_color_stop(orange_top, 0.),
-                linear_color_stop(orange_bottom, 1.),
-            ),
-        );
-    }
-    if let Some(path) = low {
-        window.paint_path(
-            path,
-            linear_gradient(
-                180.,
-                linear_color_stop(Hsla::from(orange_bottom).opacity(0.42), 0.),
-                linear_color_stop(Hsla::from(orange_top).opacity(0.08), 1.),
-            ),
-        );
-    }
+                linear_color_stop(orange_bottom.opacity(0.42), 0.),
+                linear_color_stop(orange_top.opacity(0.08), 1.),
+            )
+        }
+    });
 }
 
 /// Dubstep Gutter / Trap Nation: bars radiating around a disc, mirrored left
@@ -1230,7 +1292,8 @@ fn gutter(frame: &Frame, origin: Point<Pixels>, plot: Plot, window: &mut Window)
     }
     let total = side * 2;
     let step = std::f32::consts::TAU / total as f32;
-    let mut back = None;
+    let rainbow = frame.palette.rainbow;
+    let mut back = Batch::new(rainbow);
     let mut front = None;
     let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
     for j in 0..total {
@@ -1255,12 +1318,12 @@ fn gutter(frame: &Frame, origin: Point<Pixels>, plot: Plot, window: &mut Window)
         };
         let arc = radius * step;
         let len = 2. + v.powf(1.25) * room * 0.92;
-        bar(&mut back, len * 1.12, arc * 0.42, 1.);
+        bar(back.slot(i as f32 / (side - 1) as f32), len * 1.12, arc * 0.42, 1.);
         bar(&mut front, len * 0.82, arc * 0.2, 3.);
     }
-    if let Some(path) = back {
-        window.paint_path(path, accent.opacity(0.9));
-    }
+    back.paint(window, |t| {
+        if rainbow { hue(t, 0.95).into() } else { accent.opacity(0.9).into() }
+    });
     if let Some(path) = front {
         window.paint_path(path, light.opacity(0.85));
     }

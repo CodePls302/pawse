@@ -260,6 +260,96 @@ pub enum SpectrumStyle {
     Gutter,
 }
 
+/// Colour of the spectrum; `Theme` follows the theme accent (SoundCloud keeps
+/// its orange then).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SpectrumColor {
+    #[default]
+    Theme,
+    White,
+    Cyan,
+    Pink,
+    Purple,
+    Red,
+    Orange,
+    Lime,
+    Rainbow,
+}
+
+impl SpectrumColor {
+    pub const ALL: [SpectrumColor; 9] = [
+        SpectrumColor::Theme,
+        SpectrumColor::White,
+        SpectrumColor::Cyan,
+        SpectrumColor::Pink,
+        SpectrumColor::Purple,
+        SpectrumColor::Red,
+        SpectrumColor::Orange,
+        SpectrumColor::Lime,
+        SpectrumColor::Rainbow,
+    ];
+
+    /// A fixed colour, or `None` for Theme and Rainbow.
+    pub fn rgb(self) -> Option<u32> {
+        match self {
+            SpectrumColor::Theme | SpectrumColor::Rainbow => None,
+            SpectrumColor::White => Some(0xf2f2f5),
+            SpectrumColor::Cyan => Some(0x22d3ee),
+            SpectrumColor::Pink => Some(0xff2bd6),
+            SpectrumColor::Purple => Some(0xa855f7),
+            SpectrumColor::Red => Some(0xff3b47),
+            SpectrumColor::Orange => Some(0xff7a1a),
+            SpectrumColor::Lime => Some(0xa3e635),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SpectrumColor::Theme => "Theme",
+            SpectrumColor::White => "White",
+            SpectrumColor::Cyan => "Cyan",
+            SpectrumColor::Pink => "Pink",
+            SpectrumColor::Purple => "Purple",
+            SpectrumColor::Red => "Red",
+            SpectrumColor::Orange => "Orange",
+            SpectrumColor::Lime => "Lime",
+            SpectrumColor::Rainbow => "Rainbow",
+        }
+    }
+}
+
+/// How tall the spectrum reaches for the same level: moves the top of the
+/// dB scale down (High) or up (Low).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SpectrumGain {
+    Low,
+    #[default]
+    Normal,
+    High,
+}
+
+impl SpectrumGain {
+    pub const ALL: [SpectrumGain; 3] = [SpectrumGain::Low, SpectrumGain::Normal, SpectrumGain::High];
+
+    pub fn db(self) -> f32 {
+        match self {
+            SpectrumGain::Low => -6.,
+            SpectrumGain::Normal => 0.,
+            SpectrumGain::High => 8.,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SpectrumGain::Low => "Low",
+            SpectrumGain::Normal => "Normal",
+            SpectrumGain::High => "High",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SpectrumTilt {
@@ -623,6 +713,10 @@ pub struct UserSettings {
     #[serde(default)]
     pub spectrum_style: SpectrumStyle,
     #[serde(default)]
+    pub spectrum_color: SpectrumColor,
+    #[serde(default)]
+    pub spectrum_gain: SpectrumGain,
+    #[serde(default)]
     pub spectrum_tilt: SpectrumTilt,
     #[serde(default)]
     pub spectrum_smoothing: SpectrumSmoothing,
@@ -781,6 +875,8 @@ impl Default for UserSettings {
             full_screen_mode: FullScreenMode::default(),
             spectrum_visible: false,
             spectrum_style: SpectrumStyle::default(),
+            spectrum_color: SpectrumColor::default(),
+            spectrum_gain: SpectrumGain::default(),
             spectrum_tilt: SpectrumTilt::default(),
             spectrum_smoothing: SpectrumSmoothing::default(),
             spectrum_frame_rate: SpectrumFrameRate::default(),
@@ -1808,6 +1904,24 @@ impl SettingsStore {
         self.save()
     }
 
+    pub fn spectrum_color(&self) -> SpectrumColor {
+        self.settings.spectrum_color
+    }
+
+    pub fn set_spectrum_color(&mut self, color: SpectrumColor) -> anyhow::Result<()> {
+        self.settings.spectrum_color = color;
+        self.save()
+    }
+
+    pub fn spectrum_gain(&self) -> SpectrumGain {
+        self.settings.spectrum_gain
+    }
+
+    pub fn set_spectrum_gain(&mut self, gain: SpectrumGain) -> anyhow::Result<()> {
+        self.settings.spectrum_gain = gain;
+        self.save()
+    }
+
     pub fn spectrum_tilt(&self) -> SpectrumTilt {
         self.settings.spectrum_tilt
     }
@@ -2610,6 +2724,8 @@ mod tests {
             full_screen_mode: FullScreenMode::System,
             spectrum_visible: true,
             spectrum_style: SpectrumStyle::Analyzer,
+            spectrum_color: SpectrumColor::Rainbow,
+            spectrum_gain: SpectrumGain::High,
             spectrum_tilt: SpectrumTilt::Gentle,
             spectrum_smoothing: SpectrumSmoothing::Twelfth,
             spectrum_frame_rate: SpectrumFrameRate::Efficient,

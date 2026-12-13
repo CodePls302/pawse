@@ -100,6 +100,8 @@ pub struct MainView {
     show_tools: bool,
     tools_view: Entity<crate::tools::ToolsView>,
     cover_mode: bool,
+    spectrum_menu_open: bool,
+    spectrum_menu_closed_at: Option<std::time::Instant>,
     cover_mode_view: Entity<CoverModeView>,
     os_fullscreen: bool,
     cover_backdrop: Entity<CoverBackdrop>,
@@ -670,6 +672,8 @@ impl MainView {
             tools_view: cx
                 .new(|cx| crate::tools::ToolsView::new(sleep_timer_controls.clone(), window, cx)),
             cover_mode: false,
+            spectrum_menu_open: false,
+            spectrum_menu_closed_at: None,
             cover_mode_view,
             os_fullscreen: false,
             cover_backdrop,
@@ -869,6 +873,9 @@ impl MainView {
             return;
         }
         self.cover_mode = on;
+        if !on {
+            self.spectrum_menu_open = false;
+        }
         self.cover_mode_view
             .update(cx, |view, cx| view.set_active(on, cx));
         if !on {
@@ -1188,18 +1195,42 @@ impl Render for MainView {
                     } else {
                         crate::view_cache::full(&self.library_view)
                     })
-                    .when(cover_mode && (chrome_visible || controls_t > 0.), |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full()
-                                .when(!chrome_visible, |d| d.opacity(controls_t))
-                                .child(cover_chrome_button(chrome_visible, tab_colors, cx))
-                                .child(cover_spectrum_button(tab_colors, cx)),
-                        )
-                    });
+                    .when(
+                        cover_mode && (chrome_visible || controls_t > 0. || self.spectrum_menu_open),
+                        |d| {
+                            let menu_open = self.spectrum_menu_open;
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .size_full()
+                                    .when(!chrome_visible && !menu_open, |d| d.opacity(controls_t))
+                                    .child(cover_chrome_button(chrome_visible, tab_colors, cx))
+                                    .child(cover_spectrum_button(tab_colors, cx))
+                                    .child(cover_spectrum_menu_button(menu_open, tab_colors, cx))
+                                    .when(menu_open, |d| {
+                                        d.child(
+                                            div()
+                                                .id("spectrum_quick_menu")
+                                                .absolute()
+                                                .top(px(52.))
+                                                .left(px(56.))
+                                                .occlude()
+                                                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                                    if this.spectrum_menu_open {
+                                                        this.spectrum_menu_open = false;
+                                                        this.spectrum_menu_closed_at =
+                                                            Some(std::time::Instant::now());
+                                                        cx.notify();
+                                                    }
+                                                }))
+                                                .child(crate::spectrum_view::quick_menu::panel(window, cx)),
+                                        )
+                                    }),
+                            )
+                        },
+                    );
                 let lyrics_changed = self
                     .lyrics_view
                     .update(cx, |lv, _| lv.set_presentation(stage.lyrics));
@@ -1376,6 +1407,36 @@ fn resize_handle(id: &'static str) -> gpui::Stateful<gpui::Div> {
         .h_full()
         .w(px(6.))
         .cursor(gpui::CursorStyle::ResizeLeftRight)
+}
+
+/// Opens the quick spectrum menu (style, colour, height, smoothing).
+fn cover_spectrum_menu_button(open: bool, colors: TabColors, cx: &mut Context<MainView>) -> impl IntoElement {
+    let fg = if open { colors.primary } else { colors.foreground };
+    let hover_bg = colors.hover_bg;
+    div()
+        .id("cover_spectrum_menu_toggle")
+        .absolute()
+        .top(px(92.))
+        .left(px(12.))
+        .size(px(36.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .when(open, |d| d.bg(colors.active_bg))
+        .tooltip(|window, cx| Tooltip::new("Spectrum quick menu").build(window, cx))
+        .hover(move |s| s.bg(hover_bg))
+        .on_click(cx.listener(|this, _, _, cx| {
+            // a click on this button first closes an open menu via
+            // mouse-down-outside; don't reopen it right away
+            let just_closed = this
+                .spectrum_menu_closed_at
+                .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(400));
+            this.spectrum_menu_open = !this.spectrum_menu_open && !just_closed;
+            this.spectrum_menu_closed_at = None;
+            cx.notify();
+        }))
+        .child(svg().path("icons/settings.svg").size(px(18.)).text_color(fg))
 }
 
 fn cover_spectrum_button(colors: TabColors, cx: &mut Context<MainView>) -> impl IntoElement {

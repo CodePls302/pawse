@@ -1,4 +1,5 @@
 mod paint;
+pub mod quick_menu;
 pub mod settings;
 
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use spectrum::{Analyzer, Settings, ZONES};
 
 use crate::frame_grid;
 use crate::services::Services;
-use crate::settings_store::{SettingsStore, SpectrumFrameRate, SpectrumStyle};
+use crate::settings_store::{SettingsStore, SpectrumColor, SpectrumFrameRate, SpectrumGain, SpectrumStyle};
 use crate::theme_colors::Colors;
 use paint::{Frame, Palette};
 
@@ -108,6 +109,8 @@ fn release_seconds(style: SpectrumStyle) -> f32 {
 pub struct SpectrumView {
     analyzer: Analyzer,
     style: SpectrumStyle,
+    color: SpectrumColor,
+    gain: SpectrumGain,
     settings: Settings,
     period: Duration,
     window_active: bool,
@@ -137,6 +140,8 @@ impl SpectrumView {
         let mut view = Self {
             analyzer: Analyzer::new(),
             style: SpectrumStyle::default(),
+            color: SpectrumColor::default(),
+            gain: SpectrumGain::default(),
             settings: Settings::default(),
             period: frame_grid::FAST,
             window_active: true,
@@ -243,6 +248,12 @@ impl SpectrumView {
             SpectrumFrameRate::Smooth => frame_grid::FAST,
             SpectrumFrameRate::Efficient => frame_grid::SLOW,
         };
+        let (color, gain) = (store.spectrum_color(), store.spectrum_gain());
+        if (color, gain) != (self.color, self.gain) {
+            self.color = color;
+            self.gain = gain;
+            cx.notify();
+        }
         if style == self.style && settings == self.settings && !self.legend.is_empty() {
             return;
         }
@@ -380,11 +391,18 @@ impl Render for SpectrumView {
         {
             self.readout = None;
         }
+        let accent = match self.color {
+            SpectrumColor::Rainbow => paint::hue(0.15, 1.),
+            other => other.rgb().map_or_else(|| Colors::primary(cx), |c| gpui::rgb(c).into()),
+        };
         let palette = Palette {
-            accent: Colors::primary(cx),
+            accent,
             fg: Colors::foreground(cx),
             muted: Colors::muted_foreground(cx),
+            rainbow: self.color == SpectrumColor::Rainbow,
+            themed: self.color == SpectrumColor::Theme,
         };
+        let gain_db = self.gain.db();
         let ui_font = window.text_style().font();
         let mono_font = Font {
             family: cx.theme().mono_font_family.clone(),
@@ -424,6 +442,7 @@ impl Render for SpectrumView {
                         entity.update(cx, |this, cx| {
                             let frame = Frame {
                                 analyzer: &this.analyzer,
+                                gain_db,
                                 style: this.style,
                                 palette,
                                 cover_luma: this.cover_luma,
