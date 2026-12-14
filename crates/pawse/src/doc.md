@@ -39,12 +39,14 @@ Playback and now playing:
 - `playback_opener.rs` — `PlaybackOpener`: `TrackRequest` in, engine `Command`s out via a
   `Sink`; `OpenerBackend` is its seam to library and cache. `playback_opener/tests.rs` —
   fake backend, no GPUI.
-- `playback_queue.rs` — `PlaybackQueue`: order, current index, shuffle, repeat, source,
-  `custom`, session-only mix state. Pure, UI thread (`Rc<Track>`).
+- `playback_queue.rs` — `PlaybackQueue`: order, current index, pending `user_queued`
+  block, shuffle, repeat, source, `custom`, session-only mix state. Pure, UI thread
+  (`Rc<Track>`).
 - `playback_status.rs` — `PlaybackStatus`: current track id, phase, duration.
-- `queue_view.rs` — the queue panel (rows from `track_list`); the mini player hosts one
-  too (`for_mini_player`: no Save / Clear, a queue button that closes it, no artist line
-  in a short window, a locate button while the current track is out of view,
+- `queue_view.rs` — the queue panel (rows from `track_list`, plus "Next in queue" /
+  "Next from: …" separators while a user-queued block is pending); the mini player hosts
+  one too (`for_mini_player`: no Save / Clear, a queue button that closes it, no artist
+  line in a short window, a locate button while the current track is out of view,
   `mini_player/doc.md`). `panel_header.rs` — the
   header row of the side panels. `playlist_popup.rs` — the add-to-playlist popup.
 - `lyrics_view.rs` — lyrics panel. `lyrics_fill.rs` — its pure half: rows, active row,
@@ -381,10 +383,24 @@ Integrations:
 - Only available tracks enter the queue (`playable`). Callers pass lists and indexes in
   natural order; `set_tracks_and_play_at` maps the clicked index past dropped tracks and,
   with shuffle on, anchors the clicked track at slot 0.
+- User-queued block (`user_queued`): when a track is playing, `append_track` /
+  `append_tracks` inserts right after `current` and any pending user-queued entries,
+  before the remaining context tracks (Spotify-style); when nothing is playing, it appends
+  to the end and leaves `user_queued` at 0. Advancing (`next_track`, `skip_to_next`,
+  `play_track_at` into the block, removing `current`) consumes entries; jumping past or
+  before `current`, `previous`, `set_tracks*`, and `clear` reset `user_queued` to 0
+  (`set_tracks_and_play_at` resets because `play_replacing_queue` already confirms before
+  replacing a custom queue). `refresh_keeping_current` preserves the pending block right
+  after `current` (and keeps `custom` while pending tracks remain); `remove_track_at`,
+  `move_track`, and `remap_to_fresh_tracks` maintain the count.
 - Shuffle keeps `original_order` (restored around the current track when turned off);
-  `move_track` leaves it alone.
+  `apply_shuffle` keeps `current` at 0 and the pending `user_queued` block directly after
+  it without shuffling those entries into the rest, and `restore_original_order` keeps any
+  pending `user_queued` entries right after `current`. `move_track` leaves
+  `original_order` alone.
 - `custom` = hand-edited (append, remove, move; not shuffle, a new queue or a playlist
-  refresh): replacing a custom queue asks first (`track_list/doc.md`).
+  refresh without pending user-queued entries): replacing a custom queue asks first
+  (`track_list/doc.md`).
 - `QueueSource::Playlist(id)` follows its playlist (`sync_queue_with_playlist` →
   `refresh_keeping_current`). A `PlaylistsChanged` after which the playlist is not listed
   turns the source `Unknown` (`detach_queue_from_gone_playlist`): playlist ids are reused,
@@ -394,8 +410,9 @@ Integrations:
 - After a rescan (`CatalogChanged`) entries are re-matched by (path, cue offset), not id
   (`remap_to_fresh_tracks`); the current track survives a vanished file, an empty result
   is ignored. Likes are patched in place in both orders.
-- Saved on track changes and queue edits, and at quit with the position. `heard` and
-  `mixed` are not saved.
+- Saved on track changes and queue edits, and at quit with the position (including
+  `user_queued`, with a serde default of 0 for older saved queues). `heard` and `mixed`
+  are not saved.
 
 ## Mix and continuation state (`playback_queue.rs`)
 
@@ -406,11 +423,13 @@ Integrations:
 - `mixed` — ids `mix_in` added; cleared by a new queue, `restore` and
   `refresh_keeping_current`; removing a track forgets its id. `mix_plan` leaves upcoming
   mixed tracks out of `keep` and all mixed out of `basis`; `mix_in` first drops the
-  upcoming mixed tracks (from `original_order` too), so mixing again re-rolls.
-- `mix_in` and `continue_with` apply only if the `QueueSnapshot` (ids, current index)
-  still equals the queue, else change nothing. Neither touches `custom`. With shuffle on,
-  a mixed block goes after its anchor in `original_order`, a continuation at its end, so
-  turning shuffle off keeps each mixed track after the one it was mixed for.
+  upcoming mixed tracks (from `original_order` too), so mixing again re-rolls. Anchoring
+  and drops start after any pending `user_queued` block so mixing never splits queued
+  tracks.
+- `mix_in` and `continue_with` apply only if the `QueueSnapshot` (ids, current index,
+  `user_queued`) still equals the queue, else change nothing. Neither touches `custom`.
+  With shuffle on, a mixed block goes after its anchor in `original_order`, a continuation
+  at its end, so turning shuffle off keeps each mixed track after the one it was mixed for.
 - A queue that ended has no current index; `continue_ended_queue` snapshots after that.
   `QueueView::new` registers its refresh with `similar_tracks::set_queue_refresh`; the
   similar-tracks code runs it before `queue_mutated`.

@@ -351,6 +351,7 @@ fn main() {
                         .original_queue
                         .map(|v| v.into_iter().map(std::rc::Rc::new).collect()),
                     current_index: stored.current_index,
+                    user_queued: stored.user_queued,
                     shuffle: stored.shuffle,
                     repeat: stored.repeat.into(),
                     source: stored.source.into(),

@@ -322,6 +322,7 @@ impl Services {
                 .original_order_vec()
                 .map(|v| v.iter().map(|t| (**t).clone()).collect()),
             current_index: queue.current_index(),
+            user_queued: queue.user_queued_count(),
             position_ms: self.current_position_ms.load(Ordering::Relaxed),
             shuffle: queue.shuffle(),
             repeat: queue.repeat().into(),
