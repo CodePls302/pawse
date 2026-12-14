@@ -19,9 +19,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Axis, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, canvas,
-    div, point, prelude::FluentBuilder, px,
+    AnyElement, App, Axis, Bounds, ElementId, Entity, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Window, canvas, div, fill, point, prelude::FluentBuilder, px, size,
 };
 use gpui_component::{
     ActiveTheme, StyledExt, h_flex,
@@ -31,6 +31,146 @@ use gpui_component::{
 };
 
 use crate::cyber;
+
+/// Minimum layout width reserved by [`leader_line`] so label and control never
+/// touch even when the leader collapses in a narrow window (matches `gap_3`).
+const LEADER_MIN_WIDTH: f32 = 12.;
+
+/// Geometry of a horizontal dashed leader line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LeaderSpec {
+    /// Horizontal breathing room kept empty at each end of the leader box.
+    inset: f32,
+    /// Width of each dash in logical pixels.
+    dash: f32,
+    /// Clear space between consecutive dashes in logical pixels.
+    gap: f32,
+    /// Minimum number of whole dashes required; narrower spans stay blank so a
+    /// stray dot never appears beside a wrapped label or wide control.
+    min_dashes: usize,
+}
+
+impl LeaderSpec {
+    const DEFAULT: Self = Self {
+        inset: 10.,
+        dash: 3.,
+        gap: 4.,
+        min_dashes: 2,
+    };
+
+    fn pitch(self) -> f32 {
+        self.dash + self.gap
+    }
+}
+
+/// Computed grid-aligned dash run inside a leader box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DashLayout {
+    first_x: f32,
+    count: usize,
+    dash: f32,
+    pitch: f32,
+}
+
+/// Compute grid-aligned dash positions inside `[origin_x, origin_x + width]`.
+///
+/// Snapping `first_x` to multiples of `pitch` aligns dashes vertically across
+/// stacked rows (like a typeset table of contents) and prevents horizontal
+/// swimming while the window resizes. Returns `None` when fewer than
+/// `spec.min_dashes` full dashes fit inside the inset span.
+fn compute_dash_layout(origin_x: f32, width: f32, spec: LeaderSpec) -> Option<DashLayout> {
+    let pitch = spec.pitch();
+    if !origin_x.is_finite()
+        || !width.is_finite()
+        || width <= 0.
+        || spec.inset < 0.
+        || spec.dash <= 0.
+        || pitch <= 0.
+        || spec.min_dashes == 0
+    {
+        return None;
+    }
+    let span_start = origin_x + spec.inset;
+    let span_end = origin_x + width - spec.inset;
+    if span_end - span_start < spec.dash {
+        return None;
+    }
+    let first_x = (span_start / pitch).ceil() * pitch;
+    if first_x + spec.dash > span_end {
+        return None;
+    }
+    let count = ((span_end - spec.dash - first_x).max(0.) / pitch).floor() as usize + 1;
+    if count < spec.min_dashes {
+        return None;
+    }
+    Some(DashLayout {
+        first_x,
+        count,
+        dash: spec.dash,
+        pitch,
+    })
+}
+
+/// Theme-aware leader line color (low-contrast muted ink).
+pub fn leader_line_color(cx: &App) -> Hsla {
+    cx.theme().muted_foreground.opacity(0.32)
+}
+
+/// Theme-aware faint hover background for a settings row.
+///
+/// Uses low-alpha `foreground` rather than `muted` or `list_hover` because
+/// several bundled themes set `muted` or `list_hover` almost identical to
+/// `group_box`, whereas a faint foreground veil gives consistent contrast on
+/// every dark, light, Cyberpunk, and cover-tinted surface.
+pub fn row_hover_bg(cx: &App) -> Hsla {
+    let alpha = if cx.theme().mode.is_dark() {
+        0.055
+    } else {
+        0.045
+    };
+    cx.theme().foreground.opacity(alpha)
+}
+
+/// Corner radius for a settings row hover highlight (`0px` in Cyberpunk themes
+/// to match their sharp-cornered HUD chrome, `6px` in stock themes).
+pub fn row_radius(cx: &App) -> Pixels {
+    if cyber::is_active(cx) { px(0.) } else { px(6.) }
+}
+
+/// Reusable dashed horizontal leader line filling the flex gap between a
+/// setting label and its control.
+///
+/// Stretches and shrinks with the row width, reserves at least `12px` of
+/// separation when narrow, and paints nothing once fewer than two dashes fit
+/// (e.g. when a label wraps or a wide control leaves no gap).
+pub fn leader_line(cx: &App) -> AnyElement {
+    let color = leader_line_color(cx);
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            let Some(layout) = compute_dash_layout(
+                f32::from(bounds.origin.x),
+                f32::from(bounds.size.width),
+                LeaderSpec::DEFAULT,
+            ) else {
+                return;
+            };
+            let y =
+                (f32::from(bounds.origin.y) + (f32::from(bounds.size.height) - 1.) * 0.5).round();
+            for i in 0..layout.count {
+                let x = layout.first_x + i as f32 * layout.pitch;
+                window.paint_quad(fill(
+                    Bounds::new(point(px(x), px(y)), size(px(layout.dash), px(1.))),
+                    color,
+                ));
+            }
+        },
+    )
+    .flex_1()
+    .min_w(px(LEADER_MIN_WIDTH))
+    .h(px(1.))
+    .into_any_element()
+}
 
 /// Boxed render closure for a [`SettingField`].
 type FieldRenderer = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
@@ -98,8 +238,12 @@ impl SettingItem {
         self
     }
 
-    fn render(&self, window: &mut Window, cx: &mut App) -> AnyElement {
+    fn render(&self, row_id: usize, window: &mut Window, cx: &mut App) -> AnyElement {
         let horizontal = self.layout == Axis::Horizontal;
+        let labeled = !self.label.is_empty();
+        let hoverable = horizontal && labeled;
+        let hover_bg = row_hover_bg(cx);
+        let radius = row_radius(cx);
 
         let label = div()
             .text_sm()
@@ -114,17 +258,21 @@ impl SettingItem {
         });
 
         let field = (self.field.0)(window, cx);
-        let labeled = !self.label.is_empty();
         let (head, below) = if horizontal {
-            let row = div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .justify_between()
-                .items_center()
-                .gap_3()
-                .child(div().flex_1().overflow_hidden().child(label))
-                .child(div().flex_shrink_0().child(field));
+            let row = if labeled {
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .child(div().min_w_0().overflow_hidden().child(label))
+                    .child(leader_line(cx))
+                    .child(div().flex_shrink_0().child(field))
+            } else {
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .items_center()
+                    .child(div().flex_shrink_0().child(field))
+            };
             (Some(row.into_any_element()), None)
         } else {
             let above = labeled || description.is_some();
@@ -132,13 +280,24 @@ impl SettingItem {
             (labeled.then(|| label.into_any_element()), Some(field))
         };
 
-        v_flex()
+        let content = v_flex()
             .w_full()
+            .px_2()
+            .py_2()
             .gap_1()
             .children(head)
             .children(description)
-            .children(below)
-            .into_any_element()
+            .children(below);
+
+        if hoverable {
+            content
+                .id(("setting-row", row_id))
+                .rounded(radius)
+                .hover(move |style| style.bg(hover_bg))
+                .into_any_element()
+        } else {
+            content.into_any_element()
+        }
     }
 }
 
@@ -183,7 +342,13 @@ impl SettingGroup {
         self
     }
 
-    fn render(&self, window: &mut Window, cx: &mut App) -> AnyElement {
+    fn render(
+        &self,
+        page_ix: usize,
+        group_ix: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
         let cyber_chrome = cyber::chrome(cx);
         let mono_family = cx.theme().mono_font_family.clone();
         let border_color = cx.theme().border;
@@ -224,19 +389,28 @@ impl SettingGroup {
         });
 
         let body = v_flex()
-            .gap_4()
-            .p_4()
+            .gap_0p5()
+            .p_2()
             .when_some(self.description.clone(), |this, description| {
-                this.child(div().text_sm().text_color(muted_fg).child(description))
+                this.child(
+                    div()
+                        .px_2()
+                        .pt_2()
+                        .pb_1p5()
+                        .text_sm()
+                        .text_color(muted_fg)
+                        .child(description),
+                )
             })
             .children(self.items.iter().enumerate().map(|(ix, item)| {
                 let rule = self.separated && (ix > 0 || self.description.is_some());
+                let row_id = (page_ix << 20) | (group_ix << 10) | ix;
                 div()
                     .w_full()
                     .when(rule, |this| {
-                        this.pt_4().border_t_1().border_color(border_color)
+                        this.mt_1p5().pt_2().border_t_1().border_color(border_color)
                     })
-                    .child(item.render(window, cx))
+                    .child(item.render(row_id, window, cx))
             }));
 
         let card = if let Some(c) = cyber_chrome {
@@ -441,7 +615,8 @@ impl RenderOnce for Settings {
             .map(|page| {
                 page.groups
                     .iter()
-                    .map(|g| g.render(window, cx))
+                    .enumerate()
+                    .map(|(group_ix, g)| g.render(active, group_ix, window, cx))
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
@@ -470,5 +645,68 @@ impl RenderOnce for Settings {
                     )
                     .vertical_scrollbar(&scroll),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dash_layout_disappears_when_gap_is_too_narrow_or_invalid() {
+        let spec = LeaderSpec::DEFAULT;
+        assert_eq!(compute_dash_layout(100., 0., spec), None);
+        assert_eq!(compute_dash_layout(100., -10., spec), None);
+        assert_eq!(compute_dash_layout(100., f32::NAN, spec), None);
+        assert_eq!(compute_dash_layout(f32::INFINITY, 200., spec), None);
+        // Collapsed to LEADER_MIN_WIDTH: inset leaves no room.
+        assert_eq!(compute_dash_layout(100., LEADER_MIN_WIDTH, spec), None);
+        // Room for only a single dash inside [110, 120] -> hidden (min_dashes = 2).
+        assert_eq!(compute_dash_layout(100., 30., spec), None);
+    }
+
+    #[test]
+    fn dash_layout_stays_inside_insets_and_meets_minimum_count() {
+        let spec = LeaderSpec::DEFAULT;
+        let origin_x = 123.4;
+        let width = 180.;
+        let layout = compute_dash_layout(origin_x, width, spec).expect("wide gap should draw");
+        assert!(layout.count >= spec.min_dashes);
+
+        let span_start = origin_x + spec.inset;
+        let span_end = origin_x + width - spec.inset;
+        let last_end = layout.first_x + (layout.count - 1) as f32 * layout.pitch + layout.dash;
+        assert!(layout.first_x >= span_start);
+        assert!(last_end <= span_end + 1e-4);
+        // Next dash after the last would exceed span_end.
+        assert!(last_end + spec.gap + spec.dash > span_end);
+        // Previous grid slot before first_x would fall before span_start.
+        assert!(layout.first_x - layout.pitch < span_start);
+    }
+
+    #[test]
+    fn dash_layout_aligns_vertically_across_rows_with_different_label_widths() {
+        let spec = LeaderSpec::DEFAULT;
+        let pitch = spec.pitch();
+        let row_a = compute_dash_layout(112., 300., spec).unwrap();
+        let row_b = compute_dash_layout(189., 223., spec).unwrap();
+        // Both rows land on exact multiples of pitch so dashes line up in columns.
+        assert_eq!(row_a.first_x % pitch, 0.);
+        assert_eq!(row_b.first_x % pitch, 0.);
+        // Both rows end at the same right edge (412px), so their final dashes align too.
+        let end_a = row_a.first_x + (row_a.count - 1) as f32 * pitch;
+        let end_b = row_b.first_x + (row_b.count - 1) as f32 * pitch;
+        assert_eq!(end_a, end_b);
+    }
+
+    #[test]
+    fn dash_layout_exact_two_dash_threshold() {
+        let spec = LeaderSpec::DEFAULT; // inset=10, dash=3, gap=4, pitch=7, min_dashes=2
+        // origin_x = 4 -> span_start = 14 (exact multiple of 7).
+        // Two dashes occupy [14..17] and [21..24], so span_end needs >= 24 -> width >= 30.
+        assert_eq!(compute_dash_layout(4., 29.9, spec), None);
+        let layout = compute_dash_layout(4., 30., spec).unwrap();
+        assert_eq!(layout.first_x, 14.);
+        assert_eq!(layout.count, 2);
     }
 }
