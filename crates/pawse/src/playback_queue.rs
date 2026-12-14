@@ -38,6 +38,10 @@ pub struct PlaybackQueue {
     tracks: Vec<Rc<Track>>,
     original_order: Option<Vec<Rc<Track>>>,
     current_index: Option<usize>,
+    /// Number of pending user-queued tracks directly following `current_index`.
+    /// Always `0` when `current_index` is `None`, and always bounded so that
+    /// `cur + 1 + user_queued <= tracks.len()`.
+    user_queued: usize,
     shuffle: bool,
     repeat: RepeatMode,
     source: QueueSource,
@@ -58,6 +62,7 @@ pub struct MixPlan {
 pub struct QueueSnapshot {
     ids: Vec<i64>,
     current: Option<usize>,
+    user_queued: usize,
     heard: Vec<i64>,
 }
 
@@ -85,6 +90,7 @@ pub struct QueueRestore {
     pub tracks: Vec<Rc<Track>>,
     pub original_order: Option<Vec<Rc<Track>>>,
     pub current_index: Option<usize>,
+    pub user_queued: usize,
     pub shuffle: bool,
     pub repeat: RepeatMode,
     pub source: QueueSource,
@@ -121,6 +127,7 @@ impl PlaybackQueue {
             tracks: Vec::new(),
             original_order: None,
             current_index: None,
+            user_queued: 0,
             shuffle: false,
             repeat: RepeatMode::Off,
             source: QueueSource::Unknown,
@@ -128,6 +135,20 @@ impl PlaybackQueue {
             mixed: HashSet::new(),
             heard: Vec::new(),
         }
+    }
+
+    pub fn user_queued_count(&self) -> usize {
+        self.user_queued
+    }
+
+    pub fn user_queued_range(&self) -> Option<std::ops::Range<usize>> {
+        if self.user_queued == 0 {
+            return None;
+        }
+        let cur = self.current_index?;
+        let start = cur + 1;
+        let end = (start + self.user_queued).min(self.tracks.len());
+        (start < end).then_some(start..end)
     }
 
     fn note_current(&mut self) {
@@ -154,6 +175,7 @@ impl PlaybackQueue {
         self.tracks = playable(tracks);
         self.original_order = None;
         self.current_index = None;
+        self.user_queued = 0;
         self.source = source;
         self.custom = false;
         self.mixed.clear();
@@ -179,6 +201,7 @@ impl PlaybackQueue {
         source: QueueSource,
     ) -> Option<&Rc<Track>> {
         self.original_order = None;
+        self.user_queued = 0;
         self.source = source;
         self.custom = false;
         self.mixed.clear();
@@ -208,16 +231,30 @@ impl PlaybackQueue {
     }
 
     /// Replace the queue's track list with a fresh snapshot, preserving the
-    /// currently-playing track by id. Used when the playlist backing the
-    /// queue has new tracks added/reordered. When shuffle is on, the new
-    /// snapshot becomes the new `original_order` and is reshuffled so
-    /// `set_shuffle(false)` can still restore a meaningful order later.
+    /// currently-playing track by id and any pending user-queued block after
+    /// it. Used when the playlist backing the queue has new tracks
+    /// added/reordered. When shuffle is on, the new snapshot becomes the new
+    /// `original_order` and is reshuffled so `set_shuffle(false)` can still
+    /// restore a meaningful order later.
     pub fn refresh_keeping_current(&mut self, new_tracks: Vec<Rc<Track>>) {
         let current_id = self.current_track().map(|t| t.id);
+        let pending_queued: Vec<Rc<Track>> = self
+            .user_queued_range()
+            .map(|range| self.tracks[range].to_vec())
+            .unwrap_or_default();
         self.tracks = playable(new_tracks);
-        self.custom = false;
         self.mixed.clear();
         self.current_index = current_id.and_then(|id| self.tracks.iter().position(|t| t.id == id));
+        if let Some(cur) = self.current_index {
+            let count = pending_queued.len();
+            if count > 0 {
+                self.tracks.splice(cur + 1..cur + 1, pending_queued);
+            }
+            self.user_queued = count;
+        } else {
+            self.user_queued = 0;
+        }
+        self.custom = self.user_queued > 0;
         if self.shuffle {
             self.apply_shuffle();
         } else {
@@ -233,30 +270,53 @@ impl PlaybackQueue {
             .current_index
             .and_then(|i| self.tracks.get(i))
             .map(|t| (t.path.clone(), t.start_offset_ms));
+        let queued_range = self.user_queued_range();
+        let old_current = self.current_index;
 
-        let remap = |list: &[Rc<Track>]| -> Vec<Rc<Track>> {
-            list.iter()
-                .filter_map(|old| {
-                    let key = (old.path.clone(), old.start_offset_ms);
-                    match fresh.get(&key) {
-                        Some(new) => Some(new.clone()),
-                        None if Some(&key) == current_key.as_ref() => Some(old.clone()),
-                        None => None,
-                    }
-                })
-                .collect()
-        };
+        let mut new_tracks = Vec::with_capacity(self.tracks.len());
+        let mut new_current = None;
+        let mut new_user_queued = 0usize;
+        for (ix, old) in self.tracks.iter().enumerate() {
+            let key = (old.path.clone(), old.start_offset_ms);
+            let mapped = match fresh.get(&key) {
+                Some(new) => Some(new.clone()),
+                None if Some(ix) == old_current || Some(&key) == current_key.as_ref() => {
+                    Some(old.clone())
+                }
+                None => None,
+            };
+            if let Some(track) = mapped {
+                if Some(ix) == old_current {
+                    new_current = Some(new_tracks.len());
+                } else if queued_range.as_ref().is_some_and(|r| r.contains(&ix)) {
+                    new_user_queued += 1;
+                }
+                new_tracks.push(track);
+            }
+        }
+        self.tracks = new_tracks;
 
-        self.tracks = remap(&self.tracks);
         if let Some(orig) = self.original_order.as_ref() {
-            self.original_order = Some(remap(orig));
+            self.original_order = Some(
+                orig.iter()
+                    .filter_map(|old| {
+                        let key = (old.path.clone(), old.start_offset_ms);
+                        match fresh.get(&key) {
+                            Some(new) => Some(new.clone()),
+                            None if Some(&key) == current_key.as_ref() => Some(old.clone()),
+                            None => None,
+                        }
+                    })
+                    .collect(),
+            );
         }
 
-        self.current_index = current_key.and_then(|(path, off)| {
-            self.tracks
-                .iter()
-                .position(|t| t.path == path && t.start_offset_ms == off)
-        });
+        self.current_index = new_current;
+        self.user_queued = if self.current_index.is_some() {
+            new_user_queued
+        } else {
+            0
+        };
     }
 
     pub fn len(&self) -> usize {
@@ -269,6 +329,13 @@ impl PlaybackQueue {
 
     pub fn play_track_at(&mut self, index: usize) -> Option<&Rc<Track>> {
         if index < self.tracks.len() {
+            self.user_queued = match self.current_index {
+                Some(cur) if index == cur => self.user_queued,
+                Some(cur) if index > cur && index <= cur + self.user_queued => {
+                    cur + self.user_queued - index
+                }
+                _ => 0,
+            };
             self.current_index = Some(index);
             self.note_current();
             self.tracks.get(index)
@@ -287,6 +354,7 @@ impl PlaybackQueue {
         let next = current + 1;
         if next < self.tracks.len() {
             self.current_index = Some(next);
+            self.user_queued = self.user_queued.saturating_sub(1);
             self.note_current();
             return self.tracks.get(next);
         }
@@ -294,11 +362,13 @@ impl PlaybackQueue {
         match self.repeat {
             RepeatMode::All if !self.tracks.is_empty() => {
                 self.current_index = Some(0);
+                self.user_queued = 0;
                 self.note_current();
                 self.tracks.first()
             }
             _ => {
                 self.current_index = None;
+                self.user_queued = 0;
                 None
             }
         }
@@ -319,6 +389,7 @@ impl PlaybackQueue {
         match self.current_index {
             Some(current) if current > 0 => {
                 self.current_index = Some(current - 1);
+                self.user_queued = 0;
                 self.note_current();
                 PreviousAction::PreviousTrack(self.tracks.get(current - 1).unwrap().as_ref())
             }
@@ -407,7 +478,13 @@ impl PlaybackQueue {
     pub fn restore(&mut self, state: QueueRestore) {
         self.tracks = state.tracks;
         self.original_order = state.original_order;
-        self.current_index = state.current_index;
+        self.current_index = state.current_index.filter(|&i| i < self.tracks.len());
+        self.user_queued = match self.current_index {
+            Some(cur) => state
+                .user_queued
+                .min(self.tracks.len().saturating_sub(cur + 1)),
+            None => 0,
+        };
         self.shuffle = state.shuffle;
         self.repeat = state.repeat;
         self.source = state.source;
@@ -436,14 +513,32 @@ impl PlaybackQueue {
         }
     }
 
+    /// Queue a track in Spotify-style order: when a track is playing, insert
+    /// directly after the current track and any pending user-queued entries,
+    /// before the remaining tracks of the current context. When nothing is
+    /// playing (or the queue is empty), append to the end.
     pub fn append_track(&mut self, track: Rc<Track>, deduplicate: bool) {
         if !track.available || (deduplicate && self.tracks.iter().any(|t| t.id == track.id)) {
             return;
         }
-        if let Some(ref mut original) = self.original_order {
-            original.push(track.clone());
+        if let Some(cur) = self.current_index {
+            let insert_at = (cur + 1 + self.user_queued).min(self.tracks.len());
+            let anchor = self.tracks[insert_at - 1].clone();
+            self.tracks.insert(insert_at, track.clone());
+            if let Some(ref mut original) = self.original_order {
+                if let Some(pos) = find_track_pos(original, &anchor) {
+                    original.insert(pos + 1, track);
+                } else {
+                    original.push(track);
+                }
+            }
+            self.user_queued += 1;
+        } else {
+            if let Some(ref mut original) = self.original_order {
+                original.push(track.clone());
+            }
+            self.tracks.push(track);
         }
-        self.tracks.push(track);
         self.custom = true;
     }
 
@@ -459,9 +554,11 @@ impl PlaybackQueue {
         }
         let removed = self.tracks.remove(index);
         self.custom = !self.tracks.is_empty();
-        self.mixed.remove(&removed.id);
+        if !self.tracks.iter().any(|t| t.id == removed.id) {
+            self.mixed.remove(&removed.id);
+        }
         if let Some(ref mut original) = self.original_order
-            && let Some(pos) = original.iter().position(|t| t.id == removed.id)
+            && let Some(pos) = find_track_pos(original, &removed)
         {
             original.remove(pos);
         }
@@ -470,15 +567,22 @@ impl PlaybackQueue {
                 self.current_index = Some(cur - 1);
                 RemoveOutcome::Unaffected
             }
-            Some(cur) if index > cur => RemoveOutcome::Unaffected,
+            Some(cur) if index > cur => {
+                if index <= cur + self.user_queued {
+                    self.user_queued = self.user_queued.saturating_sub(1);
+                }
+                RemoveOutcome::Unaffected
+            }
             Some(_) => {
                 // index == cur: removed the currently-playing track.
                 if index < self.tracks.len() {
                     // The next track shifted into `index`; current_index stays.
+                    self.user_queued = self.user_queued.saturating_sub(1);
                     self.note_current();
                     RemoveOutcome::PlayNext(self.tracks[index].clone())
                 } else {
                     self.current_index = None;
+                    self.user_queued = 0;
                     RemoveOutcome::Stopped
                 }
             }
@@ -487,8 +591,10 @@ impl PlaybackQueue {
     }
 
     /// Move the track at `from` to position `to`, shifting the rest. Keeps the
-    /// currently-playing track pointed at the same track. Operates only on the
-    /// visible order; the shuffle `original_order` is intentionally left untouched.
+    /// currently-playing track pointed at the same track and updates the
+    /// user-queued block count when dragging into, out of, or across it.
+    /// Operates only on the visible order; the shuffle `original_order` is
+    /// intentionally left untouched.
     pub fn move_track(&mut self, from: usize, to: usize) {
         let len = self.tracks.len();
         if from >= len || to >= len || from == to {
@@ -498,7 +604,7 @@ impl PlaybackQueue {
         self.tracks.insert(to, track);
         self.custom = true;
         if let Some(cur) = self.current_index {
-            self.current_index = Some(if cur == from {
+            let new_cur = if cur == from {
                 to
             } else if from < to && cur > from && cur <= to {
                 cur - 1
@@ -506,13 +612,34 @@ impl PlaybackQueue {
                 cur + 1
             } else {
                 cur
-            });
+            };
+            self.user_queued = if from == cur {
+                if to > cur && to <= cur + self.user_queued {
+                    cur + self.user_queued - to
+                } else {
+                    0
+                }
+            } else {
+                let was_in_block = from > cur && from <= cur + self.user_queued;
+                if was_in_block {
+                    if to > new_cur && to <= new_cur + self.user_queued {
+                        self.user_queued
+                    } else {
+                        self.user_queued.saturating_sub(1)
+                    }
+                } else if to > new_cur && to <= new_cur + self.user_queued {
+                    self.user_queued + 1
+                } else {
+                    self.user_queued
+                }
+            };
+            self.current_index = Some(new_cur);
         }
     }
 
     pub fn mix_plan(&self) -> MixPlan {
-        let start = self.current_index.unwrap_or(0);
-        let first_upcoming = self.current_index.map_or(0, |current| current + 1);
+        let start = self.mix_anchor_start();
+        let first_upcoming = self.first_mix_drop();
         let mut plan = MixPlan {
             basis: Vec::new(),
             keep: Vec::new(),
@@ -545,7 +672,7 @@ impl PlaybackQueue {
             return false;
         }
         self.drop_upcoming_mixed();
-        let start = self.current_index.unwrap_or(0).min(self.tracks.len());
+        let start = self.mix_anchor_start().min(self.tracks.len());
         let anchors = self.tracks.split_off(start);
         let mut picks = playable(picks).into_iter();
         let mut after: HashMap<i64, Vec<Rc<Track>>> = HashMap::new();
@@ -585,6 +712,7 @@ impl PlaybackQueue {
         QueueSnapshot {
             ids: self.tracks.iter().map(|t| t.id).collect(),
             current: self.current_index,
+            user_queued: self.user_queued,
             heard: self.heard.clone(),
         }
     }
@@ -610,8 +738,19 @@ impl PlaybackQueue {
         Some(first)
     }
 
+    fn mix_anchor_start(&self) -> usize {
+        self.current_index
+            .map_or(0, |cur| cur + self.user_queued)
+    }
+
+    fn first_mix_drop(&self) -> usize {
+        self.current_index
+            .map_or(0, |cur| cur + 1 + self.user_queued)
+    }
+
     fn matches(&self, snapshot: &QueueSnapshot) -> bool {
         self.current_index == snapshot.current
+            && self.user_queued == snapshot.user_queued
             && self
                 .tracks
                 .iter()
@@ -623,7 +762,7 @@ impl PlaybackQueue {
         if self.mixed.is_empty() {
             return;
         }
-        let first_upcoming = self.current_index.map_or(0, |current| current + 1);
+        let first_upcoming = self.first_mix_drop();
         let mut dropped = HashSet::new();
         let mut ix = 0;
         self.tracks.retain(|track| {
@@ -647,33 +786,94 @@ impl PlaybackQueue {
         }
         self.original_order = Some(self.tracks.clone());
 
-        let current_id = self
-            .current_index
-            .and_then(|i| self.tracks.get(i))
-            .map(|t| t.id);
-
         let mut rng = rand::rng();
-        self.tracks.shuffle(&mut rng);
+        if let Some(cur) = self.current_index {
+            let cur_track = self.tracks[cur].clone();
+            let queued_end = (cur + 1 + self.user_queued).min(self.tracks.len());
+            let queued = self.tracks[cur + 1..queued_end].to_vec();
+            let mut rest = Vec::with_capacity(self.tracks.len() - 1 - queued.len());
+            rest.extend_from_slice(&self.tracks[..cur]);
+            rest.extend_from_slice(&self.tracks[queued_end..]);
+            rest.shuffle(&mut rng);
 
-        if let Some(id) = current_id
-            && let Some(pos) = self.tracks.iter().position(|t| t.id == id)
-        {
-            self.tracks.swap(0, pos);
+            self.tracks.clear();
+            self.tracks.push(cur_track);
+            self.tracks.extend(queued);
+            self.tracks.extend(rest);
             self.current_index = Some(0);
+            self.user_queued = queued_end - (cur + 1);
+        } else {
+            self.tracks.shuffle(&mut rng);
+            self.user_queued = 0;
         }
     }
 
     fn restore_original_order(&mut self) {
-        let Some(original) = self.original_order.take() else {
+        let Some(mut original) = self.original_order.take() else {
             return;
         };
-        let current_id = self
-            .current_index
-            .and_then(|i| self.tracks.get(i))
-            .map(|t| t.id);
+        let Some(cur) = self.current_index else {
+            self.tracks = original;
+            self.user_queued = 0;
+            return;
+        };
+        let Some(current_track) = self.tracks.get(cur).cloned() else {
+            self.tracks = original;
+            self.current_index = None;
+            self.user_queued = 0;
+            return;
+        };
+        let queued_end = (cur + 1 + self.user_queued).min(self.tracks.len());
+        let queued = self.tracks[cur + 1..queued_end].to_vec();
+
+        let mut cur_pos = find_track_pos(&original, &current_track);
+        if !queued.is_empty()
+            && let Some(mut cpos) = cur_pos
+        {
+            for q in &queued {
+                if let Some(pos) = find_track_pos_skip(&original, q, cpos) {
+                    original.remove(pos);
+                    if pos < cpos {
+                        cpos -= 1;
+                    }
+                }
+            }
+            let count = queued.len();
+            original.splice(cpos + 1..cpos + 1, queued);
+            cur_pos = Some(cpos);
+            self.user_queued = count;
+        } else {
+            self.user_queued = 0;
+        }
+
         self.tracks = original;
-        self.current_index = current_id.and_then(|id| self.tracks.iter().position(|t| t.id == id));
+        self.current_index = cur_pos;
+        if self.current_index.is_none() {
+            self.user_queued = 0;
+        }
     }
+}
+
+fn find_track_pos(list: &[Rc<Track>], target: &Rc<Track>) -> Option<usize> {
+    list.iter()
+        .position(|t| Rc::ptr_eq(t, target))
+        .or_else(|| list.iter().position(|t| t.id == target.id))
+}
+
+/// Find `target` in `list` while skipping `skip_index`. Prefers exact `Rc`
+/// identity; falls back to matching `id`, scanning from `skip_index + 1`
+/// forward first so duplicate tracks right after `current` are matched before
+/// earlier copies in the context.
+fn find_track_pos_skip(list: &[Rc<Track>], target: &Rc<Track>, skip_index: usize) -> Option<usize> {
+    if let Some(pos) = list
+        .iter()
+        .enumerate()
+        .find_map(|(i, t)| (i != skip_index && Rc::ptr_eq(t, target)).then_some(i))
+    {
+        return Some(pos);
+    }
+    let after = (skip_index + 1..list.len()).find(|&i| list[i].id == target.id);
+    after.or_else(|| (0..skip_index).find(|&i| list[i].id == target.id))
 }
 
 fn playable(tracks: Vec<Rc<Track>>) -> Vec<Rc<Track>> {
@@ -1352,6 +1552,7 @@ mod tests {
             tracks: sample_tracks(3),
             original_order: None,
             current_index: Some(1),
+            user_queued: 0,
             shuffle: false,
             repeat: RepeatMode::Off,
             source: QueueSource::Unknown,
@@ -1563,5 +1764,496 @@ mod tests {
 
         q.set_shuffle(false);
         assert_eq!(ids(&q), vec![1, 2, 3, 4, 100, 101]);
+    }
+
+    #[test]
+    fn append_while_playing_inserts_in_order_right_after_current() {
+        let mut q = PlaybackQueue::new();
+        q.set_tracks_and_play_at(sample_tracks(5), 1, QueueSource::Playlist(3));
+
+        q.append_track(track(10, "/q/10"), false);
+        q.append_track(track(11, "/q/11"), false);
+        q.append_track(track(12, "/q/12"), false);
+
+        assert_eq!(ids(&q), vec![0, 1, 10, 11, 12, 2, 3, 4]);
+        assert_eq!(q.current_index(), Some(1));
+        assert_eq!(q.user_queued_count(), 3);
+        assert_eq!(q.user_queued_range(), Some(2..5));
+        assert!(q.is_custom());
+        assert_eq!(q.source(), QueueSource::Playlist(3));
+    }
+
+    #[test]
+    fn append_tracks_batch_preserves_order_and_stacks_after_earlier_queued() {
+        let mut q = PlaybackQueue::new();
+        q.set_tracks_and_play_at(sample_tracks(4), 0, QueueSource::Unknown);
+
+        q.append_tracks(vec![track(10, "/q/10"), track(11, "/q/11")], false);
+        q.append_tracks(vec![track(12, "/q/12"), track(13, "/q/13")], false);
+
+        assert_eq!(ids(&q), vec![0, 10, 11, 12, 13, 1, 2, 3]);
+        assert_eq!(q.user_queued_count(), 4);
+    }
+
+    #[test]
+    fn append_when_empty_or_nothing_playing_keeps_end_append() {
+        let mut q = PlaybackQueue::new();
+        q.append_tracks(vec![track(10, "/q/10"), track(11, "/q/11")], false);
+        assert_eq!(ids(&q), vec![10, 11]);
+        assert_eq!(q.current_index(), None);
+        assert_eq!(q.user_queued_count(), 0);
+        assert_eq!(q.user_queued_range(), None);
+
+        // Queue that has finished playing (current_index == None) also appends at end.
+        q.set_tracks_and_play_at(sample_tracks(2), 1, QueueSource::Unknown);
+        assert!(q.next_track().is_none());
+        assert_eq!(q.current_index(), None);
+        q.append_track(track(99, "/q/99"), false);
+        assert_eq!(ids(&q), vec![0, 1, 99]);
+        assert_eq!(q.user_queued_count(), 0);
+    }
+
+    #[test]
+    fn advancing_through_user_queued_block_and_queueing_mid_block() {
+        let mut q = PlaybackQueue::new();
+        q.set_tracks_and_play_at(sample_tracks(4), 0, QueueSource::Unknown);
+        q.append_tracks(vec![track(10, "/q/10"), track(11, "/q/11")], false);
+        assert_eq!(ids(&q), vec![0, 10, 11, 1, 2, 3]);
+        assert_eq!(q.user_queued_count(), 2);
+
+        // Advance to first queued track (10).
+        assert_eq!(q.next_track().map(|t| t.id), Some(10));
+        assert_eq!(q.current_index(), Some(1));
+        assert_eq!(q.user_queued_count(), 1);
+
+        // Queue 12 while playing 10: lands after 11, before 1.
+        q.append_track(track(12, "/q/12"), false);
+        assert_eq!(ids(&q), vec![0, 10, 11, 12, 1, 2, 3]);
+        assert_eq!(q.user_queued_count(), 2);
+
+        // Advance through 11, 12, then back into context (1).
+        assert_eq!(q.skip_to_next().map(|t| t.id), Some(11));
+        assert_eq!(q.user_queued_count(), 1);
+        assert_eq!(q.next_track().map(|t| t.id), Some(12));
+        assert_eq!(q.user_queued_count(), 0);
+        assert_eq!(q.next_track().map(|t| t.id), Some(1));
+        assert_eq!(q.user_queued_count(), 0);
+    }
+
+    #[test]
+    fn play_track_at_into_past_on_and_before_queued_block() {
+        let mut q = PlaybackQueue::new();
+        q.set_tracks_and_play_at(sample_tracks(5), 1, QueueSource::Unknown);
+        q.append_tracks(
+            vec![track(10, "/q/10"), track(11, "/q/11"), track(12, "/q/12")],
+            false,
+        );
+        // [0, 1*, 10, 11, 12, 2, 3, 4], user_queued = 3
+
+        // Clicking current track keeps block.
+        q.play_track_at(1);
+        assert_eq!(q.user_queued_count(), 3);
+
+        // Jumping into middle of block (index 3 = track 11) leaves only [12].
+        assert_eq!(q.play_track_at(3).map(|t| t.id), Some(11));
+        assert_eq!(q.user_queued_count(), 1);
+        assert_eq!(q.user_queued_range(), Some(4..5));
+
+        // Jumping past the block resets user_queued to 0.
+        assert_eq!(q.play_track_at(6).map(|t| t.id), Some(3));
+        assert_eq!(q.user_queued_count(), 0);
+
+        // Jumping before current resets user_queued to 0 without losing tracks.
+        q.append_track(track(20, "/q/20"), false);
+        assert_eq!(q.user_queued_count(), 1);
+        assert_eq!(q.play_track_at(0).map(|t| t.id), Some(0));
+        assert_eq!(q.user_queued_count(), 0);
+        assert!(ids(&q).contains(&20));
+    }
+
+    #[test]
+    fn previous_handles_seek_vs_step_back_with_queued_block() {
+        let mut q = PlaybackQueue::new();
+        q.set_tracks_and_play_at(sample_tracks(4), 1, QueueSource::Unknown);
+        q.append_tracks(vec![track(10, "/q/10"), track(11, "/q/11")], false);
+
+        // Past 3s only seeks to start and preserves queued block.
+        assert!(matches!(q.previous(5.0), PreviousAction::SeekToStart));
+        assert_eq!(q.current_index(), Some(1));
+        assert_eq!(q.user_queued_count(), 2);
+
+        // Stepping back to 0 clears user_queued so playlist track 1 is not tagged as queued.
+        assert!(matches!(q.previous(0.0), PreviousAction::PreviousTrack(t) if t.id == 0));
+        assert_eq!(q.current_index(), Some(0));
+        assert_eq!(q.user_queued_count(), 0);
+        assert_eq!(ids(&q), vec![0, 1, 10, 11, 2, 3]);
+    }
+
+    #[test]
+    fn remove_track_at_updates_user_queued_across_all_regions() {
+        let mut q = PlaybackQueue::new();
+        q.set_tracks_and_play_at(sample_tracks(5), 2, QueueSource::Unknown);
+        q.append_tracks(
+            vec![track(10, "/q/10"), track(11, "/q/11"), track(12, "/q/12")],
+            false,
+        );
+        // [0, 1, 2*, 10, 11, 12, 3, 4], cur = 2, uq = 3
+
+        // Remove before current: shifts current, keeps uq = 3.
+        assert!(matches!(q.remove_track_at(0), RemoveOutcome::Unaffected));
+        assert_eq!(q.current_index(), Some(1));
+        assert_eq!(q.user_queued_count(), 3);
+
+        // Remove after block: leaves current and uq untouched.
+        assert!(matches!(q.remove_track_at(6), RemoveOutcome::Unaffected));
+        assert_eq!(q.current_index(), Some(1));
+        assert_eq!(q.user_queued_count(), 3);
+
+        // Remove inside block (track 11 at index 3): shrinks uq to 2.
+        assert!(matches!(q.remove_track_at(3), RemoveOutcome::Unaffected));
+        assert_eq!(q.current_index(), Some(1));
+        assert_eq!(q.user_queued_count(), 2);
+        assert_eq!(ids(&q), vec![1, 2, 10, 12, 3]);
+
+        // Remove current (index 1): advances into queued track 10, shrinks uq to 1.
+        match q.remove_track_at(1) {
+            RemoveOutcome::PlayNext(t) => assert_eq!(t.id, 10),
+            _ => panic!("expected PlayNext(10)"),
+        }
+        assert_eq!(q.current_index(), Some(1));
+        assert_eq!(q.user_queued_count(), 1);
+        assert_eq!(ids(&q), vec![1, 10, 12, 3]);
+    }
+
+    #[test]
+    fn move_track_within_into_out_of_and_across_queued_block() {
+        let mut q = PlaybackQueue::new();
+        q.set_tracks_and_play_at(sample_tracks(5), 1, QueueSource::Unknown);
+        q.append_tracks(vec![track(10, "/q/10"), track(11, "/q/11")], false);
+        // [0, 1*, 10, 11, 2, 3, 4], cur = 1, uq = 2
+
+        // Reorder within block (swap 10 and 11).
+        q.move_track(2, 3);
+        assert_eq!(ids(&q), vec![0, 1, 11, 10, 2, 3, 4]);
+        assert_eq!(q.current_index(), Some(1));
+        assert_eq!(q.user_queued_count(), 2);
+
+        // Drag later track 3 (index 5) into block at index 3.
+        q.move_track(5, 3);
+        assert_eq!(ids(&q), vec![0, 1, 11, 3, 10, 2, 4]);
+        assert_eq!(q.current_index(), Some(1));
+        assert_eq!(q.user_queued_count(), 3);
+
+        // Drag queued track 10 (index 4) out past the block to index 6.
+        q.move_track(4, 6);
+        assert_eq!(ids(&q), vec![0, 1, 11, 3, 2, 4, 10]);
+        assert_eq!(q.current_index(), Some(1));
+        assert_eq!(q.user_queued_count(), 2);
+
+        // Drag queued track 11 (index 2) out before current to index 0.
+        q.move_track(2, 0);
+        assert_eq!(ids(&q), vec![11, 0, 1, 3, 2, 4, 10]);
+        assert_eq!(q.current_index(), Some(2));
+        assert_eq!(q.user_queued_count(), 1);
+
+        // Drag earlier track 0 (index 1) into block right after current (target index 2 = current).
+        q.move_track(1, 2);
+        assert_eq!(ids(&q), vec![11, 1, 0, 3, 2, 4, 10]);
+        assert_eq!(q.current_index(), Some(1));
+        assert_eq!(q.user_queued_count(), 2);
+
+        // Drag earlier track 11 (index 0) past the block to index 4: block stays [0, 3].
+        q.move_track(0, 4);
+        assert_eq!(ids(&q), vec![1, 0, 3, 2, 11, 4, 10]);
+        assert_eq!(q.current_index(), Some(0));
+        assert_eq!(q.user_queued_count(), 2);
+
+        // Drag current (0) one step into the block (index 1): remaining block is [3].
+        q.move_track(0, 1);
+        assert_eq!(ids(&q), vec![0, 1, 3, 2, 11, 4, 10]);
+        assert_eq!(q.current_index(), Some(1));
+        assert_eq!(q.user_queued_count(), 1);
+
+        // Drag current (1) past the block (index 5): block resets to 0.
+        q.move_track(1, 5);
+        assert_eq!(q.current_index(), Some(5));
+        assert_eq!(q.user_queued_count(), 0);
+    }
+
+    #[test]
+    fn shuffle_keeps_user_queued_block_intact_right_after_current_and_restores() {
+        for _ in 0..20 {
+            let mut q = PlaybackQueue::new();
+            q.set_tracks_and_play_at(sample_tracks(15), 4, QueueSource::Unknown);
+            q.append_tracks(
+                vec![track(100, "/q/100"), track(101, "/q/101"), track(102, "/q/102")],
+                false,
+            );
+
+            q.set_shuffle(true);
+            assert_eq!(q.current_index(), Some(0));
+            assert_eq!(q.current_track().map(|t| t.id), Some(4));
+            assert_eq!(q.user_queued_count(), 3);
+            assert_eq!(&ids(&q)[0..4], &[4, 100, 101, 102]);
+            assert_eq!(q.len(), 18);
+
+            q.set_shuffle(false);
+            assert_eq!(q.current_index(), Some(4));
+            assert_eq!(q.current_track().map(|t| t.id), Some(4));
+            assert_eq!(q.user_queued_count(), 3);
+            let mut expected: Vec<i64> = (0..=4).collect();
+            expected.extend([100, 101, 102]);
+            expected.extend(5..15);
+            assert_eq!(ids(&q), expected);
+        }
+    }
+
+    #[test]
+    fn queueing_while_shuffled_survives_advancing_and_turning_shuffle_off() {
+        let mut q = PlaybackQueue::new();
+        q.set_shuffle(true);
+        q.set_tracks_and_play_at(sample_tracks(10), 2, QueueSource::Unknown);
+        // Move to whatever shuffled track is at index 1.
+        let playing_id = q.next_track().unwrap().id;
+        assert_eq!(q.current_index(), Some(1));
+
+        // Queue two tracks while shuffle is on.
+        q.append_tracks(vec![track(100, "/q/100"), track(101, "/q/101")], false);
+        assert_eq!(q.user_queued_count(), 2);
+        assert_eq!(&ids(&q)[1..4], &[playing_id, 100, 101]);
+
+        // Advance into first queued track and queue one more.
+        assert_eq!(q.next_track().map(|t| t.id), Some(100));
+        assert_eq!(q.user_queued_count(), 1);
+        q.append_track(track(102, "/q/102"), false);
+        assert_eq!(q.user_queued_count(), 2);
+        assert_eq!(&ids(&q)[2..5], &[100, 101, 102]);
+
+        // Turn shuffle off: current stays 100, pending [101, 102] stay directly after it,
+        // and all 10 original tracks remain in natural order around them.
+        q.set_shuffle(false);
+        let cur = q.current_index().unwrap();
+        assert_eq!(q.current_track().map(|t| t.id), Some(100));
+        assert_eq!(q.user_queued_count(), 2);
+        assert_eq!(&ids(&q)[cur..cur + 3], &[100, 101, 102]);
+        let context_only: Vec<i64> = ids(&q).into_iter().filter(|&id| id < 100).collect();
+        assert_eq!(context_only, (0..10).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn duplicate_queued_track_survives_shuffle_on_and_off() {
+        let mut q = PlaybackQueue::new();
+        q.set_tracks_and_play_at(sample_tracks(5), 0, QueueSource::Unknown);
+        // Queue track 3 again (duplicate id).
+        q.append_track(track(3, "/p/3.flac"), false);
+        assert_eq!(ids(&q), vec![0, 3, 1, 2, 3, 4]);
+        assert_eq!(q.user_queued_count(), 1);
+
+        q.set_shuffle(true);
+        assert_eq!(&ids(&q)[0..2], &[0, 3]);
+        assert_eq!(q.user_queued_count(), 1);
+        assert_eq!(ids(&q).iter().filter(|&&id| id == 3).count(), 2);
+
+        q.set_shuffle(false);
+        assert_eq!(ids(&q), vec![0, 3, 1, 2, 3, 4]);
+        assert_eq!(q.current_index(), Some(0));
+        assert_eq!(q.user_queued_count(), 1);
+    }
+
+    #[test]
+    fn move_into_queued_block_while_shuffled_survives_shuffle_off() {
+        let mut q = PlaybackQueue::new();
+        q.set_shuffle(true);
+        q.set_tracks_and_play_at(sample_tracks(6), 0, QueueSource::Unknown);
+        q.append_track(track(100, "/q/100"), false);
+        // tracks: [0, 100, rest...]
+        let dragged_id = q.tracks_vec()[4].id;
+        q.move_track(4, 1);
+        assert_eq!(&ids(&q)[0..3], &[0, dragged_id, 100]);
+        assert_eq!(q.user_queued_count(), 2);
+
+        q.set_shuffle(false);
+        let cur = q.current_index().unwrap();
+        assert_eq!(q.current_track().map(|t| t.id), Some(0));
+        assert_eq!(q.user_queued_count(), 2);
+        assert_eq!(&ids(&q)[cur..cur + 3], &[0, dragged_id, 100]);
+        assert_eq!(q.len(), 7);
+    }
+
+    #[test]
+    fn repeat_all_plays_queued_tracks_on_last_track_before_wrapping() {
+        let mut q = PlaybackQueue::new();
+        q.set_tracks_and_play_at(sample_tracks(3), 2, QueueSource::Unknown);
+        q.set_repeat(RepeatMode::All);
+        q.append_tracks(vec![track(10, "/q/10"), track(11, "/q/11")], false);
+        assert_eq!(ids(&q), vec![0, 1, 2, 10, 11]);
+        assert_eq!(q.user_queued_count(), 2);
+
+        assert_eq!(q.next_track().map(|t| t.id), Some(10));
+        assert_eq!(q.user_queued_count(), 1);
+        assert_eq!(q.next_track().map(|t| t.id), Some(11));
+        assert_eq!(q.user_queued_count(), 0);
+        // Now wraps to index 0.
+        assert_eq!(q.next_track().map(|t| t.id), Some(0));
+        assert_eq!(q.current_index(), Some(0));
+        assert_eq!(q.user_queued_count(), 0);
+    }
+
+    #[test]
+    fn repeat_one_preserves_user_queued_block() {
+        let mut q = PlaybackQueue::new();
+        q.set_tracks_and_play_at(sample_tracks(3), 0, QueueSource::Unknown);
+        q.append_tracks(vec![track(10, "/q/10"), track(11, "/q/11")], false);
+        q.set_repeat(RepeatMode::One);
+
+        assert_eq!(q.next_track().map(|t| t.id), Some(0));
+        assert_eq!(q.current_index(), Some(0));
+        assert_eq!(q.user_queued_count(), 2);
+    }
+
+    #[test]
+    fn dedup_respects_existing_tracks_while_playing() {
+        let mut q = PlaybackQueue::new();
+        q.set_tracks_and_play_at(sample_tracks(3), 0, QueueSource::Unknown);
+        // Track 2 is already in the playlist: skipped with dedup=true.
+        q.append_track(track(2, "/p/2.flac"), true);
+        assert_eq!(q.len(), 3);
+        assert_eq!(q.user_queued_count(), 0);
+        assert!(!q.is_custom());
+
+        // New track 10 is inserted; second add of 10 with dedup=true is skipped.
+        q.append_tracks(vec![track(10, "/q/10"), track(10, "/q/10")], true);
+        assert_eq!(ids(&q), vec![0, 10, 1, 2]);
+        assert_eq!(q.user_queued_count(), 1);
+        assert!(q.is_custom());
+    }
+
+    #[test]
+    fn set_tracks_and_clear_reset_user_queued() {
+        let mut q = PlaybackQueue::new();
+        q.set_tracks_and_play_at(sample_tracks(4), 1, QueueSource::Unknown);
+        q.append_track(track(10, "/q/10"), false);
+        assert_eq!(q.user_queued_count(), 1);
+
+        q.set_tracks_and_play_at(sample_tracks(3), 0, QueueSource::Unknown);
+        assert_eq!(q.user_queued_count(), 0);
+        assert_eq!(ids(&q), vec![0, 1, 2]);
+
+        q.append_track(track(11, "/q/11"), false);
+        assert_eq!(q.user_queued_count(), 1);
+        q.clear();
+        assert_eq!(q.user_queued_count(), 0);
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn refresh_keeping_current_preserves_pending_queued_tracks() {
+        let mut q = PlaybackQueue::new();
+        q.set_tracks_and_play_at(sample_tracks(4), 1, QueueSource::Playlist(7));
+        q.append_tracks(vec![track(10, "/q/10"), track(11, "/q/11")], false);
+
+        // Playlist gains track 4 and drops track 2.
+        let updated = vec![
+            track(0, "/p/0.flac"),
+            track(1, "/p/1.flac"),
+            track(3, "/p/3.flac"),
+            track(4, "/p/4.flac"),
+        ];
+        q.refresh_keeping_current(updated);
+        assert_eq!(ids(&q), vec![0, 1, 10, 11, 3, 4]);
+        assert_eq!(q.current_index(), Some(1));
+        assert_eq!(q.user_queued_count(), 2);
+        assert!(q.is_custom());
+
+        // If current track disappears from playlist, user_queued resets to 0.
+        q.refresh_keeping_current(vec![track(3, "/p/3.flac"), track(4, "/p/4.flac")]);
+        assert_eq!(q.current_index(), None);
+        assert_eq!(q.user_queued_count(), 0);
+        assert!(!q.is_custom());
+    }
+
+    #[test]
+    fn remap_updates_user_queued_when_queued_tracks_vanish() {
+        let mut q = PlaybackQueue::new();
+        q.set_tracks_and_play_at(sample_tracks(4), 1, QueueSource::Unknown);
+        q.append_tracks(
+            vec![track(10, "/q/10.flac"), track(11, "/q/11.flac")],
+            false,
+        );
+        // [0, 1*, 10, 11, 2, 3]
+        // Drop track 0 (before current) and track 10 (inside queued block).
+        let refreshed = vec![
+            track(101, "/p/1.flac"),
+            track(111, "/q/11.flac"),
+            track(102, "/p/2.flac"),
+            track(103, "/p/3.flac"),
+        ];
+        q.remap_to_fresh_tracks(&fresh_map(&refreshed));
+        assert_eq!(ids(&q), vec![101, 111, 102, 103]);
+        assert_eq!(q.current_index(), Some(0));
+        assert_eq!(q.user_queued_count(), 1);
+    }
+
+    #[test]
+    fn mix_in_inserts_after_user_queued_block_without_splitting_it() {
+        let mut q = PlaybackQueue::new();
+        let list = (1..=4).map(|id| track(id, &format!("/{id}"))).collect();
+        q.set_tracks_and_play_at(list, 0, QueueSource::Unknown);
+        q.append_tracks(vec![track(10, "/q/10"), track(11, "/q/11")], false);
+        // [1*, 10, 11, 2, 3, 4], cur = 0, uq = 2
+
+        let plan = q.mix_plan();
+        // Anchors start at index 2 (track 11): [11, 2, 3, 4] -> 4 anchors.
+        assert_eq!(plan.anchors, 4);
+        assert!(q.mix_in(&plan.snapshot, picks(100..104), &[1, 1, 1, 1]));
+        // Queued block [10, 11] stays intact immediately after current track 1.
+        assert_eq!(ids(&q), vec![1, 10, 11, 100, 2, 101, 3, 102, 4, 103]);
+        assert_eq!(q.current_index(), Some(0));
+        assert_eq!(q.user_queued_count(), 2);
+    }
+
+    #[test]
+    fn restore_round_trips_and_clamps_user_queued() {
+        let mut q = PlaybackQueue::new();
+        q.restore(QueueRestore {
+            tracks: sample_tracks(5),
+            original_order: None,
+            current_index: Some(1),
+            user_queued: 2,
+            shuffle: false,
+            repeat: RepeatMode::Off,
+            source: QueueSource::Unknown,
+            custom: true,
+        });
+        assert_eq!(q.current_index(), Some(1));
+        assert_eq!(q.user_queued_count(), 2);
+        assert_eq!(q.user_queued_range(), Some(2..4));
+
+        // Oversized user_queued is clamped to remaining tracks after current.
+        q.restore(QueueRestore {
+            tracks: sample_tracks(4),
+            original_order: None,
+            current_index: Some(2),
+            user_queued: 99,
+            shuffle: false,
+            repeat: RepeatMode::Off,
+            source: QueueSource::Unknown,
+            custom: true,
+        });
+        assert_eq!(q.user_queued_count(), 1);
+        assert_eq!(q.user_queued_range(), Some(3..4));
+
+        // No current track forces user_queued to 0.
+        q.restore(QueueRestore {
+            tracks: sample_tracks(3),
+            original_order: None,
+            current_index: None,
+            user_queued: 2,
+            shuffle: false,
+            repeat: RepeatMode::Off,
+            source: QueueSource::Unknown,
+            custom: false,
+        });
+        assert_eq!(q.user_queued_count(), 0);
     }
 }

@@ -577,6 +577,8 @@ pub struct PlaybackState {
     #[serde(default)]
     pub current_index: Option<usize>,
     #[serde(default)]
+    pub user_queued: usize,
+    #[serde(default)]
     pub position_ms: u64,
     #[serde(default)]
     pub shuffle: bool,
@@ -2845,6 +2847,7 @@ mod tests {
                 queue: vec![track.clone()],
                 original_queue: Some(vec![track.clone()]),
                 current_index: Some(0),
+                user_queued: 0,
                 position_ms: 12_345,
                 shuffle: true,
                 repeat: RepeatModePersist::All,
@@ -3103,10 +3106,28 @@ mod tests {
         assert!((settings.volume - 1.0).abs() < f32::EPSILON);
         assert!(settings.playback.queue.is_empty());
         assert_eq!(settings.playback.current_index, None);
+        assert_eq!(settings.playback.user_queued, 0);
         assert_eq!(settings.playback.position_ms, 0);
         assert_eq!(settings.font_scale, FontScale::Small);
         assert!(settings.cast_enabled);
         assert!(settings.cast_device_volume);
+    }
+
+    #[test]
+    fn playback_state_user_queued_defaults_and_roundtrips() {
+        let legacy = r#"{"queue":[],"current_index":0,"position_ms":100}"#;
+        let state: PlaybackState = serde_json::from_str(legacy).unwrap();
+        assert_eq!(state.user_queued, 0);
+
+        let with_queued = PlaybackState {
+            current_index: Some(1),
+            user_queued: 3,
+            ..PlaybackState::default()
+        };
+        let json = serde_json::to_string(&with_queued).unwrap();
+        let back: PlaybackState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.user_queued, 3);
+        assert_eq!(back.current_index, Some(1));
     }
 
     #[test]

@@ -31,7 +31,7 @@ use crate::panel_header::{
     HEADER_HEIGHT, panel_header, panel_header_actions, panel_header_button,
     panel_header_button_colored,
 };
-use crate::playback_queue::RemoveOutcome;
+use crate::playback_queue::{QueueSource, RemoveOutcome};
 use crate::playlist_popup::OpenAddToPlaylist;
 use crate::services::Services;
 use crate::settings_store::SettingsStore;
@@ -74,6 +74,7 @@ struct QueueRowParams {
     show_queue_actions: bool,
     show_queue_artist: bool,
     item_height: f32,
+    section_height: f32,
     cover_size: f32,
     buttons: RowButtonColors,
 }
@@ -101,6 +102,7 @@ impl QueueRowParams {
             } else {
                 rem * 2.25 + 1.
             },
+            section_height: rem * 1.75 + 1.,
             cover_size: if show_queue_artist {
                 rem * 2.0
             } else {
@@ -109,6 +111,13 @@ impl QueueRowParams {
             buttons: RowButtonColors::from_cx(cx),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QueueListItem {
+    Track(usize),
+    NextInQueue,
+    NextFromContext,
 }
 
 struct Track {
@@ -135,6 +144,10 @@ impl Track {
 pub struct QueueView {
     tracks: Vec<Track>,
     current_index: Option<usize>,
+    user_queued: usize,
+    next_up_label: SharedString,
+    list_items: Vec<QueueListItem>,
+    cached_heights: (f32, f32),
     is_playing: bool,
     visible: bool,
     item_sizes: Rc<Vec<Size<Pixels>>>,
@@ -215,7 +228,8 @@ impl QueueView {
                             cx.notify();
                         }
                     }
-                    LibraryEvent::PlaylistTracksChanged { .. } => {
+                    LibraryEvent::PlaylistTracksChanged { .. }
+                    | LibraryEvent::PlaylistsChanged => {
                         // Services has already synced the queue if it was
                         // backed by this playlist; refresh our snapshot.
                         this.refresh_tracks(cx);
@@ -224,8 +238,14 @@ impl QueueView {
                         let len_before = this.tracks.len();
                         this.refresh_tracks(cx);
                         if this.visible && this.tracks.len() > len_before {
-                            this.scroll_handle
-                                .scroll_to_item(this.tracks.len() - 1, gpui::ScrollStrategy::Top);
+                            if this.user_queued > 0 {
+                                this.scroll_current_into_view();
+                            } else if !this.list_items.is_empty() {
+                                this.scroll_handle.scroll_to_item(
+                                    this.list_items.len() - 1,
+                                    gpui::ScrollStrategy::Top,
+                                );
+                            }
                         }
                     }
                     LibraryEvent::CatalogChanged => {
@@ -240,6 +260,10 @@ impl QueueView {
         let mut result = Self {
             tracks: Vec::new(),
             current_index: None,
+            user_queued: 0,
+            next_up_label: SharedString::new_static("Next up"),
+            list_items: Vec::new(),
+            cached_heights: (0., 0.),
             is_playing,
             visible: false,
             scroll_handle: VirtualListScrollHandle::new(),
@@ -319,6 +343,8 @@ impl QueueView {
         let queue = services.playback_queue.borrow();
         let new_tracks = queue.tracks_vec();
         let new_index = queue.current_index();
+        let new_user_queued = queue.user_queued_count();
+        let source = queue.source();
         drop(queue);
         let is_same_queue = self.tracks.len() == new_tracks.len()
             && self
@@ -343,22 +369,59 @@ impl QueueView {
                 })
                 .collect();
         };
+        let next_up_label = if new_user_queued > 0 {
+            match source {
+                QueueSource::Playlist(id) => services
+                    .library
+                    .playlists()
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| SharedString::from(format!("Next from: {}", p.name)))
+                    .unwrap_or_else(|| SharedString::new_static("Next up")),
+                QueueSource::AllTracks => {
+                    SharedString::from(format!("Next from: {}", tr().all_tracks))
+                }
+                QueueSource::Unknown => SharedString::new_static("Next up"),
+            }
+        } else {
+            SharedString::new_static("Next up")
+        };
+        let new_list_items = build_list_items(self.tracks.len(), new_index, new_user_queued);
+        if new_list_items != self.list_items {
+            self.list_items = new_list_items;
+            self.item_sizes = Rc::new(Vec::new());
+        }
         self.current_index = new_index;
+        self.user_queued = new_user_queued;
+        self.next_up_label = next_up_label;
         cx.notify();
     }
 
-    fn virtual_list_item_sizes(&mut self, item_height: f32) -> Rc<Vec<Size<Pixels>>> {
-        if self.tracks.len() == self.item_sizes.len()
-            && self
-                .item_sizes
-                .first()
-                .unwrap_or(&Size::new(px(0.), px(0.)))
-                .height
-                == px(item_height)
+    fn virtual_list_item_sizes(
+        &mut self,
+        item_height: f32,
+        section_height: f32,
+    ) -> Rc<Vec<Size<Pixels>>> {
+        if self.list_items.len() == self.item_sizes.len()
+            && self.cached_heights == (item_height, section_height)
         {
             self.item_sizes.clone()
         } else {
-            self.item_sizes = Rc::new(vec![Size::new(px(0.), px(item_height)); self.tracks.len()]);
+            let sizes = self
+                .list_items
+                .iter()
+                .map(|item| {
+                    let h = match item {
+                        QueueListItem::Track(_) => item_height,
+                        QueueListItem::NextInQueue | QueueListItem::NextFromContext => {
+                            section_height
+                        }
+                    };
+                    Size::new(px(0.), px(h))
+                })
+                .collect();
+            self.item_sizes = Rc::new(sizes);
+            self.cached_heights = (item_height, section_height);
             self.item_sizes.clone()
         }
     }
@@ -392,15 +455,26 @@ impl Render for QueueView {
                     v_virtual_list(
                         cx.entity().clone(),
                         "queue_list",
-                        self.virtual_list_item_sizes(params.item_height),
+                        self.virtual_list_item_sizes(params.item_height, params.section_height),
                         move |view, visible_range, window, cx| {
                             if let Some(room) = list_room {
                                 view.note_current_away(room, params.item_height, window, cx);
                             }
                             visible_range
-                                .map(|track_ix| {
-                                    queue_visible_range_row(cx, view, &params, track_ix)
-                                        .into_any_element()
+                                .map(|list_ix| match view.list_items[list_ix] {
+                                    QueueListItem::Track(track_ix) => {
+                                        queue_visible_range_row(cx, view, &params, track_ix)
+                                            .into_any_element()
+                                    }
+                                    QueueListItem::NextInQueue => queue_section_row(
+                                        SharedString::new_static("Next in queue"),
+                                        &params,
+                                    )
+                                    .into_any_element(),
+                                    QueueListItem::NextFromContext => {
+                                        queue_section_row(view.next_up_label.clone(), &params)
+                                            .into_any_element()
+                                    }
                                 })
                                 .collect::<Vec<_>>()
                         },
@@ -411,6 +485,51 @@ impl Render for QueueView {
                 .scrollbar(&self.scroll_handle, ScrollbarAxis::Vertical),
         )
     }
+}
+
+fn build_list_items(
+    track_count: usize,
+    current_index: Option<usize>,
+    user_queued: usize,
+) -> Vec<QueueListItem> {
+    let Some(cur) = current_index.filter(|&c| c < track_count && user_queued > 0) else {
+        return (0..track_count).map(QueueListItem::Track).collect();
+    };
+    let queued_end = (cur + 1 + user_queued).min(track_count);
+    if queued_end <= cur + 1 {
+        return (0..track_count).map(QueueListItem::Track).collect();
+    }
+    let has_after = queued_end < track_count;
+    let mut items = Vec::with_capacity(track_count + 1 + usize::from(has_after));
+    items.extend((0..=cur).map(QueueListItem::Track));
+    items.push(QueueListItem::NextInQueue);
+    items.extend((cur + 1..queued_end).map(QueueListItem::Track));
+    if has_after {
+        items.push(QueueListItem::NextFromContext);
+        items.extend((queued_end..track_count).map(QueueListItem::Track));
+    }
+    items
+}
+
+fn queue_section_row(label: SharedString, params: &QueueRowParams) -> Div {
+    h_flex()
+        .w_full()
+        .h(px(params.section_height))
+        .pl_4()
+        .pr_2()
+        .items_center()
+        .border_b(px(1.))
+        .border_color(params.border)
+        .child(
+            div()
+                .w_full()
+                .overflow_hidden()
+                .text_ellipsis()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(params.muted_fg)
+                .child(label),
+        )
 }
 
 fn queue_visible_range_row(
@@ -742,5 +861,56 @@ fn album_cover_cell(params: &QueueRowParams, cover_img: Option<Arc<Image>>) -> A
             .into_any_element()
     } else {
         cover_placeholder(cover_size, 3., params.muted, params.muted_fg).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{QueueListItem, build_list_items};
+
+    #[test]
+    fn list_items_without_user_queued_have_no_separators() {
+        assert_eq!(
+            build_list_items(3, Some(1), 0),
+            vec![
+                QueueListItem::Track(0),
+                QueueListItem::Track(1),
+                QueueListItem::Track(2),
+            ]
+        );
+        assert_eq!(
+            build_list_items(2, None, 1),
+            vec![QueueListItem::Track(0), QueueListItem::Track(1)]
+        );
+    }
+
+    #[test]
+    fn list_items_insert_next_in_queue_and_next_from_context_around_block() {
+        assert_eq!(
+            build_list_items(5, Some(1), 2),
+            vec![
+                QueueListItem::Track(0),
+                QueueListItem::Track(1),
+                QueueListItem::NextInQueue,
+                QueueListItem::Track(2),
+                QueueListItem::Track(3),
+                QueueListItem::NextFromContext,
+                QueueListItem::Track(4),
+            ]
+        );
+    }
+
+    #[test]
+    fn list_items_omit_next_from_context_when_block_reaches_end() {
+        assert_eq!(
+            build_list_items(4, Some(1), 2),
+            vec![
+                QueueListItem::Track(0),
+                QueueListItem::Track(1),
+                QueueListItem::NextInQueue,
+                QueueListItem::Track(2),
+                QueueListItem::Track(3),
+            ]
+        );
     }
 }
