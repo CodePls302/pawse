@@ -5,14 +5,15 @@ use crate::playback_status::{Phase, StatusChanged};
 use gpui::{
     AnyElement, ClickEvent, Context, EventEmitter, Image, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage,
-    Subscription, Window, div, img, px,
+    Subscription, Window, canvas, div, img, prelude::FluentBuilder, px,
 };
-use gpui_component::{h_flex, v_flex};
+use gpui_component::{ActiveTheme, h_flex, v_flex};
 
 use crate::library_service::LibraryEvent;
 use crate::settings_store::{NowPlayingDetails, SettingsStore};
 use crate::theme_colors::Colors;
 use ui_components::cover_placeholder::cover_placeholder;
+use ui_components::cyber;
 
 use crate::services::Services;
 
@@ -41,7 +42,7 @@ pub struct NowPlaying {
     cover_art_id: Option<i64>,
     cover_image: Option<Arc<Image>>,
     specs: Vec<(SharedString, Pixels)>,
-    specs_font_size: Option<Pixels>,
+    specs_font_key: Option<(Pixels, Option<SharedString>)>,
     _subscription: Subscription,
     _library_subscription: Subscription,
 }
@@ -171,7 +172,7 @@ impl NowPlaying {
             cover_art_id: None,
             cover_image: None,
             specs: Vec::new(),
-            specs_font_size: None,
+            specs_font_key: None,
             _subscription: subscription,
             _library_subscription: library_subscription,
         };
@@ -229,7 +230,7 @@ impl NowPlaying {
                 .into_iter()
                 .map(|text| (text, Pixels::ZERO))
                 .collect();
-            self.specs_font_size = None;
+            self.specs_font_key = None;
             self.artists_track_id = Some(track_id);
             self.artists = services
                 .library
@@ -248,13 +249,29 @@ impl NowPlaying {
         cx.notify();
     }
 
-    fn fitting_specs(&mut self, max_w: f32, window: &mut Window) -> Option<SharedString> {
+    fn fitting_specs(
+        &mut self,
+        max_w: f32,
+        mono_family: Option<SharedString>,
+        window: &mut Window,
+    ) -> Option<SharedString> {
         let font_size = window.rem_size() * 0.75;
-        if self.specs.len() > 1 && self.specs_font_size != Some(font_size) {
+        let key = (font_size, mono_family.clone());
+        if self.specs.len() > 1 && self.specs_font_key.as_ref() != Some(&key) {
             for (text, width) in &mut self.specs {
-                *width = crate::footer::text_xs_width(text, window);
+                *width = match &mono_family {
+                    Some(family) => {
+                        let mut run = window.text_style().to_run(text.len());
+                        run.font.family = family.clone();
+                        window
+                            .text_system()
+                            .shape_line(text.clone(), font_size, &[run], None)
+                            .width
+                    }
+                    None => crate::footer::text_xs_width(text, window),
+                };
             }
-            self.specs_font_size = Some(font_size);
+            self.specs_font_key = Some(key);
         }
         self.specs
             .iter()
@@ -271,6 +288,8 @@ impl NowPlaying {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let muted_fg = Colors::muted_foreground(cx);
+        let cyber_chrome = cyber::chrome(cx);
+        let mono_family = cx.theme().mono_font_family.clone();
         let line = |text: SharedString| {
             div()
                 .max_w(px(max_w))
@@ -280,16 +299,22 @@ impl NowPlaying {
                 .child(text)
         };
         match details {
-            NowPlayingDetails::Specs => self.fitting_specs(max_w, window).map(|text| {
-                div()
-                    .max_w(px(max_w))
-                    .text_xs()
-                    .text_color(muted_fg)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(text)
-                    .into_any_element()
-            }),
+            NowPlayingDetails::Specs => self
+                .fitting_specs(max_w, cyber_chrome.map(|_| mono_family.clone()), window)
+                .map(|text| {
+                    div()
+                        .max_w(px(max_w))
+                        .text_xs()
+                        .when_some(cyber_chrome, |d, c| {
+                            d.font_family(mono_family.clone())
+                                .text_color(c.signal.opacity(0.9))
+                        })
+                        .when(cyber_chrome.is_none(), |d| d.text_color(muted_fg))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(text)
+                        .into_any_element()
+                }),
             NowPlayingDetails::Year => self.year.clone().map(|year| line(year).into_any_element()),
             NowPlayingDetails::Album => {
                 let album_id = self.album_id?;
@@ -328,7 +353,7 @@ impl NowPlaying {
         self.cover_art_id = None;
         self.cover_image = None;
         self.specs.clear();
-        self.specs_font_size = None;
+        self.specs_font_key = None;
     }
 }
 
@@ -378,7 +403,12 @@ impl Render for NowPlaying {
         } else {
             line_w
         };
-        let cover_radius = 6. * scale;
+        let cyber_chrome = cyber::chrome(cx);
+        let cover_radius = if cyber_chrome.is_some() {
+            0.
+        } else {
+            6. * scale
+        };
 
         h_flex()
             .gap_3()
@@ -387,6 +417,7 @@ impl Render for NowPlaying {
             .child(
                 div()
                     .id("np_cover")
+                    .relative()
                     .flex_shrink_0()
                     .cursor_pointer()
                     .on_click(cx.listener(|_, event: &ClickEvent, _, cx| {
@@ -418,6 +449,21 @@ impl Render for NowPlaying {
                             Colors::muted_foreground(cx),
                         )
                         .into_any_element()
+                    })
+                    .when_some(cyber_chrome, |d, c| {
+                        d.child(
+                            canvas(
+                                |_, _, _| {},
+                                move |bounds, (), window, _| {
+                                    cyber::paint_inset_border(bounds, c.border, window);
+                                    cyber::paint_mini_brackets(
+                                        bounds, 7., 1.5, c.primary, c.signal, window,
+                                    );
+                                },
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
                     }),
             )
             .child(

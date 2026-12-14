@@ -20,15 +20,17 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Axis, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, point,
-    prelude::FluentBuilder, px,
+    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, canvas,
+    div, point, prelude::FluentBuilder, px,
 };
 use gpui_component::{
-    ActiveTheme, StyledExt,
+    ActiveTheme, StyledExt, h_flex,
     scroll::ScrollableElement,
     tab::{Tab, TabBar},
     v_flex,
 };
+
+use crate::cyber;
 
 /// Boxed render closure for a [`SettingField`].
 type FieldRenderer = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
@@ -182,43 +184,103 @@ impl SettingGroup {
     }
 
     fn render(&self, window: &mut Window, cx: &mut App) -> AnyElement {
+        let cyber_chrome = cyber::chrome(cx);
+        let mono_family = cx.theme().mono_font_family.clone();
+        let border_color = cx.theme().border;
+        let group_box = cx.theme().group_box;
+        let fg = cx.theme().foreground;
+        let muted_fg = cx.theme().muted_foreground;
+
+        let heading = self.title.clone().map(|title| {
+            if let Some(c) = cyber_chrome {
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(3.)).h(px(13.)).bg(c.primary))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family(mono_family.clone())
+                            .font_semibold()
+                            .text_color(c.signal)
+                            .child("//"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(fg)
+                            .child(title.to_uppercase()),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .text_sm()
+                    .font_semibold()
+                    .text_color(fg)
+                    .child(title)
+                    .into_any_element()
+            }
+        });
+
+        let body = v_flex()
+            .gap_4()
+            .p_4()
+            .when_some(self.description.clone(), |this, description| {
+                this.child(div().text_sm().text_color(muted_fg).child(description))
+            })
+            .children(self.items.iter().enumerate().map(|(ix, item)| {
+                let rule = self.separated && (ix > 0 || self.description.is_some());
+                div()
+                    .w_full()
+                    .when(rule, |this| {
+                        this.pt_4().border_t_1().border_color(border_color)
+                    })
+                    .child(item.render(window, cx))
+            }));
+
+        let card = if let Some(c) = cyber_chrome {
+            div()
+                .relative()
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, (), window, _| {
+                            cyber::paint_chamfer(
+                                bounds,
+                                cyber::ChamferStyle {
+                                    cut_tr: 12.,
+                                    cut_bl: 0.,
+                                    fill: group_box,
+                                    border: Some((1., c.border)),
+                                },
+                                window,
+                            );
+                            cyber::paint_chamfer_sliver(
+                                bounds,
+                                12.,
+                                2.,
+                                2.,
+                                c.signal.opacity(0.75),
+                                window,
+                            );
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .child(body.relative())
+        } else {
+            body.rounded_lg()
+                .border_1()
+                .border_color(border_color)
+                .bg(group_box)
+        };
+
         v_flex()
             .gap_3()
-            .when_some(self.title.clone(), |this, title| {
-                this.child(
-                    div()
-                        .text_sm()
-                        .font_semibold()
-                        .text_color(cx.theme().foreground)
-                        .child(title),
-                )
-            })
-            .child(
-                v_flex()
-                    .gap_4()
-                    .p_4()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().group_box)
-                    .when_some(self.description.clone(), |this, description| {
-                        this.child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(description),
-                        )
-                    })
-                    .children(self.items.iter().enumerate().map(|(ix, item)| {
-                        let rule = self.separated && (ix > 0 || self.description.is_some());
-                        div()
-                            .w_full()
-                            .when(rule, |this| {
-                                this.pt_4().border_t_1().border_color(cx.theme().border)
-                            })
-                            .child(item.render(window, cx))
-                    })),
-            )
+            .children(heading)
+            .child(card)
             .into_any_element()
     }
 }

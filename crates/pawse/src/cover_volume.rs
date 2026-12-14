@@ -15,6 +15,7 @@ use crate::localization::tr;
 use crate::services::Services;
 use crate::theme_colors::Colors;
 use crate::volume::{Volume, volume_icon};
+use ui_components::cyber;
 use ui_components::slider::{Slider, SliderEvent};
 
 pub const ICON_SIZE: f32 = 34.;
@@ -105,23 +106,26 @@ impl CoverVolume {
     }
 
     fn panel(&self, height: f32, cx: &App) -> Div {
+        let is_cyber = cyber::is_active(cx);
         div()
             .h(px(height))
             .w(px(ICON_SIZE))
             .flex()
             .justify_center()
             .py(px(16.))
-            .rounded_full()
+            .when(!is_cyber, |d| d.rounded_full())
             .bg(Colors::popover(cx))
             .border_1()
             .border_color(Colors::border(cx))
-            .shadow(vec![BoxShadow {
-                color: gpui::black().opacity(0.35),
-                offset: point(px(0.), px(6.)),
-                blur_radius: px(16.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
+            .when(!is_cyber, |d| {
+                d.shadow(vec![BoxShadow {
+                    color: gpui::black().opacity(0.35),
+                    offset: point(px(0.), px(6.)),
+                    blur_radius: px(16.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }])
+            })
             .child(self.slider.clone())
     }
 
@@ -164,6 +168,7 @@ impl Render for CoverVolume {
         let icon = volume_icon(is_exclusive, muted, value);
 
         let fg = Colors::foreground(cx);
+        let is_cyber = cyber::is_active(cx);
         let hover_bg = cover_backdrop::inset_bg(Colors::muted(cx), cover_backdrop::veil_factor(cx));
         let expanded = self.expanded && !is_exclusive;
 
@@ -228,7 +233,7 @@ impl Render for CoverVolume {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_full()
+                    .when(!is_cyber, |d| d.rounded_full())
                     .when(!is_exclusive, |d| d.cursor_pointer())
                     .when(expanded, |d| d.bg(hover_bg))
                     .hover(move |s| s.bg(hover_bg))

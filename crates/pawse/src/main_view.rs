@@ -46,6 +46,7 @@ use crate::scrobble_settings::{ScrobbleInputs, ScrobbleUiState};
 use crate::settings_store::{BlurBackground, SettingsStore, ui_scale};
 use crate::settings_view::SettingsSliders;
 use crate::theme_colors::Colors;
+use ui_components::cyber;
 
 const FOOTER_HEIGHT: f32 = 80.;
 const QUEUE_WIDTH_DEFAULT: f32 = 360.;
@@ -1060,6 +1061,9 @@ impl Render for MainView {
         #[cfg(target_os = "macos")]
         self.sync_traffic_lights(window, lights_bar, stage.lights_hidden);
 
+        let cyber_theme = cyber::active(cx);
+        let cyber_chrome = cyber::chrome(cx);
+        let wide_header = f32::from(window.viewport_size().width) >= 1060.;
         let header_state = show_chrome.then(|| header::HeaderState {
             placement: if header_in_bar {
                 header::Placement::TitleBar
@@ -1080,6 +1084,8 @@ impl Render for MainView {
                 .updater
                 .as_ref()
                 .is_some_and(|entity| entity.read(cx).has_staged_update()),
+            cyber: cyber_theme,
+            wide: wide_header,
         });
         let header_below = header_state
             .filter(|_| !header_in_bar)
@@ -1196,7 +1202,8 @@ impl Render for MainView {
                         crate::view_cache::full(&self.library_view)
                     })
                     .when(
-                        cover_mode && (chrome_visible || controls_t > 0. || self.spectrum_menu_open),
+                        cover_mode
+                            && (chrome_visible || controls_t > 0. || self.spectrum_menu_open),
                         |d| {
                             let menu_open = self.spectrum_menu_open;
                             d.child(
@@ -1225,7 +1232,16 @@ impl Render for MainView {
                                                         cx.notify();
                                                     }
                                                 }))
-                                                .child(crate::spectrum_view::quick_menu::panel(window, cx)),
+                                                .child({
+                                                    let pane_h = self
+                                                        .cover_mode_view
+                                                        .read(cx)
+                                                        .avail_height(window, chrome_visible);
+                                                    let menu_max_h = (pane_h - 52. - 12.).max(140.);
+                                                    crate::spectrum_view::quick_menu::panel(
+                                                        menu_max_h, window, cx,
+                                                    )
+                                                }),
                                         )
                                     }),
                             )
@@ -1303,12 +1319,44 @@ impl Render for MainView {
                     )
                     .children(queue_panel);
 
+                let transport_gap = if cx.global::<SettingsStore>().show_repeat_shuffle() {
+                    212. * scale
+                } else {
+                    132. * scale
+                };
                 let footer_bar = div()
+                    .relative()
                     .w_full()
                     .flex_shrink_0()
                     .h(px(footer_height(cx)))
                     .bg(bar_bg)
-                    .child(crate::view_cache::full(&self.footer));
+                    .child(crate::view_cache::full(&self.footer))
+                    .when_some(cyber_chrome, |d, c| {
+                        d.child(
+                            canvas(
+                                |_, _, _| {},
+                                move |bounds, (), window, _| {
+                                    cyber::paint_footer_rail(
+                                        bounds,
+                                        cyber::FooterRailStyle {
+                                            center_gap: transport_gap,
+                                            primary: c.primary,
+                                            signal: c.signal,
+                                            line: c.rail,
+                                            yellow: c.yellow,
+                                            yellow_ink: c.yellow_ink,
+                                        },
+                                        window,
+                                    );
+                                },
+                            )
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(6.)),
+                        )
+                    });
 
                 div()
                     .id("main_content")
@@ -1410,9 +1458,18 @@ fn resize_handle(id: &'static str) -> gpui::Stateful<gpui::Div> {
 }
 
 /// Opens the quick spectrum menu (style, colour, height, smoothing).
-fn cover_spectrum_menu_button(open: bool, colors: TabColors, cx: &mut Context<MainView>) -> impl IntoElement {
-    let fg = if open { colors.primary } else { colors.foreground };
+fn cover_spectrum_menu_button(
+    open: bool,
+    colors: TabColors,
+    cx: &mut Context<MainView>,
+) -> impl IntoElement {
+    let fg = if open {
+        colors.primary
+    } else {
+        colors.foreground
+    };
     let hover_bg = colors.hover_bg;
+    let cyber_chrome = cyber::chrome(cx);
     div()
         .id("cover_spectrum_menu_toggle")
         .absolute()
@@ -1422,7 +1479,14 @@ fn cover_spectrum_menu_button(open: bool, colors: TabColors, cx: &mut Context<Ma
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full()
+        .when(cyber_chrome.is_none(), |d| d.rounded_full())
+        .when_some(cyber_chrome, |d, c| {
+            d.border_1().border_color(if open {
+                c.signal
+            } else {
+                c.border.opacity(0.7)
+            })
+        })
         .when(open, |d| d.bg(colors.active_bg))
         .tooltip(|window, cx| Tooltip::new("Spectrum quick menu").build(window, cx))
         .hover(move |s| s.bg(hover_bg))
@@ -1436,7 +1500,12 @@ fn cover_spectrum_menu_button(open: bool, colors: TabColors, cx: &mut Context<Ma
             this.spectrum_menu_closed_at = None;
             cx.notify();
         }))
-        .child(svg().path("icons/settings.svg").size(px(18.)).text_color(fg))
+        .child(
+            svg()
+                .path("icons/settings.svg")
+                .size(px(18.))
+                .text_color(fg),
+        )
 }
 
 fn cover_spectrum_button(colors: TabColors, cx: &mut Context<MainView>) -> impl IntoElement {
@@ -1459,6 +1528,7 @@ fn cover_spectrum_button(colors: TabColors, cx: &mut Context<MainView>) -> impl 
         colors.foreground
     };
     let hover_bg = colors.hover_bg;
+    let cyber_chrome = cyber::chrome(cx);
 
     div()
         .id("cover_spectrum_toggle")
@@ -1469,7 +1539,14 @@ fn cover_spectrum_button(colors: TabColors, cx: &mut Context<MainView>) -> impl 
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full()
+        .when(cyber_chrome.is_none(), |d| d.rounded_full())
+        .when_some(cyber_chrome, |d, c| {
+            d.border_1().border_color(if visible && available {
+                c.primary
+            } else {
+                c.border.opacity(0.7)
+            })
+        })
         .when(!available, |d| d.opacity(0.45))
         .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
         .hover(move |s| s.bg(hover_bg))
@@ -1501,6 +1578,7 @@ fn cover_chrome_button(
     };
     let fg = colors.foreground;
     let hover_bg = colors.hover_bg;
+    let cyber_chrome = cyber::chrome(cx);
 
     div()
         .id("cover_chrome_toggle")
@@ -1511,7 +1589,10 @@ fn cover_chrome_button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full()
+        .when(cyber_chrome.is_none(), |d| d.rounded_full())
+        .when_some(cyber_chrome, |d, c| {
+            d.border_1().border_color(c.border.opacity(0.7))
+        })
         .tooltip(|window, cx| Tooltip::new(tr().full_screen.clone()).build(window, cx))
         .hover(move |s| s.bg(hover_bg))
         .on_click(cx.listener(|this, _, _, cx| {

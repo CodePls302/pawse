@@ -1117,6 +1117,10 @@ fn artist_track_row(
             .child(track.track_num_str.clone())
     };
 
+    let current_title_color = is_current
+        .then(|| crate::track_list::current_title_color(cx))
+        .flatten();
+
     h_flex()
         .group(LIKE_ROW_GROUP)
         .w_full()
@@ -1128,7 +1132,9 @@ fn artist_track_row(
         .border_b(px(1.))
         .border_color(p.border)
         .when(is_current, |s| crate::track_list::current_row(s, cx))
-        .hover(|s| s.bg(p.list_hover))
+        .when(current_title_color.is_none(), |s| {
+            s.hover(|s| s.bg(p.list_hover))
+        })
         .child(leading)
         .child(
             div()
@@ -1138,6 +1144,7 @@ fn artist_track_row(
                 .overflow_hidden()
                 .text_ellipsis()
                 .when(is_current, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .when_some(current_title_color, |d, color| d.text_color(color))
                 .child(track.base.title.clone()),
         )
         .when(has_credits, |el| {

@@ -4,6 +4,7 @@ use gpui::{
     Window, div, prelude::FluentBuilder, px, svg,
 };
 use gpui_component::{h_flex, tooltip::Tooltip, v_flex};
+use ui_components::cyber;
 
 use crate::theme_colors::Colors;
 
@@ -297,6 +298,9 @@ impl Render for Footer {
                     ),
             )
             .child({
+                let is_cyber = cyber::is_active(cx);
+                let muted_bg = Colors::muted(cx);
+                let cyber_border = Colors::border(cx);
                 let queue_color = if self.show_queue {
                     Colors::primary(cx)
                 } else {
@@ -324,8 +328,18 @@ impl Render for Footer {
                                     .items_center()
                                     .justify_center()
                                     .cursor_pointer()
-                                    .rounded_full()
-                                    .hover(|s| s.bg(Colors::muted(cx)))
+                                    .when(!is_cyber, |d| d.rounded_full())
+                                    .when(is_cyber, |d| {
+                                        d.border_1().border_color(gpui::transparent_black())
+                                    })
+                                    .hover(move |s| {
+                                        let s = s.bg(muted_bg);
+                                        if is_cyber {
+                                            s.border_color(cyber_border)
+                                        } else {
+                                            s
+                                        }
+                                    })
                                     .tooltip(|window, cx| {
                                         Tooltip::new(tr().mini_player.clone()).build(window, cx)
                                     })
@@ -345,8 +359,22 @@ impl Render for Footer {
                                     .items_center()
                                     .justify_center()
                                     .cursor_pointer()
-                                    .rounded_full()
-                                    .hover(|s| s.bg(Colors::muted(cx)))
+                                    .when(!is_cyber, |d| d.rounded_full())
+                                    .when(is_cyber, |d| {
+                                        d.border_1().border_color(if self.show_lyrics {
+                                            Colors::primary(cx)
+                                        } else {
+                                            gpui::transparent_black()
+                                        })
+                                    })
+                                    .hover(move |s| {
+                                        let s = s.bg(muted_bg);
+                                        if is_cyber {
+                                            s.border_color(cyber_border)
+                                        } else {
+                                            s
+                                        }
+                                    })
                                     .tooltip(|window, cx| {
                                         Tooltip::new(tr().lyrics.clone()).build(window, cx)
                                     })
@@ -372,8 +400,22 @@ impl Render for Footer {
                                     .items_center()
                                     .justify_center()
                                     .cursor_pointer()
-                                    .rounded_full()
-                                    .hover(|s| s.bg(Colors::muted(cx)))
+                                    .when(!is_cyber, |d| d.rounded_full())
+                                    .when(is_cyber, |d| {
+                                        d.border_1().border_color(if self.show_queue {
+                                            Colors::primary(cx)
+                                        } else {
+                                            gpui::transparent_black()
+                                        })
+                                    })
+                                    .hover(move |s| {
+                                        let s = s.bg(muted_bg);
+                                        if is_cyber {
+                                            s.border_color(cyber_border)
+                                        } else {
+                                            s
+                                        }
+                                    })
                                     .tooltip(|window, cx| {
                                         Tooltip::new(tr().queue.clone()).build(window, cx)
                                     })
@@ -429,6 +471,7 @@ fn sleep_timer_badge(
 ) -> AnyElement {
     let color = Colors::muted_foreground(cx);
     let hover_bg = Colors::muted(cx);
+    let is_cyber = cyber::is_active(cx);
     div()
         .id("sleep_timer_badge")
         .flex()
@@ -436,7 +479,8 @@ fn sleep_timer_badge(
         .gap_1()
         .h(px(22.))
         .px(px(BADGE_PAD))
-        .rounded_full()
+        .when(!is_cyber, |d| d.rounded_full())
+        .when(is_cyber, |d| d.border_1().border_color(Colors::border(cx)))
         .text_xs()
         .text_color(color)
         .cursor_pointer()

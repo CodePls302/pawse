@@ -357,11 +357,9 @@ fn appearance_group(
                     selected_bg: crate::theme_colors::Colors::primary(cx),
                     selected_fg: crate::theme_colors::Colors::primary_foreground(cx),
                 };
-                h_flex()
-                    .items_center()
-                    .justify_end()
-                    .max_w(px(460.))
-                    .child(crate::font_picker::picker("settings-font", style, 13., cx).justify_end())
+                h_flex().items_center().justify_end().max_w(px(460.)).child(
+                    crate::font_picker::picker("settings-font", style, 13., cx).justify_end(),
+                )
             }),
         )
         .description("Typeface for the whole app. Each option is shown in its own font."),

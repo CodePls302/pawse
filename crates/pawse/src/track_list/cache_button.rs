@@ -1,10 +1,11 @@
 use gpui::{App, ElementId, IntoElement, SharedString, StatefulInteractiveElement, Window};
 use gpui_component::tooltip::Tooltip;
 
-use super::row_icon_button;
+use super::{RowIconStyle, row_icon_button};
 use crate::cache_fill::FillProgress;
 use crate::localization::tr;
 use crate::theme_colors::Colors;
+use ui_components::cyber;
 
 pub fn save_to_cache_button(
     id: ElementId,
@@ -83,9 +84,12 @@ fn progress_button(
         button_size,
         icon,
         icon_size,
-        Colors::muted_foreground(cx),
-        Colors::muted(cx),
-        false,
+        RowIconStyle {
+            icon_color: Colors::muted_foreground(cx),
+            hover_bg: Colors::muted(cx),
+            reveal_on_hover: false,
+            squared: cyber::is_active(cx),
+        },
     )
     .tooltip(move |window, cx| Tooltip::new(tooltip(progress)).build(window, cx))
     .on_click(move |_, window, cx| {

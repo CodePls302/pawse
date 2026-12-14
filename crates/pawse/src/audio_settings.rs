@@ -19,6 +19,7 @@ use crate::localization::{LangChanged, tr};
 use crate::services::Services;
 use crate::settings_store::{SettingsStore, ui_scale};
 use crate::theme_colors::Colors;
+use ui_components::cyber;
 use ui_resources::i18n::cast_strings;
 
 pub struct AudioSettings {
@@ -269,6 +270,7 @@ impl Render for AudioSettings {
         }
 
         self.is_exclusive = is_exclusive;
+        let is_cyber = cyber::is_active(cx);
 
         h_flex()
             .gap_2()
@@ -283,7 +285,7 @@ impl Render for AudioSettings {
                     Button::new("bit-perfect-indicator")
                         .ghost()
                         .compact()
-                        .rounded_full()
+                        .when(!is_cyber, |b| b.rounded_full())
                         .w(px(40. * scale))
                         .h(px(40. * scale))
                         .icon(Icon::new(icon_name).size(px(20. * scale)))
@@ -303,7 +305,7 @@ impl Render for AudioSettings {
                     Button::new("exclusive-toggle")
                         .ghost()
                         .compact()
-                        .rounded_full()
+                        .when(!is_cyber, |b| b.rounded_full())
                         .w(px(40. * scale))
                         .h(px(40. * scale))
                         .icon(Icon::default().path(icon_path).size(px(20. * scale)))
@@ -346,7 +348,7 @@ impl Render for AudioSettings {
                             Button::new("audio-device-trigger")
                                 .ghost()
                                 .compact()
-                                .rounded_full()
+                                .when(!is_cyber, |b| b.rounded_full())
                                 .w(px(40. * scale))
                                 .h(px(40. * scale))
                                 .icon(Icon::default().path(trigger_icon).size(px(20. * scale)))

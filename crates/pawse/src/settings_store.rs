@@ -258,6 +258,7 @@ pub enum SpectrumStyle {
     Monstercat,
     SoundCloud,
     Gutter,
+    Braindance,
 }
 
 /// Colour of the spectrum; `Theme` follows the theme accent (SoundCloud keeps
@@ -407,7 +408,8 @@ pub enum SpectrumGain {
 }
 
 impl SpectrumGain {
-    pub const ALL: [SpectrumGain; 3] = [SpectrumGain::Low, SpectrumGain::Normal, SpectrumGain::High];
+    pub const ALL: [SpectrumGain; 3] =
+        [SpectrumGain::Low, SpectrumGain::Normal, SpectrumGain::High];
 
     pub fn db(self) -> f32 {
         match self {
@@ -470,7 +472,9 @@ impl SpectrumSmoothing {
             SpectrumSmoothing::Auto => match style {
                 SpectrumStyle::Cover | SpectrumStyle::Silhouette => 1.0 / 3.0,
                 SpectrumStyle::Zones | SpectrumStyle::Analyzer => 1.0 / 6.0,
-                SpectrumStyle::Monstercat | SpectrumStyle::Gutter => 1.0 / 6.0,
+                SpectrumStyle::Monstercat | SpectrumStyle::Gutter | SpectrumStyle::Braindance => {
+                    1.0 / 6.0
+                }
                 SpectrumStyle::SoundCloud => 1.0 / 12.0,
             },
             SpectrumSmoothing::Third => 1.0 / 3.0,
@@ -2388,7 +2392,35 @@ pub fn apply_app_font(font: AppFont, cx: &mut App) {
 /// Apply a theme choice to the UI without saving to disk. Used for live preview.
 pub fn apply_theme(choice: &ThemeChoice, cx: &mut App) {
     match choice {
-        ThemeChoice::System => Theme::sync_system_appearance(None, cx),
+        ThemeChoice::System => {
+            ui_components::cyber::set_active(ui_components::cyber::CyberpunkTheme::Off, cx);
+            let registry = ThemeRegistry::global(cx);
+            let default_dark = registry.default_dark_theme().clone();
+            let default_light = registry.default_light_theme().clone();
+            let defaults = Theme::default();
+            let theme = cx.global_mut::<Theme>();
+            let mut restored_cyber = false;
+            if ui_components::cyber::CyberpunkTheme::from_theme_name(theme.dark_theme.name.as_ref())
+                .is_active()
+            {
+                theme.dark_theme = default_dark;
+                restored_cyber = true;
+            }
+            if ui_components::cyber::CyberpunkTheme::from_theme_name(
+                theme.light_theme.name.as_ref(),
+            )
+            .is_active()
+            {
+                theme.light_theme = default_light;
+                restored_cyber = true;
+            }
+            if restored_cyber {
+                theme.radius = defaults.radius;
+                theme.radius_lg = defaults.radius_lg;
+                theme.shadow = defaults.shadow;
+            }
+            Theme::sync_system_appearance(None, cx);
+        }
         ThemeChoice::Named(name) => apply_named_theme(name, cx),
     }
     Theme::global_mut(cx).scrollbar_mode = ScrollbarMode::Scrolling;
@@ -2411,6 +2443,10 @@ pub fn apply_named_theme(name: &str, cx: &mut App) {
     let Some(config) = ThemeRegistry::global(cx).themes().get(name).cloned() else {
         return;
     };
+    ui_components::cyber::set_active(
+        ui_components::cyber::CyberpunkTheme::from_theme_name(name),
+        cx,
+    );
     let mode = config.mode;
     let default_theme = Theme::default();
     let theme = cx.global_mut::<Theme>();
@@ -2421,6 +2457,7 @@ pub fn apply_named_theme(name: &str, cx: &mut App) {
     }
     theme.radius = default_theme.radius;
     theme.radius_lg = default_theme.radius_lg;
+    theme.shadow = default_theme.shadow;
     Theme::change(mode, None, cx);
     reassert_font_scale(cx);
 }
@@ -3224,5 +3261,119 @@ mod tests {
             Some("new")
         );
         cleanup(&path);
+    }
+
+    #[test]
+    fn cyberpunk_theme_detection_matches_exact_variants() {
+        use ui_components::cyber::{CyberpunkTheme, NIGHT_CITY_NAME, TRAUMA_TEAM_NAME};
+
+        assert_eq!(
+            CyberpunkTheme::from_theme_name(NIGHT_CITY_NAME),
+            CyberpunkTheme::NightCity
+        );
+        assert_eq!(
+            CyberpunkTheme::from_theme_name(TRAUMA_TEAM_NAME),
+            CyberpunkTheme::TraumaTeam
+        );
+        assert_eq!(
+            CyberpunkTheme::from_theme_name("Tokyo Night"),
+            CyberpunkTheme::Off
+        );
+        assert_eq!(
+            CyberpunkTheme::from_theme_name("Cyberpunk 2077"),
+            CyberpunkTheme::Off
+        );
+    }
+
+    #[test]
+    fn cyberpunk_bundle_declares_valid_dark_and_light_palettes() {
+        use gpui_component::theme::ThemeSet;
+        use ui_components::cyber::{NIGHT_CITY_NAME, TRAUMA_TEAM_NAME};
+
+        let raw = include_str!("../../ui_resources/themes/cyberpunk2077.json");
+        let theme_set: ThemeSet = serde_json::from_str(raw).expect("valid ThemeSet");
+        assert_eq!(theme_set.themes.len(), 2);
+        assert!(
+            theme_set
+                .themes
+                .iter()
+                .any(|t| t.name == NIGHT_CITY_NAME && t.mode.is_dark())
+        );
+        assert!(
+            theme_set
+                .themes
+                .iter()
+                .any(|t| t.name == TRAUMA_TEAM_NAME && !t.mode.is_dark())
+        );
+
+        let parsed: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let themes = parsed["themes"].as_array().unwrap();
+        assert_eq!(themes.len(), 2);
+
+        let dark = themes
+            .iter()
+            .find(|t| t["name"] == NIGHT_CITY_NAME)
+            .expect("Night City dark theme missing");
+        let light = themes
+            .iter()
+            .find(|t| t["name"] == TRAUMA_TEAM_NAME)
+            .expect("Trauma Team light theme missing");
+        assert_eq!(dark["mode"], "dark");
+        assert_eq!(light["mode"], "light");
+        assert_eq!(dark["radius"], 0);
+        assert_eq!(light["radius"], 0);
+
+        let parse_rgb = |hex: &str| -> (f32, f32, f32) {
+            let h = hex.trim_start_matches('#');
+            let r = u8::from_str_radix(&h[0..2], 16).unwrap() as f32 / 255.;
+            let g = u8::from_str_radix(&h[2..4], 16).unwrap() as f32 / 255.;
+            let b = u8::from_str_radix(&h[4..6], 16).unwrap() as f32 / 255.;
+            (r, g, b)
+        };
+        let luma = |(r, g, b): (f32, f32, f32)| -> f32 {
+            let lin = |c: f32| {
+                if c <= 0.04045 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+        };
+        let contrast = |a: &str, b: &str| -> f32 {
+            let (la, lb) = (luma(parse_rgb(a)), luma(parse_rgb(b)));
+            (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+        };
+        let distance = |a: &str, b: &str| -> f32 {
+            let (ar, ag, ab) = parse_rgb(a);
+            let (br, bg, bb) = parse_rgb(b);
+            (ar - br).abs() + (ag - bg).abs() + (ab - bb).abs()
+        };
+
+        for variant in [dark, light] {
+            let colors = &variant["colors"];
+            let bg = colors["background"].as_str().unwrap();
+            let fg = colors["foreground"].as_str().unwrap();
+            let muted = colors["muted.foreground"].as_str().unwrap();
+            let primary = colors["primary.background"].as_str().unwrap();
+            let primary_fg = colors["primary.foreground"].as_str().unwrap();
+
+            assert!(contrast(fg, bg) >= 10.0);
+            assert!(contrast(muted, bg) >= 4.5);
+            assert!(contrast(primary, bg) >= 4.5);
+            assert!(contrast(primary_fg, primary) >= 4.5);
+            assert!(distance(fg, primary) >= 0.2);
+        }
+    }
+
+    #[test]
+    fn braindance_spectrum_style_round_trips() {
+        let json = serde_json::to_string(&SpectrumStyle::Braindance).unwrap();
+        assert_eq!(json, "\"braindance\"");
+        let parsed: SpectrumStyle = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, SpectrumStyle::Braindance);
+        assert!(
+            (SpectrumSmoothing::Auto.octaves(SpectrumStyle::Braindance) - 1.0 / 6.0).abs() < 1e-6
+        );
     }
 }

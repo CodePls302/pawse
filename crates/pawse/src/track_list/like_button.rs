@@ -1,4 +1,4 @@
-use super::{RowButtonColors, row_icon_button};
+use super::{RowButtonColors, RowIconStyle, row_icon_button};
 use crate::localization::tr;
 use crate::services::Services;
 use gpui::{ElementId, IntoElement, StatefulInteractiveElement};
@@ -29,9 +29,12 @@ pub fn like_button(track_id: i64, liked: bool, colors: &RowButtonColors) -> impl
         LIKE_BUTTON_SIZE,
         icon_path,
         15.,
-        icon_color,
-        colors.icon_hover,
-        !liked,
+        RowIconStyle {
+            icon_color,
+            hover_bg: colors.icon_hover,
+            reveal_on_hover: !liked,
+            squared: colors.squared,
+        },
     )
     .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
     .on_click(move |_, _, cx| {

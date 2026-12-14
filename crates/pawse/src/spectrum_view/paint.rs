@@ -30,6 +30,8 @@ const ANALYZER_RANGE: (f32, f32) = (-12., -96.);
 const MONSTERCAT_RANGE: (f32, f32) = (-14., -70.);
 const SOUNDCLOUD_RANGE: (f32, f32) = (-16., -72.);
 const GUTTER_RANGE: (f32, f32) = (-14., -68.);
+const BRAINDANCE_RANGE: (f32, f32) = (-14., -76.);
+const BRAINDANCE_RULER: f32 = 16.;
 /// Bars cover this band; the outer octaves are mostly empty and would only
 /// add dead bars at the edges.
 const BAR_BAND: (f32, f32) = (32., 14_000.);
@@ -52,6 +54,13 @@ pub struct Palette {
     pub accent: Hsla,
     pub fg: Hsla,
     pub muted: Hsla,
+    /// Secondary HUD signal colour (Kiroshi cyan in Night City, emergency crimson in Trauma Team).
+    pub signal: Hsla,
+    /// Equipment seal / peak-hold yellow.
+    pub yellow: Hsla,
+    /// Dark ink used when backing yellow markers in light mode.
+    pub yellow_ink: Hsla,
+    pub is_dark: bool,
     /// Hues spread across the frequency range instead of one accent.
     pub rainbow: bool,
     /// The accent is the theme's own (SoundCloud keeps its orange then).
@@ -60,7 +69,12 @@ pub struct Palette {
 
 /// Rainbow colour at `t` (0 = lows, 1 = highs): red through to violet.
 pub fn hue(t: f32, alpha: f32) -> Hsla {
-    gpui::hsla((0.98 - 0.8 * t.clamp(0., 1.)).rem_euclid(1.), 0.92, 0.6, alpha)
+    gpui::hsla(
+        (0.98 - 0.8 * t.clamp(0., 1.)).rem_euclid(1.),
+        0.92,
+        0.6,
+        alpha,
+    )
 }
 
 const RAINBOW_BUCKETS: usize = 24;
@@ -73,7 +87,9 @@ struct Batch {
 impl Batch {
     fn new(rainbow: bool) -> Self {
         Self {
-            paths: (0..if rainbow { RAINBOW_BUCKETS } else { 1 }).map(|_| None).collect(),
+            paths: (0..if rainbow { RAINBOW_BUCKETS } else { 1 })
+                .map(|_| None)
+                .collect(),
         }
     }
 
@@ -88,7 +104,11 @@ impl Batch {
         let n = self.paths.len();
         for (i, path) in self.paths.into_iter().enumerate() {
             if let Some(path) = path {
-                let t = if n == 1 { 0. } else { (i as f32 + 0.5) / n as f32 };
+                let t = if n == 1 {
+                    0.
+                } else {
+                    (i as f32 + 0.5) / n as f32
+                };
                 window.paint_path(path, color(t));
             }
         }
@@ -104,6 +124,8 @@ pub struct Frame<'a> {
     pub palette: Palette,
     pub cover_luma: f32,
     pub hovered: bool,
+    pub reduce_motion: bool,
+    pub sweep_phase: f32,
     pub readout: Option<(usize, &'a SharedString)>,
     pub zone_text: &'a [SharedString],
     pub legend: &'a SharedString,
@@ -193,17 +215,55 @@ pub fn shows_detail(style: SpectrumStyle) -> bool {
     matches!(style, SpectrumStyle::Zones | SpectrumStyle::Analyzer)
 }
 
+pub fn uses_peaks(style: SpectrumStyle) -> bool {
+    matches!(
+        style,
+        SpectrumStyle::Zones | SpectrumStyle::Analyzer | SpectrumStyle::Braindance
+    )
+}
+
+pub fn shows_readout(style: SpectrumStyle) -> bool {
+    matches!(
+        style,
+        SpectrumStyle::Zones | SpectrumStyle::Analyzer | SpectrumStyle::Braindance
+    )
+}
+
 pub fn hover_index(
     style: SpectrumStyle,
     width: f32,
     height: f32,
     x: f32,
-    count: usize,
+    analyzer: &Analyzer,
 ) -> Option<usize> {
+    let freqs = analyzer.frequencies();
+    let count = freqs.len();
     let plot = plot(style, width, height);
     let t = (x - plot.left) / plot.width;
     if count == 0 || !(0. ..=1.).contains(&t) {
         return None;
+    }
+    if style == SpectrumStyle::Braindance {
+        let (lo, hi) = (position(BAR_BAND.0), position(BAR_BAND.1));
+        let bars = braindance_bar_count(plot.width);
+        let bucket = ((t * bars as f32).floor() as usize).min(bars - 1);
+        let levels = analyzer.levels();
+        let mut best: Option<(usize, f32)> = None;
+        for (ix, (&hz, &db)) in freqs.iter().zip(levels).enumerate() {
+            let bt = (position(hz) - lo) / (hi - lo);
+            if !(0. ..1.).contains(&bt) {
+                continue;
+            }
+            let b = ((bt * bars as f32) as usize).min(bars - 1);
+            if b == bucket && best.is_none_or(|(_, max_db)| db > max_db) {
+                best = Some((ix, db));
+            }
+        }
+        if let Some((ix, _)) = best {
+            return Some(ix);
+        }
+        let target_pos = lo + t * (hi - lo);
+        return Some(((target_pos * (count - 1) as f32).round() as usize).min(count - 1));
     }
     Some(((t * (count - 1) as f32).round() as usize).min(count - 1))
 }
@@ -241,6 +301,7 @@ fn range(style: SpectrumStyle) -> (f32, f32) {
         SpectrumStyle::Monstercat => MONSTERCAT_RANGE,
         SpectrumStyle::SoundCloud => SOUNDCLOUD_RANGE,
         SpectrumStyle::Gutter => GUTTER_RANGE,
+        SpectrumStyle::Braindance => BRAINDANCE_RANGE,
     }
 }
 
@@ -264,6 +325,7 @@ fn plot(style: SpectrumStyle, width: f32, height: f32) -> Plot {
         SpectrumStyle::Monstercat | SpectrumStyle::SoundCloud | SpectrumStyle::Gutter => {
             (0., 0., width, height)
         }
+        SpectrumStyle::Braindance => (0., 2., width, height - BRAINDANCE_RULER - 2.),
     };
     let (top_db, bottom_db) = range(style);
     Plot {
@@ -300,6 +362,7 @@ pub fn draw(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut
         SpectrumStyle::Monstercat => monstercat(frame, origin, plot, window),
         SpectrumStyle::SoundCloud => soundcloud(frame, origin, plot, window),
         SpectrumStyle::Gutter => gutter(frame, origin, plot, window),
+        SpectrumStyle::Braindance => braindance(frame, origin, plot, height, window, cx),
     }
 }
 
@@ -711,7 +774,11 @@ fn curve(
     if let Some((top, bottom)) = fill_alpha {
         let fill = if rainbow {
             let a = (top + bottom) / 2.;
-            linear_gradient(90., linear_color_stop(hue(0., a), 0.), linear_color_stop(hue(1., a), 1.))
+            linear_gradient(
+                90.,
+                linear_color_stop(hue(0., a), 0.),
+                linear_color_stop(hue(1., a), 1.),
+            )
         } else {
             linear_gradient(
                 180.,
@@ -727,7 +794,11 @@ fn curve(
         if rainbow {
             window.paint_path(
                 path,
-                linear_gradient(90., linear_color_stop(hue(0., alpha), 0.), linear_color_stop(hue(1., alpha), 1.)),
+                linear_gradient(
+                    90.,
+                    linear_color_stop(hue(0., alpha), 0.),
+                    linear_color_stop(hue(1., alpha), 1.),
+                ),
             );
         } else {
             window.paint_path(path, color.opacity(alpha));
@@ -1107,14 +1178,12 @@ fn note(hz: f32) -> String {
 
 // ---- bar styles: Monstercat, SoundCloud, Dubstep Gutter -------------------
 
-/// The spectrum folded into `count` bars across `BAR_BAND`, each 0..=1 of
-/// the style's range (the loudest point in the bar wins).
-fn bar_levels(frame: &Frame, plot: Plot, count: usize) -> Vec<f32> {
-    let freqs = frame.analyzer.frequencies();
-    let levels = frame.analyzer.levels();
+/// Fold `values` across `BAR_BAND` into `count` buckets, each 0..=1 of the
+/// style's dB range (loudest point in each bucket wins).
+fn bar_values(freqs: &[f32], values: &[f32], plot: Plot, count: usize) -> Vec<f32> {
     let (lo, hi) = (position(BAR_BAND.0), position(BAR_BAND.1));
     let mut bars = vec![f32::NAN; count];
-    for (&hz, &db) in freqs.iter().zip(levels) {
+    for (&hz, &db) in freqs.iter().zip(values) {
         let t = (position(hz) - lo) / (hi - lo);
         if !(0. ..1.).contains(&t) {
             continue;
@@ -1142,26 +1211,37 @@ fn bar_levels(frame: &Frame, plot: Plot, count: usize) -> Vec<f32> {
     bars
 }
 
+/// The spectrum folded into `count` bars across `BAR_BAND`, each 0..=1 of
+/// the style's range (the loudest point in the bar wins).
+fn bar_levels(frame: &Frame, plot: Plot, count: usize) -> Vec<f32> {
+    bar_values(
+        frame.analyzer.frequencies(),
+        frame.analyzer.levels(),
+        plot,
+        count,
+    )
+}
+
 /// The "monstercat filter": every bar lifts its neighbours by its own height
 /// divided by `falloff` per bar of distance, so peaks read as smooth hills.
 fn monstercat_filter(bars: &mut [f32], falloff: f32) {
     let n = bars.len();
     for z in 0..n {
         let mut v = bars[z];
-        for m in (0..z).rev() {
+        for b in bars[..z].iter_mut().rev() {
             v /= falloff;
-            if v <= bars[m] {
+            if v <= *b {
                 break;
             }
-            bars[m] = v;
+            *b = v;
         }
         let mut v = bars[z];
-        for m in z + 1..n {
+        for b in bars.iter_mut().take(n).skip(z + 1) {
             v /= falloff;
-            if v <= bars[m] {
+            if v <= *b {
                 break;
             }
-            bars[m] = v;
+            *b = v;
         }
     }
 }
@@ -1173,12 +1253,22 @@ fn push_quad(path: &mut Option<Path<Pixels>>, corners: [Point<Pixels>; 4]) {
     path.push_triangle((a, c, d), SOLID);
 }
 
-fn push_rect(path: &mut Option<Path<Pixels>>, origin: Point<Pixels>, x: f32, y: f32, w: f32, h: f32) {
+fn push_rect(
+    path: &mut Option<Path<Pixels>>,
+    origin: Point<Pixels>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+) {
     if w <= 0. || h <= 0. {
         return;
     }
     let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
-    push_quad(path, [at(x, y), at(x + w, y), at(x + w, y + h), at(x, y + h)]);
+    push_quad(
+        path,
+        [at(x, y), at(x + w, y), at(x + w, y + h), at(x, y + h)],
+    );
 }
 
 fn circle(origin: Point<Pixels>, cx: f32, cy: f32, r: f32, color: Hsla, window: &mut Window) {
@@ -1218,7 +1308,13 @@ fn monstercat(frame: &Frame, origin: Point<Pixels>, plot: Plot, window: &mut Win
         push_rect(batch.slot(t), origin, x, plot.bottom() - h, bar_w, h);
     }
     let rainbow = frame.palette.rainbow;
-    batch.paint(window, |t| if rainbow { hue(t, 1.).into() } else { accent.into() });
+    batch.paint(window, |t| {
+        if rainbow {
+            hue(t, 1.).into()
+        } else {
+            accent.into()
+        }
+    });
 }
 
 /// SoundCloud: a dense comb of thin orange bars with a faded reflection
@@ -1257,12 +1353,20 @@ fn soundcloud(frame: &Frame, origin: Point<Pixels>, plot: Plot, window: &mut Win
         if rainbow {
             hue(t, 1.).into()
         } else {
-            linear_gradient(180., linear_color_stop(orange_top, 0.), linear_color_stop(orange_bottom, 1.))
+            linear_gradient(
+                180.,
+                linear_color_stop(orange_top, 0.),
+                linear_color_stop(orange_bottom, 1.),
+            )
         }
     });
     low.paint(window, |t| {
         if rainbow {
-            linear_gradient(180., linear_color_stop(hue(t, 0.4), 0.), linear_color_stop(hue(t, 0.06), 1.))
+            linear_gradient(
+                180.,
+                linear_color_stop(hue(t, 0.4), 0.),
+                linear_color_stop(hue(t, 0.06), 1.),
+            )
         } else {
             linear_gradient(
                 180.,
@@ -1282,13 +1386,24 @@ fn gutter(frame: &Frame, origin: Point<Pixels>, plot: Plot, window: &mut Window)
     let side = 64usize;
     let mut bars = bar_levels(frame, plot, side);
     monstercat_filter(&mut bars, 1.35);
-    let bass = bars[..side / 8].iter().copied().fold(0., f32::max).powf(2.2);
+    let bass = bars[..side / 8]
+        .iter()
+        .copied()
+        .fold(0., f32::max)
+        .powf(2.2);
     let (cx, cy) = (plot.left + plot.width / 2., plot.top + plot.height / 2.);
     let reach = plot.width.min(plot.height) / 2. - 2.;
     let radius = reach * 0.46 * (1. + 0.07 * bass);
     let room = reach - radius;
     for (k, alpha) in [(1.5, 0.05), (1.3, 0.08), (1.14, 0.12)] {
-        circle(origin, cx, cy, radius * (k + 0.1 * bass), accent.opacity(alpha * (0.5 + bass)), window);
+        circle(
+            origin,
+            cx,
+            cy,
+            radius * (k + 0.1 * bass),
+            accent.opacity(alpha * (0.5 + bass)),
+            window,
+        );
     }
     let total = side * 2;
     let step = std::f32::consts::TAU / total as f32;
@@ -1318,18 +1433,306 @@ fn gutter(frame: &Frame, origin: Point<Pixels>, plot: Plot, window: &mut Window)
         };
         let arc = radius * step;
         let len = 2. + v.powf(1.25) * room * 0.92;
-        bar(back.slot(i as f32 / (side - 1) as f32), len * 1.12, arc * 0.42, 1.);
+        bar(
+            back.slot(i as f32 / (side - 1) as f32),
+            len * 1.12,
+            arc * 0.42,
+            1.,
+        );
         bar(&mut front, len * 0.82, arc * 0.2, 3.);
     }
     back.paint(window, |t| {
-        if rainbow { hue(t, 0.95).into() } else { accent.opacity(0.9).into() }
+        if rainbow {
+            hue(t, 0.95).into()
+        } else {
+            accent.opacity(0.9).into()
+        }
     });
     if let Some(path) = front {
         window.paint_path(path, light.opacity(0.85));
     }
     circle(origin, cx, cy, radius, accent, window);
-    circle(origin, cx, cy, radius - 2.5, gpui::black().opacity(0.88), window);
-    circle(origin, cx, cy, radius * (0.16 + 0.1 * bass), accent.opacity(0.85), window);
+    circle(
+        origin,
+        cx,
+        cy,
+        radius - 2.5,
+        gpui::black().opacity(0.88),
+        window,
+    );
+    circle(
+        origin,
+        cx,
+        cy,
+        radius * (0.16 + 0.1 * bass),
+        accent.opacity(0.85),
+        window,
+    );
+}
+
+fn braindance_bar_count(width: f32) -> usize {
+    ((width / 11.).round() as usize).clamp(32, 96)
+}
+
+fn braindance_readout(
+    frame: &Frame,
+    origin: Point<Pixels>,
+    plot: Plot,
+    y: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<f32> {
+    let (i, text) = frame.readout?;
+    let freqs = frame.analyzer.frequencies();
+    let levels = frame.analyzer.levels();
+    if i >= freqs.len() || i >= levels.len() {
+        return None;
+    }
+    let (hz, db) = (freqs[i], levels[i]);
+    let (lo, hi) = (position(BAR_BAND.0), position(BAR_BAND.1));
+    let frac = ((position(hz) - lo) / (hi - lo)).clamp(0., 1.);
+    let px_x = plot.left + frac * plot.width;
+    vline(
+        origin,
+        px_x,
+        plot.top,
+        plot.bottom(),
+        frame.palette.signal.opacity(0.42),
+        window,
+    );
+    let dot = 2.5;
+    let dy = plot.y(db);
+    window.paint_quad(fill(
+        Bounds::new(
+            point(origin.x + px(px_x - dot), origin.y + px(dy - dot)),
+            size(px(dot * 2.), px(dot * 2.)),
+        ),
+        frame.palette.signal,
+    ));
+    let line = shape(
+        window,
+        text.clone(),
+        frame.mono_font,
+        10.5,
+        frame.palette.fg,
+    );
+    put(
+        &line,
+        origin,
+        plot.right(),
+        y,
+        Align::Right,
+        10.5,
+        window,
+        cx,
+    );
+    Some(plot.right() - f32::from(line.width()))
+}
+
+/// Braindance: Cyberpunk 2077 segmented LED telemetry console with inactive
+/// grid cells, dual-band energy colouring, true held peak caps, an optical
+/// sweep line, frequency notches, and mono hover telemetry.
+fn braindance(
+    frame: &Frame,
+    origin: Point<Pixels>,
+    plot: Plot,
+    height: f32,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let count = braindance_bar_count(plot.width);
+    let bars = bar_levels(frame, plot, count);
+    let peaks = bar_values(
+        frame.analyzer.frequencies(),
+        frame.analyzer.peaks(),
+        plot,
+        count,
+    );
+    let bass = bars[..((count / 8).max(1))]
+        .iter()
+        .copied()
+        .fold(0., f32::max)
+        .powf(1.8);
+
+    let slot = plot.width / count as f32;
+    let bar_w = (slot * 0.72).max(2.);
+    let pad = (slot - bar_w) * 0.5;
+    let seg_h = 4.0_f32;
+    let seg_gap = 1.5_f32;
+    let pitch = seg_h + seg_gap;
+    let max_segs = ((plot.height - 2.) / pitch).floor().max(1.) as usize;
+
+    let p = frame.palette;
+    let (low_col, hot_col, peak_col, peak_backing) = if p.themed {
+        if p.is_dark {
+            // Night City: Kiroshi cyan body -> Coral red hot peaks -> Cyber Yellow held caps
+            (p.signal, p.accent, p.yellow, None)
+        } else {
+            // Trauma Team: Medical teal body -> Emergency crimson hot peaks -> Yellow/Ink caps
+            (p.accent, p.signal, p.yellow, Some(p.yellow_ink))
+        }
+    } else {
+        (p.accent, p.accent, p.fg, None)
+    };
+    let grid_col = if p.is_dark {
+        p.fg.opacity(0.055)
+    } else {
+        p.fg.opacity(0.065)
+    };
+    let rainbow = p.rainbow;
+
+    let mut inactive = None;
+    let mut ghost = None;
+    let mut body = Batch::new(rainbow);
+    let mut hot = Batch::new(rainbow);
+    let mut peak_back_path = None;
+    let mut peak_path = None;
+
+    for (i, (&bar_v, &peak_v)) in bars.iter().zip(&peaks).enumerate() {
+        let x = plot.left + i as f32 * slot + pad;
+        let t = i as f32 / (count - 1).max(1) as f32;
+        let lit = ((bar_v.powf(1.05) * max_segs as f32).round() as usize).min(max_segs);
+        let hot_threshold = ((max_segs as f32) * 0.68).ceil() as usize;
+
+        for s in 0..max_segs {
+            let y = plot.bottom() - (s + 1) as f32 * pitch + seg_gap;
+            if s < lit {
+                if p.is_dark && p.themed && bass > 0.14 && s + 1 >= lit.saturating_sub(2) {
+                    push_rect(&mut ghost, origin, x - 1.5, y, bar_w, seg_h);
+                }
+                if s >= hot_threshold && !rainbow && p.themed {
+                    push_rect(hot.slot(t), origin, x, y, bar_w, seg_h);
+                } else {
+                    push_rect(body.slot(t), origin, x, y, bar_w, seg_h);
+                }
+            } else {
+                push_rect(&mut inactive, origin, x, y, bar_w, seg_h);
+            }
+        }
+
+        let peak_seg = ((peak_v.powf(1.05) * max_segs as f32).round() as usize)
+            .max(lit)
+            .min(max_segs);
+        if peak_seg > 0 {
+            let py = plot.bottom() - peak_seg as f32 * pitch + seg_gap;
+            if peak_backing.is_some() {
+                push_rect(
+                    &mut peak_back_path,
+                    origin,
+                    x - 0.5,
+                    py - 0.5,
+                    bar_w + 1.,
+                    3.5,
+                );
+            }
+            push_rect(&mut peak_path, origin, x, py, bar_w, 2.5);
+        }
+    }
+
+    if let Some(path) = inactive {
+        window.paint_path(path, grid_col);
+    }
+    if let Some(path) = ghost {
+        window.paint_path(path, p.accent.opacity((0.18 + 0.25 * bass).min(0.45)));
+    }
+    body.paint(window, |t| {
+        if rainbow {
+            hue(t, 0.92).into()
+        } else {
+            low_col.opacity(0.92).into()
+        }
+    });
+    hot.paint(window, |t| {
+        if rainbow {
+            hue(t, 0.96).into()
+        } else {
+            hot_col.opacity(0.96).into()
+        }
+    });
+    if let (Some(back), Some(path)) = (peak_backing, peak_back_path) {
+        window.paint_path(path, back.opacity(0.85));
+    }
+    if let Some(path) = peak_path {
+        window.paint_path(path, peak_col);
+    }
+
+    // Subtle horizontal optical sweep beam in Dark mode when signal is active
+    if p.is_dark && !frame.reduce_motion && bass > 0.02 {
+        let sweep_y = plot.top + frame.sweep_phase * plot.height;
+        window.paint_quad(fill(
+            Bounds::new(
+                point(origin.x + px(plot.left), origin.y + px(sweep_y)),
+                size(px(plot.width), px(1.)),
+            ),
+            p.signal.opacity(0.16),
+        ));
+    }
+
+    // Optical baseline + low/mid/high frequency notches
+    let base_y = plot.bottom() + 1.;
+    window.paint_quad(fill(
+        Bounds::new(
+            point(origin.x + px(plot.left), origin.y + px(base_y)),
+            size(px(plot.width), px(1.)),
+        ),
+        p.muted.opacity(0.45),
+    ));
+    let (lo, hi) = (position(BAR_BAND.0), position(BAR_BAND.1));
+    for hz in [120.0_f32, 600.0, 2_500.0, 8_000.0] {
+        let frac = ((position(hz) - lo) / (hi - lo)).clamp(0., 1.);
+        let tx = plot.left + frac * plot.width;
+        window.paint_quad(fill(
+            Bounds::new(
+                point(origin.x + px(tx), origin.y + px(base_y - 2.)),
+                size(px(1.5), px(5.)),
+            ),
+            p.signal.opacity(0.85),
+        ));
+    }
+
+    // Bottom mono HUD status ruler (opaque muted_fg for full WCAG contrast)
+    let ruler_y = (plot.bottom() + height) * 0.5 + 1.;
+    let badge = shape(
+        window,
+        SharedString::new_static("BD // TELEMETRY"),
+        frame.mono_font,
+        9.5,
+        p.muted,
+    );
+    let badge_right = plot.left + f32::from(badge.width());
+    put(
+        &badge,
+        origin,
+        plot.left,
+        ruler_y,
+        Align::Left,
+        9.5,
+        window,
+        cx,
+    );
+
+    let readout_left = braindance_readout(frame, origin, plot, ruler_y, window, cx);
+    if readout_left.is_none() && plot.width > 320. {
+        let right_label = shape(
+            window,
+            SharedString::new_static("32 Hz — 14 kHz // LED-PEAK"),
+            frame.mono_font,
+            9.5,
+            p.muted,
+        );
+        if plot.right() - f32::from(right_label.width()) > badge_right + 16. {
+            put(
+                &right_label,
+                origin,
+                plot.right(),
+                ruler_y,
+                Align::Right,
+                9.5,
+                window,
+                cx,
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1529,5 +1932,28 @@ mod tests {
                 "{luma}: {ink:?}"
             );
         }
+    }
+
+    #[test]
+    fn braindance_plot_reserves_its_bottom_ruler_and_uses_peaks() {
+        let p = plot(SpectrumStyle::Braindance, 640., 160.);
+        assert_eq!(p.left, 0.);
+        assert_eq!(p.top, 2.);
+        assert_eq!(p.bottom(), 160. - BRAINDANCE_RULER);
+        assert!(uses_peaks(SpectrumStyle::Braindance));
+        assert!(shows_readout(SpectrumStyle::Braindance));
+        assert!(!shows_detail(SpectrumStyle::Braindance));
+
+        let mut analyzer = Analyzer::new();
+        analyzer.set_points(256);
+        let left_ix = hover_index(SpectrumStyle::Braindance, 640., 160., 4., &analyzer).unwrap();
+        let right_ix = hover_index(SpectrumStyle::Braindance, 640., 160., 636., &analyzer).unwrap();
+        let left_hz = analyzer.frequencies()[left_ix];
+        let right_hz = analyzer.frequencies()[right_ix];
+        assert!(left_hz >= BAR_BAND.0 * 0.9 && left_hz < 100., "{left_hz}");
+        assert!(
+            right_hz > 8_000. && right_hz <= BAR_BAND.1 * 1.1,
+            "{right_hz}"
+        );
     }
 }

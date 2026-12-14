@@ -7,16 +7,19 @@ use std::time::{Duration, Instant};
 
 use audio_output::SignalTap;
 use gpui::{
-    AppContext, Bounds, Context, DispatchPhase, Font, InteractiveElement, IntoElement,
+    App, AppContext, Bounds, Context, DispatchPhase, Font, InteractiveElement, IntoElement,
     MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div,
 };
 use gpui_component::ActiveTheme;
 use spectrum::{Analyzer, Settings, ZONES};
+use ui_components::cyber;
 
 use crate::frame_grid;
 use crate::services::Services;
-use crate::settings_store::{SettingsStore, SpectrumColor, SpectrumFrameRate, SpectrumGain, SpectrumStyle};
+use crate::settings_store::{
+    SettingsStore, SpectrumColor, SpectrumFrameRate, SpectrumGain, SpectrumStyle,
+};
 use crate::theme_colors::Colors;
 use paint::{Frame, Palette};
 
@@ -50,6 +53,17 @@ pub enum Placement {
     Overlay,
     Below(Block),
     Strip(Block),
+}
+
+/// Resolve the active spectrum style for rendering and layout. When
+/// `Braindance` is saved and the user switches away from a Cyberpunk 2077
+/// theme, render `Monstercat` without overwriting the saved preference.
+pub fn effective_style(style: SpectrumStyle, cx: &App) -> SpectrumStyle {
+    if style == SpectrumStyle::Braindance && !cyber::is_active(cx) {
+        SpectrumStyle::Monstercat
+    } else {
+        style
+    }
 }
 
 pub fn placement(style: SpectrumStyle) -> Placement {
@@ -91,6 +105,12 @@ pub fn placement(style: SpectrumStyle) -> Placement {
             share: 0.42,
             max: 460.,
         }),
+        SpectrumStyle::Braindance => Placement::Below(Block {
+            gap: 16.,
+            min: 76.,
+            share: 0.22,
+            max: 220.,
+        }),
     }
 }
 
@@ -103,6 +123,7 @@ fn release_seconds(style: SpectrumStyle) -> f32 {
         SpectrumStyle::Monstercat => 0.2,
         SpectrumStyle::SoundCloud => 0.18,
         SpectrumStyle::Gutter => 0.14,
+        SpectrumStyle::Braindance => 0.18,
     }
 }
 
@@ -125,6 +146,7 @@ pub struct SpectrumView {
     readout_at: Instant,
     zone_text: [SharedString; ZONES.len()],
     zone_text_at: Instant,
+    sweep_epoch: Instant,
     last_tick: Instant,
     painted_at: Instant,
     idle: bool,
@@ -156,6 +178,7 @@ impl SpectrumView {
             readout_at: Instant::now(),
             zone_text: std::array::from_fn(|_| SharedString::new_static("—")),
             zone_text_at: Instant::now(),
+            sweep_epoch: Instant::now(),
             last_tick: Instant::now(),
             painted_at: Instant::now(),
             idle: false,
@@ -207,18 +230,17 @@ impl SpectrumView {
         }
     }
 
-    fn refresh_readout(&mut self, now: Instant) {
-        let count = self.analyzer.frequencies().len();
+    fn refresh_readout(&mut self, style: SpectrumStyle, now: Instant) {
         let index = self
             .hover
-            .filter(|_| paint::shows_detail(self.style))
+            .filter(|_| paint::shows_readout(style))
             .and_then(|x| {
                 paint::hover_index(
-                    self.style,
+                    style,
                     f32::from(self.bounds.size.width),
                     f32::from(self.bounds.size.height),
                     x,
-                    count,
+                    &self.analyzer,
                 )
             });
         let Some(index) = index else {
@@ -232,16 +254,17 @@ impl SpectrumView {
         self.readout_at = now;
         let hz = self.analyzer.frequencies()[index];
         let db = self.analyzer.levels()[index];
-        self.readout = Some((index, paint::readout_text(self.style, hz, db)));
+        self.readout = Some((index, paint::readout_text(style, hz, db)));
     }
 
     fn apply_settings(&mut self, cx: &mut Context<Self>) {
         let store = cx.global::<SettingsStore>();
         let style = store.spectrum_style();
+        let active_style = effective_style(style, cx);
         let settings = Settings {
-            smoothing_octaves: store.spectrum_smoothing().octaves(style),
+            smoothing_octaves: store.spectrum_smoothing().octaves(active_style),
             tilt_db_per_octave: store.spectrum_tilt().db_per_octave(),
-            release_seconds: release_seconds(style),
+            release_seconds: release_seconds(active_style),
         };
         self.period = match store.spectrum_frame_rate() {
             SpectrumFrameRate::HighRefresh => frame_grid::FASTEST,
@@ -317,9 +340,10 @@ impl SpectrumView {
 
     fn tick(&mut self, cx: &mut Context<Self>) -> Duration {
         self.sync_tap(cx);
-        let width = paint::plot_width(self.style, f32::from(self.bounds.size.width));
+        let style = effective_style(self.style, cx);
+        let width = paint::plot_width(style, f32::from(self.bounds.size.width));
         if width > 1. {
-            let count = (width / paint::point_step(self.style, width)) as usize + 1;
+            let count = (width / paint::point_step(style, width)) as usize + 1;
             self.analyzer.set_points(count.clamp(2, MAX_POINTS));
         }
         let now = Instant::now();
@@ -329,7 +353,7 @@ impl SpectrumView {
             let rate = tap.sample_rate();
             tap.read(self.analyzer.signal_tail_mut(rate))
         });
-        if rate.is_none() && self.analyzer.is_settled(paint::shows_detail(self.style)) {
+        if rate.is_none() && self.analyzer.is_settled(paint::uses_peaks(style)) {
             self.idle = true;
             return IDLE_POLL;
         }
@@ -350,7 +374,7 @@ impl SpectrumView {
             self.refresh_legend();
         }
         self.analyzer.update(rate, dt);
-        if self.style == SpectrumStyle::Analyzer
+        if style == SpectrumStyle::Analyzer
             && now.duration_since(self.zone_text_at) >= ZONE_TEXT_REFRESH
         {
             self.zone_text_at = now;
@@ -363,7 +387,7 @@ impl SpectrumView {
                 };
             }
         }
-        self.refresh_readout(now);
+        self.refresh_readout(style, now);
         cx.notify();
         let period = if cx.reduce_motion() {
             frame_grid::SLOWEST
@@ -391,17 +415,39 @@ impl Render for SpectrumView {
         {
             self.readout = None;
         }
+        let style = effective_style(self.style, cx);
+        let store = cx.global::<SettingsStore>();
+        let expected_settings = Settings {
+            smoothing_octaves: store.spectrum_smoothing().octaves(style),
+            tilt_db_per_octave: store.spectrum_tilt().db_per_octave(),
+            release_seconds: release_seconds(style),
+        };
+        if expected_settings != self.settings {
+            self.settings = expected_settings;
+            self.analyzer.set_settings(expected_settings);
+            self.refresh_legend();
+        }
+        let reduce_motion = cx.reduce_motion();
         let accent = match self.color {
             SpectrumColor::Rainbow => paint::hue(0.15, 1.),
-            other => other.rgb().map_or_else(|| Colors::primary(cx), |c| gpui::rgb(c).into()),
+            other => other
+                .rgb()
+                .map_or_else(|| Colors::primary(cx), |c| gpui::rgb(c).into()),
         };
+        let cyber_chrome = cyber::chrome(cx);
+        let is_dark = cx.theme().mode.is_dark();
         let palette = Palette {
             accent,
             fg: Colors::foreground(cx),
             muted: Colors::muted_foreground(cx),
+            signal: cyber_chrome.map_or(accent, |c| c.signal),
+            yellow: cyber_chrome.map_or(accent, |c| c.yellow),
+            yellow_ink: cyber_chrome.map_or(Colors::background(cx), |c| c.yellow_ink),
+            is_dark,
             rainbow: self.color == SpectrumColor::Rainbow,
             themed: self.color == SpectrumColor::Theme,
         };
+        let sweep_phase = (self.sweep_epoch.elapsed().as_secs_f32() / 2.6).fract();
         let gain_db = self.gain.db();
         let ui_font = window.text_style().font();
         let mono_font = Font {
@@ -422,7 +468,8 @@ impl Render for SpectrumView {
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 this.hover = Some(f32::from(event.position.x - this.bounds.origin.x));
-                this.refresh_readout(Instant::now());
+                let active_style = effective_style(this.style, cx);
+                this.refresh_readout(active_style, Instant::now());
                 cx.notify();
             }))
             .child(
@@ -443,10 +490,12 @@ impl Render for SpectrumView {
                             let frame = Frame {
                                 analyzer: &this.analyzer,
                                 gain_db,
-                                style: this.style,
+                                style,
                                 palette,
                                 cover_luma: this.cover_luma,
                                 hovered: this.hover.is_some(),
+                                reduce_motion,
+                                sweep_phase,
                                 readout: this.readout.as_ref().map(|(i, text)| (*i, text)),
                                 zone_text: &this.zone_text,
                                 legend: &this.legend,
