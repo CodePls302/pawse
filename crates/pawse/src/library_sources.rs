@@ -163,6 +163,13 @@ impl FoundDevice {
     }
 }
 
+#[derive(Clone)]
+pub struct YouTubeAccountChoices {
+    pub cookie: String,
+    pub browser: Option<youtube_music::Browser>,
+    pub accounts: Vec<youtube_music::Account>,
+}
+
 pub struct LibrarySources {
     folders: Vec<PathBuf>,
     subsonic: Vec<SubsonicServer>,
@@ -173,6 +180,7 @@ pub struct LibrarySources {
     youtube_music: Vec<YouTubeMusicAccount>,
     servers: Vec<RemoteServer>,
     dlna_discovery: DlnaDiscovery,
+    youtube_choices: Option<YouTubeAccountChoices>,
     peers: HashMap<String, Peers>,
     peers_poll: Option<Task<()>>,
     summaries: Vec<music_library::SourceSummary>,
@@ -256,6 +264,7 @@ impl LibrarySources {
             youtube_music: Vec::new(),
             servers: Vec::new(),
             dlna_discovery: DlnaDiscovery::default(),
+            youtube_choices: None,
             peers: HashMap::new(),
             peers_poll: None,
             summaries: Vec::new(),
@@ -390,6 +399,14 @@ impl LibrarySources {
 
     pub fn set_dlna_discovery(&mut self, discovery: DlnaDiscovery) {
         self.dlna_discovery = discovery;
+    }
+
+    pub fn youtube_choices(&self) -> Option<&YouTubeAccountChoices> {
+        self.youtube_choices.as_ref()
+    }
+
+    pub fn set_youtube_choices(&mut self, choices: Option<YouTubeAccountChoices>) {
+        self.youtube_choices = choices;
     }
 
     pub fn dlna_unadded(&self) -> impl Iterator<Item = &FoundDevice> {

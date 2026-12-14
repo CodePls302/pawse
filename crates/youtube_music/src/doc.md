@@ -27,9 +27,12 @@ Not here: how tracks become library songs and how Spotify borrows the audio
 
 - The sign-in is the browser's cookies. `Jar` keeps cookies of `youtube.com` and its
   subdomains only; `signed_in` means a `SAPISID` (or `__Secure-1P/3PAPISID`) is present.
-- Requests carry `Cookie`, `X-Goog-AuthUser: 0`, `Origin`/`X-Origin`, and
-  `Authorization: SAPISIDHASH <ts>_<sha1(ts SAPISID origin)>` (plus the 1P/3P variants when
-  those cookies exist).
+- Requests carry `Cookie`, `X-Goog-AuthUser` (multi-login slot index, `0` by default),
+  optional `X-Goog-PageId` + `context.user.onBehalfOfUser` (for Brand Accounts),
+  `Origin`/`X-Origin`, and `Authorization: SAPISIDHASH <ts>_<sha1(ts SAPISID origin)>` (plus
+  the 1P/3P variants when those cookies exist). `Client::accounts` enumerates all signed-in
+  Google accounts and Brand Accounts via `account/accounts_list` (with `X-Goog-AuthUser`
+  probing as a fallback) so the user can pick which account to connect.
 - `Tool::import_browser_cookies` runs `yt-dlp --cookies-from-browser <b> --cookies <file>`
   against a URL it cannot handle: yt-dlp loads the browser's cookies, fails without any
   network request, and still writes its jar on exit. The file holds every site's cookies, so

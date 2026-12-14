@@ -192,7 +192,8 @@ fn the_account_menu_names_the_signed_in_user() {
         parse::account(&response),
         Some(Account {
             name: "Keira".into(),
-            handle: Some("@keira".into())
+            handle: Some("@keira".into()),
+            ..Account::default()
         })
     );
     assert_eq!(parse::account(&json!({"actions": []})), None);
@@ -482,4 +483,179 @@ fn browser_cookie_sources() {
     } else {
         assert!(Browser::Floorp.cookie_source().is_err());
     }
+}
+
+#[test]
+fn accounts_list_parses_multiple_google_and_brand_accounts() {
+    let response = json!({
+        "actions": [{
+            "getMultiPageMenuAction": {
+                "menu": {
+                    "multiPageMenuRenderer": {
+                        "sections": [{
+                            "accountSectionListRenderer": {
+                                "contents": [
+                                    {
+                                        "accountItemSectionRenderer": {
+                                            "header": {
+                                                "googleAccountHeaderRenderer": {
+                                                    "email": { "simpleText": "main@example.com" }
+                                                }
+                                            },
+                                            "contents": [
+                                                {
+                                                    "accountItemRenderer": {
+                                                        "accountName": { "simpleText": "Main User" },
+                                                        "channelHandle": { "simpleText": "@mainuser" },
+                                                        "serviceEndpoint": {
+                                                            "selectActiveIdentityEndpoint": {
+                                                                "supportedTokens": [
+                                                                    { "accountSigninToken": { "signinUrl": "/signin?action_handle_signin=true&authuser=0" } },
+                                                                    { "datasyncIdToken": { "datasyncIdToken": "111111111111111111111||" } }
+                                                                ]
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                {
+                                                    "accountItemRenderer": {
+                                                        "accountName": { "simpleText": "Music Brand" },
+                                                        "channelHandle": { "simpleText": "@musicbrand" },
+                                                        "serviceEndpoint": {
+                                                            "selectActiveIdentityEndpoint": {
+                                                                "supportedTokens": [
+                                                                    { "accountSigninToken": { "signinUrl": "/signin?authuser=0&pageid=103948576123456789012" } },
+                                                                    { "pageIdToken": { "pageId": "103948576123456789012" } }
+                                                                ]
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                {
+                                                    "accountItemRenderer": {
+                                                        "accountName": { "simpleText": "Disabled" },
+                                                        "isDisabled": true
+                                                    }
+                                                }
+                                            ]
+                                        }
+                                    },
+                                    {
+                                        "accountItemSectionRenderer": {
+                                            "header": {
+                                                "googleAccountHeaderRenderer": {
+                                                    "email": { "simpleText": "alt@example.com" }
+                                                }
+                                            },
+                                            "contents": [
+                                                {
+                                                    "accountItemRenderer": {
+                                                        "accountName": { "simpleText": "Alt User" },
+                                                        "serviceEndpoint": {
+                                                            "selectActiveIdentityEndpoint": {
+                                                                "supportedTokens": [
+                                                                    { "accountSigninToken": { "signinUrl": "/signin?action_handle_signin=true&authuser=1" } }
+                                                                ]
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                {
+                                                    "accountItemRenderer": {
+                                                        "accountName": { "simpleText": "Alt Brand" },
+                                                        "serviceEndpoint": {
+                                                            "selectActiveIdentityEndpoint": {
+                                                                "supportedTokens": [
+                                                                    { "accountSigninToken": { "signinUrl": "/signin?authuser=1" } },
+                                                                    { "datasyncIdToken": { "datasyncIdToken": "109999999999999999999||222222222222222222222" } }
+                                                                ]
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            ]
+                                        }
+                                    }
+                                ]
+                            }
+                        }]
+                    }
+                }
+            }
+        }]
+    });
+
+    let accounts = parse::accounts_list(&response, 0);
+    assert_eq!(accounts.len(), 4);
+
+    assert_eq!(accounts[0].name, "Main User");
+    assert_eq!(accounts[0].handle.as_deref(), Some("@mainuser"));
+    assert_eq!(accounts[0].auth_user, 0);
+    assert_eq!(accounts[0].page_id, None);
+    assert_eq!(accounts[0].label(), "Main User (@mainuser)");
+
+    assert_eq!(accounts[1].name, "Music Brand");
+    assert_eq!(accounts[1].auth_user, 0);
+    assert_eq!(
+        accounts[1].page_id.as_deref(),
+        Some("103948576123456789012")
+    );
+
+    assert_eq!(accounts[2].name, "Alt User");
+    assert_eq!(accounts[2].handle, None);
+    assert_eq!(accounts[2].byline.as_deref(), Some("alt@example.com"));
+    assert_eq!(accounts[2].auth_user, 1);
+    assert_eq!(accounts[2].page_id, None);
+    assert_eq!(accounts[2].label(), "Alt User (alt@example.com)");
+
+    assert_eq!(accounts[3].name, "Alt Brand");
+    assert_eq!(accounts[3].auth_user, 1);
+    assert_eq!(
+        accounts[3].page_id.as_deref(),
+        Some("109999999999999999999")
+    );
+}
+
+#[test]
+fn context_sets_on_behalf_of_user_only_for_brand_accounts() {
+    let personal = context(1_700_000_000, None);
+    assert_eq!(personal["user"], json!({}));
+
+    let brand = context(1_700_000_000, Some("103948576123456789012"));
+    assert_eq!(
+        brand["user"]["onBehalfOfUser"],
+        json!("103948576123456789012")
+    );
+}
+
+#[test]
+fn dedup_accounts_merges_metadata_for_same_identity() {
+    let list = vec![
+        Account {
+            name: "Alt".into(),
+            handle: None,
+            byline: Some("alt@example.com".into()),
+            auth_user: 1,
+            page_id: None,
+        },
+        Account {
+            name: "Alt".into(),
+            handle: Some("@alt".into()),
+            byline: None,
+            auth_user: 1,
+            page_id: None,
+        },
+        Account {
+            name: "Alt Brand".into(),
+            handle: None,
+            byline: None,
+            auth_user: 1,
+            page_id: Some("10999".into()),
+        },
+    ];
+    let unique = dedup_accounts(list);
+    assert_eq!(unique.len(), 2);
+    assert_eq!(unique[0].handle.as_deref(), Some("@alt"));
+    assert_eq!(unique[0].byline.as_deref(), Some("alt@example.com"));
+    assert_eq!(unique[1].page_id.as_deref(), Some("10999"));
 }

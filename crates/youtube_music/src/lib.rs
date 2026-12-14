@@ -36,12 +36,18 @@ pub const LIBRARY_URL: &str = "https://music.youtube.com/library";
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Config {
     pub cookie: String,
+    /// Google multi-login session index sent in `X-Goog-AuthUser` (0 = primary).
+    pub auth_user: u32,
+    /// Brand Account / delegated channel ID sent in `X-Goog-PageId` and `context.user.onBehalfOfUser`.
+    pub page_id: Option<String>,
 }
 
 impl std::fmt::Debug for Config {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Config")
             .field("signed_in", &Jar::parse(&self.cookie).signed_in())
+            .field("auth_user", &self.auth_user)
+            .field("has_page_id", &self.page_id.is_some())
             .finish()
     }
 }
@@ -79,17 +85,50 @@ pub struct Playlist {
 pub struct Account {
     pub name: String,
     pub handle: Option<String>,
+    pub byline: Option<String>,
+    pub auth_user: u32,
+    pub page_id: Option<String>,
+}
+
+impl Account {
+    /// Human-readable label for picking between multiple YouTube accounts.
+    pub fn label(&self) -> String {
+        let detail = self
+            .handle
+            .as_deref()
+            .filter(|s| !s.trim().is_empty() && *s != self.name)
+            .or_else(|| {
+                self.byline
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty() && *s != self.name)
+            });
+        match detail {
+            Some(detail) => format!("{} ({detail})", self.name),
+            None => self.name.clone(),
+        }
+    }
 }
 
 pub struct Client {
     jar: Jar,
+    auth_user: u32,
+    page_id: Option<String>,
     transport: Transport,
 }
+
+const MAX_AUTH_USER_PROBE: u32 = 5;
 
 impl Client {
     pub fn new(config: &Config) -> Self {
         Self {
             jar: Jar::parse(&config.cookie),
+            auth_user: config.auth_user,
+            page_id: config
+                .page_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
             transport: Transport::new(),
         }
     }
@@ -103,11 +142,71 @@ impl Client {
     }
 
     pub fn account(&self) -> Result<Account, Error> {
+        self.account_for(self.auth_user, self.page_id.as_deref())
+    }
+
+    /// Discover every YouTube account and Brand Account signed into this cookie jar.
+    pub fn accounts(&self) -> Result<Vec<Account>, Error> {
         if !self.jar.signed_in() {
             return Err(Error::Auth);
         }
-        let response = self.post("account/account_menu", json!({}))?;
-        parse::account(&response).ok_or(Error::Auth)
+        let primary = self.account_for(0, None)?;
+        let mut found = self
+            .post_for(0, None, "account/accounts_list", "", json!({}))
+            .map(|response| parse::accounts_list(&response, 0))
+            .unwrap_or_default();
+
+        if found.is_empty() {
+            found.push(primary.clone());
+        }
+
+        // If accounts_list didn't enumerate additional Google multi-login slots,
+        // probe X-Goog-AuthUser 1..=MAX_AUTH_USER_PROBE until an index fails or
+        // falls back to an already-probed personal account.
+        if !found.iter().any(|account| account.auth_user > 0) {
+            let mut probed_personal = vec![(primary.name.clone(), primary.handle.clone())];
+            for idx in 1..=MAX_AUTH_USER_PROBE {
+                let Ok(extra) = self.account_for(idx, None) else {
+                    break;
+                };
+                let key = (extra.name.clone(), extra.handle.clone());
+                if probed_personal.contains(&key) {
+                    break;
+                }
+                probed_personal.push(key);
+                // If accounts_list already saw this account without an explicit
+                // authuser param, fix its auth_user instead of dropping it.
+                if let Some(existing) = found.iter_mut().find(|seen| {
+                    seen.auth_user == 0
+                        && seen.page_id.is_none()
+                        && seen.name == extra.name
+                        && seen.handle == extra.handle
+                        && (seen.name != primary.name || seen.handle != primary.handle)
+                }) {
+                    existing.auth_user = idx;
+                } else {
+                    found.push(extra);
+                }
+                if let Ok(response) =
+                    self.post_for(idx, None, "account/accounts_list", "", json!({}))
+                {
+                    found.extend(parse::accounts_list(&response, idx));
+                }
+            }
+        }
+
+        Ok(dedup_accounts(found))
+    }
+
+    fn account_for(&self, auth_user: u32, page_id: Option<&str>) -> Result<Account, Error> {
+        if !self.jar.signed_in() {
+            return Err(Error::Auth);
+        }
+        let response = self.post_for(auth_user, page_id, "account/account_menu", "", json!({}))?;
+        let mut account = parse::account(&response).ok_or(Error::Auth)?;
+        account.auth_user = auth_user;
+        account.page_id = page_id.map(str::to_string);
+        Ok(account)
     }
 
     pub fn ping(&self) -> Result<(), Error> {
@@ -269,13 +368,31 @@ impl Client {
         self.post_query(endpoint, "", body)
     }
 
-    fn post_query(&self, endpoint: &str, query: &str, mut body: Value) -> Result<Value, Error> {
-        body["context"] = context(now_secs());
+    fn post_query(&self, endpoint: &str, query: &str, body: Value) -> Result<Value, Error> {
+        self.post_for(
+            self.auth_user,
+            self.page_id.as_deref(),
+            endpoint,
+            query,
+            body,
+        )
+    }
+
+    fn post_for(
+        &self,
+        auth_user: u32,
+        page_id: Option<&str>,
+        endpoint: &str,
+        query: &str,
+        mut body: Value,
+    ) -> Result<Value, Error> {
+        body["context"] = context(now_secs(), page_id);
         let separator = if query.is_empty() { "" } else { "&" };
         let url = format!("{API}/{endpoint}?prettyPrint=false{separator}{query}");
         let payload = body.to_string();
         let cookie = self.jar.header();
         let authorization = self.jar.authorization(ORIGIN, now_secs());
+        let auth_user_header = auth_user.to_string();
         let response = self
             .transport
             .call(|agent| {
@@ -289,7 +406,10 @@ impl Client {
                 if !cookie.is_empty() {
                     request = request
                         .header("Cookie", &cookie)
-                        .header("X-Goog-AuthUser", "0");
+                        .header("X-Goog-AuthUser", &auth_user_header);
+                    if let Some(page_id) = page_id.filter(|s| !s.is_empty()) {
+                        request = request.header("X-Goog-PageId", page_id);
+                    }
                 }
                 if let Some(authorization) = &authorization {
                     request = request.header("Authorization", authorization);
@@ -323,7 +443,31 @@ impl Client {
     }
 }
 
-fn context(now: u64) -> Value {
+fn dedup_accounts(accounts: Vec<Account>) -> Vec<Account> {
+    let mut unique: Vec<Account> = Vec::new();
+    for account in accounts {
+        if let Some(existing) = unique
+            .iter_mut()
+            .find(|seen| seen.auth_user == account.auth_user && seen.page_id == account.page_id)
+        {
+            if existing.handle.is_none() && account.handle.is_some() {
+                existing.handle = account.handle;
+            }
+            if existing.byline.is_none() && account.byline.is_some() {
+                existing.byline = account.byline;
+            }
+        } else {
+            unique.push(account);
+        }
+    }
+    unique
+}
+
+fn context(now: u64, page_id: Option<&str>) -> Value {
+    let user = match page_id.filter(|s| !s.is_empty()) {
+        Some(id) => json!({ "onBehalfOfUser": id }),
+        None => json!({}),
+    };
     json!({
         "client": {
             "clientName": "WEB_REMIX",
@@ -331,7 +475,7 @@ fn context(now: u64) -> Value {
             "hl": "en",
             "gl": "US",
         },
-        "user": {},
+        "user": user,
     })
 }
 

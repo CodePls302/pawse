@@ -95,7 +95,137 @@ pub fn account(response: &Value) -> Option<Account> {
         .get("channelHandle")
         .map(runs_text)
         .filter(|handle| !handle.is_empty());
-    Some(Account { name, handle })
+    let byline = header
+        .get("email")
+        .map(runs_text)
+        .filter(|email| !email.is_empty());
+    Some(Account {
+        name,
+        handle,
+        byline,
+        auth_user: 0,
+        page_id: None,
+    })
+}
+
+/// Parse every selectable account and Brand Account returned by `account/accounts_list`.
+pub fn accounts_list(response: &Value, default_auth_user: u32) -> Vec<Account> {
+    let mut found = Vec::new();
+    let mut sections = Vec::new();
+    collect(response, "accountItemSectionRenderer", &mut sections);
+    if !sections.is_empty() {
+        for section in sections {
+            let email = section
+                .get("header")
+                .and_then(|h| h.get("googleAccountHeaderRenderer"))
+                .and_then(|g| g.get("email"))
+                .map(runs_text)
+                .filter(|email| !email.is_empty());
+            let mut items = Vec::new();
+            collect(section, "accountItemRenderer", &mut items);
+            for item in items {
+                if let Some(account) = account_item(item, email.as_deref(), default_auth_user) {
+                    found.push(account);
+                }
+            }
+        }
+    } else {
+        let mut items = Vec::new();
+        collect(response, "accountItemRenderer", &mut items);
+        for item in items {
+            if let Some(account) = account_item(item, None, default_auth_user) {
+                found.push(account);
+            }
+        }
+    }
+    found
+}
+
+fn account_item(item: &Value, email: Option<&str>, default_auth_user: u32) -> Option<Account> {
+    if item.get("isDisabled").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let name = runs_text(item.get("accountName")?);
+    if name.is_empty() {
+        return None;
+    }
+    let handle = item
+        .get("channelHandle")
+        .map(runs_text)
+        .filter(|handle| !handle.is_empty());
+    let item_byline = item
+        .get("accountByline")
+        .map(runs_text)
+        .filter(|text| !text.is_empty());
+    let byline = email.map(str::to_string).or(item_byline);
+
+    let mut auth_user = default_auth_user;
+    let mut page_id: Option<String> = None;
+    let mut datasync_page_id: Option<String> = None;
+
+    if let Some(tokens) = item
+        .get("serviceEndpoint")
+        .and_then(|ep| ep.get("selectActiveIdentityEndpoint"))
+        .and_then(|sel| sel.get("supportedTokens"))
+        .and_then(Value::as_array)
+    {
+        for token in tokens {
+            if let Some(url) = token
+                .get("accountSigninToken")
+                .and_then(|t| t.get("signinUrl"))
+                .and_then(Value::as_str)
+            {
+                if let Some(idx) = query_param(url, "authuser").and_then(|v| v.parse::<u32>().ok())
+                {
+                    auth_user = idx;
+                }
+                if page_id.is_none()
+                    && let Some(pid) = query_param(url, "pageid").filter(|s| !s.is_empty())
+                {
+                    page_id = Some(pid.to_string());
+                }
+            }
+            if let Some(pid) = token
+                .get("pageIdToken")
+                .and_then(|t| t.get("pageId"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                page_id = Some(pid.to_string());
+            }
+            if datasync_page_id.is_none()
+                && let Some(raw) = token
+                    .get("datasyncIdToken")
+                    .and_then(|t| t.get("datasyncIdToken"))
+                    .and_then(Value::as_str)
+                && let Some((left, right)) = raw.split_once("||")
+                && !left.is_empty()
+                && !right.is_empty()
+            {
+                datasync_page_id = Some(left.to_string());
+            }
+        }
+    }
+
+    if page_id.is_none() {
+        page_id = datasync_page_id;
+    }
+
+    Some(Account {
+        name,
+        handle,
+        byline,
+        auth_user,
+        page_id,
+    })
+}
+
+fn query_param<'a>(url: &'a str, key: &str) -> Option<&'a str> {
+    let query = url.split_once('?')?.1.split('#').next()?;
+    query.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        (k == key).then_some(v)
+    })
 }
 
 pub fn logged_in(response: &Value) -> Option<bool> {

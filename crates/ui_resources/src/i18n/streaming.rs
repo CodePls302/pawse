@@ -17,6 +17,7 @@ pub struct StreamingStrings {
     pub youtube_fill_cookie: SharedString,
     pub youtube_not_signed_in: SharedString,
     pub youtube_preparing: SharedString,
+    pub youtube_choose_account: SharedString,
     pub playback_note: SharedString,
 }
 
@@ -57,6 +58,9 @@ static EN: StreamingStrings = StreamingStrings {
         "No YouTube sign-in was found. Sign in at music.youtube.com in that browser first.",
     ),
     youtube_preparing: SharedString::new_static("Importing sign-in…"),
+    youtube_choose_account: SharedString::new_static(
+        "Multiple YouTube accounts found — choose one:",
+    ),
     playback_note: SharedString::new_static(
         "Spotify tracks play from matched YouTube Music audio. Connecting a YouTube Music \
          Premium account enables higher audio quality for both services.",

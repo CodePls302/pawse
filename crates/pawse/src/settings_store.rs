@@ -715,6 +715,10 @@ pub struct YouTubeMusicAccount {
     pub cookie: String,
     #[serde(default)]
     pub browser: Option<String>,
+    #[serde(default)]
+    pub auth_user: u32,
+    #[serde(default)]
+    pub page_id: Option<String>,
 }
 
 impl std::fmt::Debug for YouTubeMusicAccount {
@@ -723,6 +727,8 @@ impl std::fmt::Debug for YouTubeMusicAccount {
             .field("name", &self.name)
             .field("handle", &self.handle)
             .field("browser", &self.browser)
+            .field("auth_user", &self.auth_user)
+            .field("has_page_id", &self.page_id.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -737,10 +743,16 @@ fn replace_or_push<T>(list: &mut Vec<T>, item: T, key: impl Fn(&T) -> String) {
 
 impl YouTubeMusicAccount {
     pub fn source_uri(&self) -> String {
-        self.handle
-            .clone()
-            .filter(|handle| !handle.trim().is_empty())
-            .unwrap_or_else(|| self.name.clone())
+        if let Some(handle) = self.handle.as_deref().filter(|h| !h.trim().is_empty()) {
+            return handle.to_string();
+        }
+        if let Some(page_id) = self.page_id.as_deref().filter(|p| !p.trim().is_empty()) {
+            return format!("{}#{page_id}", self.name);
+        }
+        if self.auth_user > 0 {
+            return format!("{}#{}", self.name, self.auth_user);
+        }
+        self.name.clone()
     }
 
     pub fn title(&self) -> String {
@@ -755,6 +767,8 @@ impl YouTubeMusicAccount {
     pub fn config(&self) -> youtube_music::Config {
         youtube_music::Config {
             cookie: self.cookie.clone(),
+            auth_user: self.auth_user,
+            page_id: self.page_id.clone(),
         }
     }
 }
