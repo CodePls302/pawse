@@ -162,6 +162,22 @@ fn default_blur_interface_opacity() -> f32 {
     BLUR_INTERFACE_OPACITY_DEFAULT
 }
 
+pub const SPECTRUM_BACKDROP_BLUR_MIN: f32 = 12.;
+pub const SPECTRUM_BACKDROP_BLUR_MAX: f32 = 96.;
+pub const SPECTRUM_BACKDROP_BLUR_DEFAULT: f32 = 36.;
+
+fn default_spectrum_backdrop_blur() -> f32 {
+    SPECTRUM_BACKDROP_BLUR_DEFAULT
+}
+
+pub const SPECTRUM_BACKDROP_OPACITY_MIN: f32 = 10.;
+pub const SPECTRUM_BACKDROP_OPACITY_MAX: f32 = 100.;
+pub const SPECTRUM_BACKDROP_OPACITY_DEFAULT: f32 = 50.;
+
+fn default_spectrum_backdrop_opacity() -> f32 {
+    SPECTRUM_BACKDROP_OPACITY_DEFAULT
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum RepeatModePersist {
@@ -577,6 +593,8 @@ pub struct PlaybackState {
     #[serde(default)]
     pub current_index: Option<usize>,
     #[serde(default)]
+    pub user_queued: usize,
+    #[serde(default)]
     pub position_ms: u64,
     #[serde(default)]
     pub shuffle: bool,
@@ -805,6 +823,12 @@ pub struct UserSettings {
     #[serde(default)]
     pub spectrum_frame_rate: SpectrumFrameRate,
     #[serde(default = "default_true")]
+    pub spectrum_backdrop: bool,
+    #[serde(default = "default_spectrum_backdrop_blur")]
+    pub spectrum_backdrop_blur: f32,
+    #[serde(default = "default_spectrum_backdrop_opacity")]
+    pub spectrum_backdrop_opacity: f32,
+    #[serde(default = "default_true")]
     pub header_in_title_bar: bool,
     #[serde(default)]
     pub blur_background: BlurBackground,
@@ -917,6 +941,8 @@ pub struct UserSettings {
     #[serde(default)]
     pub equalizer: EqualizerSettings,
     #[serde(default)]
+    pub crossfade: CrossfadeSettings,
+    #[serde(default)]
     window: RefCell<Option<WindowPlacement>>,
     #[serde(default)]
     mini_window: RefCell<Option<WindowPlacement>>,
@@ -963,6 +989,9 @@ impl Default for UserSettings {
             spectrum_tilt: SpectrumTilt::default(),
             spectrum_smoothing: SpectrumSmoothing::default(),
             spectrum_frame_rate: SpectrumFrameRate::default(),
+            spectrum_backdrop: true,
+            spectrum_backdrop_blur: SPECTRUM_BACKDROP_BLUR_DEFAULT,
+            spectrum_backdrop_opacity: SPECTRUM_BACKDROP_OPACITY_DEFAULT,
             header_in_title_bar: true,
             blur_background: BlurBackground::default(),
             blur_intensity: BLUR_INTENSITY_DEFAULT,
@@ -1019,9 +1048,48 @@ impl Default for UserSettings {
             network_cache_gb: default_network_cache_gb(),
             sleep_timer: SleepTimerSettings::default(),
             equalizer: EqualizerSettings::default(),
+            crossfade: CrossfadeSettings::default(),
             window: RefCell::new(None),
             mini_window: RefCell::new(None),
         }
+    }
+}
+
+pub const CROSSFADE_MAX_SECS: f32 = 12.;
+pub const CROSSFADE_STEP_SECS: f32 = 0.5;
+
+/// Crossfade between tracks (`crossfade.rs`). `secs` 0 is off, the default, so
+/// the hand-over stays gapless until the user opts in.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CrossfadeSettings {
+    pub secs: f32,
+    pub keep_albums_gapless: bool,
+}
+
+impl Default for CrossfadeSettings {
+    fn default() -> Self {
+        Self {
+            secs: 0.,
+            keep_albums_gapless: true,
+        }
+    }
+}
+
+impl CrossfadeSettings {
+    /// On a slider step inside the range; anything unreadable is off.
+    fn sanitized(mut self) -> Self {
+        self.secs = if self.secs.is_finite() {
+            let steps = (self.secs / CROSSFADE_STEP_SECS).round();
+            (steps * CROSSFADE_STEP_SECS).clamp(0., CROSSFADE_MAX_SECS)
+        } else {
+            0.
+        };
+        self
+    }
+
+    pub fn fade(&self) -> std::time::Duration {
+        std::time::Duration::from_secs_f32(self.secs.max(0.))
     }
 }
 
@@ -1883,6 +1951,15 @@ impl SettingsStore {
         self.save()
     }
 
+    pub fn crossfade(&self) -> CrossfadeSettings {
+        self.settings.crossfade.sanitized()
+    }
+
+    pub fn set_crossfade(&mut self, settings: CrossfadeSettings) -> anyhow::Result<()> {
+        self.settings.crossfade = settings.sanitized();
+        self.save()
+    }
+
     pub fn set_sleep_timer(&mut self, settings: SleepTimerSettings) -> anyhow::Result<()> {
         self.settings.sleep_timer = settings;
         self.save()
@@ -2038,6 +2115,45 @@ impl SettingsStore {
 
     pub fn set_spectrum_frame_rate(&mut self, rate: SpectrumFrameRate) -> anyhow::Result<()> {
         self.settings.spectrum_frame_rate = rate;
+        self.save()
+    }
+
+    pub fn spectrum_backdrop(&self) -> bool {
+        self.settings.spectrum_backdrop
+    }
+
+    pub fn set_spectrum_backdrop(&mut self, on: bool) -> anyhow::Result<()> {
+        self.settings.spectrum_backdrop = on;
+        self.save()
+    }
+
+    pub fn spectrum_backdrop_blur(&self) -> f32 {
+        let blur = self.settings.spectrum_backdrop_blur;
+        if blur.is_finite() {
+            blur.clamp(SPECTRUM_BACKDROP_BLUR_MIN, SPECTRUM_BACKDROP_BLUR_MAX)
+        } else {
+            SPECTRUM_BACKDROP_BLUR_DEFAULT
+        }
+    }
+
+    pub fn set_spectrum_backdrop_blur(&mut self, value: f32) -> anyhow::Result<()> {
+        self.settings.spectrum_backdrop_blur =
+            value.clamp(SPECTRUM_BACKDROP_BLUR_MIN, SPECTRUM_BACKDROP_BLUR_MAX);
+        self.save()
+    }
+
+    pub fn spectrum_backdrop_opacity(&self) -> f32 {
+        let opacity = self.settings.spectrum_backdrop_opacity;
+        if opacity.is_finite() {
+            opacity.clamp(SPECTRUM_BACKDROP_OPACITY_MIN, SPECTRUM_BACKDROP_OPACITY_MAX)
+        } else {
+            SPECTRUM_BACKDROP_OPACITY_DEFAULT
+        }
+    }
+
+    pub fn set_spectrum_backdrop_opacity(&mut self, value: f32) -> anyhow::Result<()> {
+        self.settings.spectrum_backdrop_opacity =
+            value.clamp(SPECTRUM_BACKDROP_OPACITY_MIN, SPECTRUM_BACKDROP_OPACITY_MAX);
         self.save()
     }
 
@@ -2845,6 +2961,7 @@ mod tests {
                 queue: vec![track.clone()],
                 original_queue: Some(vec![track.clone()]),
                 current_index: Some(0),
+                user_queued: 0,
                 position_ms: 12_345,
                 shuffle: true,
                 repeat: RepeatModePersist::All,
@@ -2883,6 +3000,9 @@ mod tests {
             spectrum_tilt: SpectrumTilt::Gentle,
             spectrum_smoothing: SpectrumSmoothing::Twelfth,
             spectrum_frame_rate: SpectrumFrameRate::Efficient,
+            spectrum_backdrop: false,
+            spectrum_backdrop_blur: 30.,
+            spectrum_backdrop_opacity: 70.,
             header_in_title_bar: true,
             blur_background: BlurBackground::default(),
             blur_intensity: 12.5,
@@ -2955,6 +3075,10 @@ mod tests {
                 )],
                 source: Some("Sennheiser HD 600".into()),
                 profile: Some("HD 600 warm".into()),
+            },
+            crossfade: CrossfadeSettings {
+                secs: 6.5,
+                keep_albums_gapless: false,
             },
             window: RefCell::new(Some(WindowPlacement {
                 display: None,
@@ -3035,6 +3159,24 @@ mod tests {
     }
 
     #[test]
+    fn crossfade_is_off_by_default_and_snaps_to_a_step() {
+        let settings: UserSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.crossfade, CrossfadeSettings::default());
+        assert_eq!(settings.crossfade.secs, 0.);
+        assert!(settings.crossfade.keep_albums_gapless);
+        let settings: UserSettings = serde_json::from_str(r#"{"crossfade":{"secs":4.3}}"#).unwrap();
+        assert!(settings.crossfade.keep_albums_gapless);
+        assert_eq!(settings.crossfade.sanitized().secs, 4.5);
+        for (stored, expected) in [(-3., 0.), (99., CROSSFADE_MAX_SECS), (f32::NAN, 0.)] {
+            let settings = CrossfadeSettings {
+                secs: stored,
+                keep_albums_gapless: true,
+            };
+            assert_eq!(settings.sanitized().secs, expected);
+        }
+    }
+
+    #[test]
     fn sleep_timer_defaults_and_partial_json() {
         let settings: UserSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(settings.sleep_timer, SleepTimerSettings::default());
@@ -3103,10 +3245,28 @@ mod tests {
         assert!((settings.volume - 1.0).abs() < f32::EPSILON);
         assert!(settings.playback.queue.is_empty());
         assert_eq!(settings.playback.current_index, None);
+        assert_eq!(settings.playback.user_queued, 0);
         assert_eq!(settings.playback.position_ms, 0);
         assert_eq!(settings.font_scale, FontScale::Small);
         assert!(settings.cast_enabled);
         assert!(settings.cast_device_volume);
+    }
+
+    #[test]
+    fn playback_state_user_queued_defaults_and_roundtrips() {
+        let legacy = r#"{"queue":[],"current_index":0,"position_ms":100}"#;
+        let state: PlaybackState = serde_json::from_str(legacy).unwrap();
+        assert_eq!(state.user_queued, 0);
+
+        let with_queued = PlaybackState {
+            current_index: Some(1),
+            user_queued: 3,
+            ..PlaybackState::default()
+        };
+        let json = serde_json::to_string(&with_queued).unwrap();
+        let back: PlaybackState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.user_queued, 3);
+        assert_eq!(back.current_index, Some(1));
     }
 
     #[test]
@@ -3364,6 +3524,40 @@ mod tests {
             assert!(contrast(primary_fg, primary) >= 4.5);
             assert!(distance(fg, primary) >= 0.2);
         }
+    }
+
+    #[test]
+    fn spectrum_backdrop_defaults_on_for_old_settings_files() {
+        let path = tmp_settings_path();
+        fs::write(&path, r#"{"music_folders": ["/music"]}"#).unwrap();
+        let store = SettingsStore::load_from(path.clone());
+        assert!(store.spectrum_backdrop());
+        assert_eq!(
+            store.spectrum_backdrop_blur(),
+            SPECTRUM_BACKDROP_BLUR_DEFAULT
+        );
+        assert_eq!(
+            store.spectrum_backdrop_opacity(),
+            SPECTRUM_BACKDROP_OPACITY_DEFAULT
+        );
+        cleanup(&path);
+    }
+
+    #[test]
+    fn spectrum_backdrop_values_are_clamped_on_read() {
+        let path = tmp_settings_path();
+        fs::write(
+            &path,
+            r#"{"spectrum_backdrop_blur": 5000, "spectrum_backdrop_opacity": -3}"#,
+        )
+        .unwrap();
+        let store = SettingsStore::load_from(path.clone());
+        assert_eq!(store.spectrum_backdrop_blur(), SPECTRUM_BACKDROP_BLUR_MAX);
+        assert_eq!(
+            store.spectrum_backdrop_opacity(),
+            SPECTRUM_BACKDROP_OPACITY_MIN
+        );
+        cleanup(&path);
     }
 
     #[test]

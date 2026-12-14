@@ -3,8 +3,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{
-    AnyElement, App, AppContext, Axis, Entity, IntoElement, ParentElement, SharedString, Styled,
-    Subscription, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Axis, Entity, InteractiveElement, IntoElement, ParentElement,
+    SharedString, Styled, Subscription, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{
     Disableable, Sizable,
@@ -15,7 +15,9 @@ use gpui_component::{
     v_flex,
 };
 use scrobble::{SessionError, TargetId};
-use ui_components::settings::{SettingField, SettingGroup, SettingItem, SettingPage};
+use ui_components::settings::{
+    SettingField, SettingGroup, SettingItem, SettingPage, leader_line, row_hover_bg, row_radius,
+};
 
 use crate::library_service::LibraryEvent;
 use crate::localization::tr;
@@ -336,16 +338,23 @@ fn service_row(
     error: Option<SharedString>,
     cx: &App,
 ) -> AnyElement {
+    let has_controls = !controls.is_empty();
     v_flex()
         .gap_1()
         .child(
             h_flex()
                 .w_full()
                 .items_center()
-                .justify_between()
-                .gap_2()
                 .child(identity)
-                .child(h_flex().items_center().gap_2().children(controls)),
+                .when(has_controls, |row| {
+                    row.child(leader_line(cx)).child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap_2()
+                            .children(controls),
+                    )
+                }),
         )
         .when_some(error, |this, error| {
             this.child(
@@ -362,8 +371,8 @@ fn service_row(
 fn identity_line(name: Option<SharedString>, status: SharedString, cx: &App) -> AnyElement {
     match name {
         Some(name) => h_flex()
-            .flex_1()
             .min_w(px(0.))
+            .overflow_hidden()
             .items_baseline()
             .gap_1p5()
             .child(
@@ -385,9 +394,8 @@ fn identity_line(name: Option<SharedString>, status: SharedString, cx: &App) -> 
             )
             .into_any_element(),
         None => div()
-            .flex_1()
             .min_w(px(0.))
-            .max_w_full()
+            .overflow_hidden()
             .text_sm()
             .text_color(Colors::muted_foreground(cx))
             .child(status)
@@ -887,7 +895,9 @@ fn servers_field(state: Entity<ScrobbleUiState>, cx: &mut App) -> AnyElement {
     }
     let settings = store.scrobble();
     let ui = state.read(cx);
-    let mut list = v_flex().gap_2().w_full();
+    let hover_bg = row_hover_bg(cx);
+    let radius = row_radius(cx);
+    let mut list = v_flex().gap_0p5().w_full();
     for (ix, (kind, uri)) in servers.into_iter().enumerate() {
         let key = source_key(kind, &uri);
         let reporting = settings.server(&key);
@@ -943,6 +953,12 @@ fn servers_field(state: Entity<ScrobbleUiState>, cx: &mut App) -> AnyElement {
         );
         list = list.child(
             v_flex()
+                .id(("scrobble-server-row", ix))
+                .w_full()
+                .px_2()
+                .py_1p5()
+                .rounded(radius)
+                .hover(move |style| style.bg(hover_bg))
                 .gap_1()
                 .child(service_row(identity, controls, None, cx))
                 .children(result.map(|text| {

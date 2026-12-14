@@ -47,6 +47,8 @@ pub struct SettingsSliders {
     pub lyrics: Entity<SliderState>,
     pub blur_intensity: Entity<SliderState>,
     pub blur_interface_opacity: Entity<SliderState>,
+    pub backdrop_blur: Entity<SliderState>,
+    pub backdrop_opacity: Entity<SliderState>,
 }
 
 /// Build the list of `SettingPage`s for the Settings widget.
@@ -84,12 +86,17 @@ pub fn build_settings_pages(
             .group(now_playing_group())
             .group(features_group())
             .group(cover_view_group())
-            .group(crate::spectrum_view::settings::settings_group())
+            .group(crate::spectrum_view::settings::settings_group(
+                sliders.backdrop_blur,
+                sliders.backdrop_opacity,
+                cx,
+            ))
             .group(queue_group())
             .group(lyrics_group(sliders.lyrics)),
     ];
     let general = SettingPage::new(tr().settings_general.clone())
         .group(general_group(remote_port_input))
+        .group(crate::crossfade_settings::settings_group())
         .group(similar_group())
         .group(streaming_group())
         .group(crate::sleep_timer::settings::settings_group(

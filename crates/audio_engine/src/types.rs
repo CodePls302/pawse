@@ -34,6 +34,22 @@ pub struct StreamTrack {
     pub loudness: TrackLoudness,
 }
 
+/// The track to crossfade into at the end of the current one
+/// (`Command::ArmCrossfade`). Local files only: a stream is not armed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CrossfadeTrack {
+    /// The caller's id for the track, echoed back in
+    /// `EngineEvent::CrossfadeStarted` so the caller knows which arm started.
+    pub id: i64,
+    pub path: PathBuf,
+    pub start_offset: Option<Duration>,
+    pub track_duration: Option<Duration>,
+    pub loudness: TrackLoudness,
+    /// The fade the user asked for; the engine may shorten it
+    /// (`crossfade::fade_length`).
+    pub fade: Duration,
+}
+
 #[derive(Debug)]
 pub enum Command {
     SetLocalTrack {
@@ -55,6 +71,9 @@ pub enum Command {
     Seek(f32),
     Stop,
     Fail(String),
+    /// `Some`: crossfade into this track when the current one nears its end.
+    /// `None`: forget the armed track (the hand-over stays gapless).
+    ArmCrossfade(Option<CrossfadeTrack>),
     Shutdown,
 }
 
@@ -72,6 +91,12 @@ pub enum EngineEvent {
     Stopped,
     PositionChanged(Duration),
     TrackEnded,
+    /// The armed track started under the fading current one. `Loaded`,
+    /// `PositionChanged` and `Playing` of the new track follow; the old one
+    /// gets no `TrackEnded`. `id` is the armed `CrossfadeTrack::id`.
+    CrossfadeStarted {
+        id: i64,
+    },
     Buffering(bool),
     Error(String),
 }

@@ -3,8 +3,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext, Axis, Context, Entity, HighlightStyle, IntoElement, ParentElement,
-    SharedString, Styled, StyledText, Subscription, Task, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Axis, Context, Entity, HighlightStyle, InteractiveElement,
+    IntoElement, ParentElement, SharedString, Styled, StyledText, Subscription, Task, Window, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Icon, Selectable, Sizable,
@@ -15,7 +16,9 @@ use gpui_component::{
     v_flex,
 };
 use scrobble::rewrite::{self, CustomRule, Field, PRESETS, Preview, Rewriter, Sample};
-use ui_components::settings::{SettingField, SettingGroup, SettingItem};
+use ui_components::settings::{
+    SettingField, SettingGroup, SettingItem, leader_line, row_hover_bg, row_radius,
+};
 use ui_components::tooltip::NativeTooltip;
 
 use crate::library_service::LibraryEvent;
@@ -678,15 +681,22 @@ fn rules_list(rules: Entity<ScrobbleRules>, cx: &mut App) -> AnyElement {
             .into_any_element();
     }
     let editing = state.editing;
-    let mut list = v_flex().gap_2().w_full();
+    let hover_bg = row_hover_bg(cx);
+    let radius = row_radius(cx);
+    let mut list = v_flex().gap_0p5().w_full();
     for (ix, row) in state.rows.iter().enumerate() {
         let toggle_rules = rules.clone();
         let edit_rules = rules.clone();
         let remove_rules = rules.clone();
         list = list.child(
             h_flex()
+                .id(("scrobble-rule-row", ix))
                 .w_full()
                 .items_center()
+                .px_2()
+                .py_1p5()
+                .rounded(radius)
+                .hover(move |style| style.bg(hover_bg))
                 .gap_3()
                 .child(
                     Switch::new(("scrobble-rule-enabled", ix))
@@ -706,15 +716,53 @@ fn rules_list(rules: Entity<ScrobbleRules>, cx: &mut App) -> AnyElement {
                     v_flex()
                         .flex_1()
                         .min_w_0()
+                        .gap_0p5()
                         .child(
-                            div()
-                                .text_sm()
-                                .text_color(if row.enabled {
-                                    Colors::foreground(cx)
-                                } else {
-                                    Colors::muted_foreground(cx)
-                                })
-                                .child(row.summary.clone()),
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_sm()
+                                        .text_color(if row.enabled {
+                                            Colors::foreground(cx)
+                                        } else {
+                                            Colors::muted_foreground(cx)
+                                        })
+                                        .child(row.summary.clone()),
+                                )
+                                .child(leader_line(cx))
+                                .child(
+                                    h_flex()
+                                        .flex_shrink_0()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            Button::new(("scrobble-rule-edit", ix))
+                                                .small()
+                                                .icon(Icon::default().path("icons/s1-pencil.svg"))
+                                                .native_tooltip(tr().rule_edit.clone())
+                                                .selected(editing == Some(ix))
+                                                .on_click(move |_, window, cx| {
+                                                    edit_rules.update(cx, |rules, cx| {
+                                                        rules.start_edit(ix, window, cx)
+                                                    });
+                                                }),
+                                        )
+                                        .child(
+                                            Button::new(("scrobble-rule-remove", ix))
+                                                .small()
+                                                .icon(Icon::default().path("icons/s1-trash.svg"))
+                                                .native_tooltip(tr().delete.clone())
+                                                .on_click(move |_, window, cx| {
+                                                    remove_rules.update(cx, |rules, cx| {
+                                                        rules.remove(ix, window, cx)
+                                                    });
+                                                }),
+                                        ),
+                                ),
                         )
                         .when_some(row.flags.clone(), |this, flags| {
                             this.child(
@@ -723,25 +771,6 @@ fn rules_list(rules: Entity<ScrobbleRules>, cx: &mut App) -> AnyElement {
                                     .text_color(Colors::muted_foreground(cx))
                                     .child(flags),
                             )
-                        }),
-                )
-                .child(
-                    Button::new(("scrobble-rule-edit", ix))
-                        .small()
-                        .icon(Icon::default().path("icons/s1-pencil.svg"))
-                        .native_tooltip(tr().rule_edit.clone())
-                        .selected(editing == Some(ix))
-                        .on_click(move |_, window, cx| {
-                            edit_rules.update(cx, |rules, cx| rules.start_edit(ix, window, cx));
-                        }),
-                )
-                .child(
-                    Button::new(("scrobble-rule-remove", ix))
-                        .small()
-                        .icon(Icon::default().path("icons/s1-trash.svg"))
-                        .native_tooltip(tr().delete.clone())
-                        .on_click(move |_, window, cx| {
-                            remove_rules.update(cx, |rules, cx| rules.remove(ix, window, cx));
                         }),
                 ),
         );

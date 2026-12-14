@@ -23,6 +23,8 @@ use crate::services::Services;
 pub struct OpenAddToPlaylist {
     pub track_ids: Vec<i64>,
     pub anchor: Point<Pixels>,
+    /// Open on the new-playlist form instead of the list.
+    pub create: bool,
 }
 
 actions!(playlist_popup, [ClosePlaylistPopup]);
@@ -119,6 +121,9 @@ impl PlaylistPopup {
             window,
             |this, _, ev: &OpenAddToPlaylist, window, cx| {
                 this.open(ev.track_ids.clone(), ev.anchor, window, cx);
+                if ev.create {
+                    this.start_create(window, cx);
+                }
             },
         );
 
@@ -159,6 +164,15 @@ impl PlaylistPopup {
             .update(cx, |s, cx| s.set_value("", window, cx));
         self.refresh_lists(cx);
         self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    fn start_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.creating = true;
+        self.create_input.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+            s.focus(window, cx);
+        });
         cx.notify();
     }
 
@@ -390,14 +404,7 @@ impl gpui::Render for PlaylistPopup {
                 .child(div().child(tr().create_new_playlist.clone()))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, window, cx| {
-                    popup.update(cx, |state, cx| {
-                        state.creating = true;
-                        state.create_input.update(cx, |s, cx| {
-                            s.set_value("", window, cx);
-                            s.focus(window, cx);
-                        });
-                        cx.notify();
-                    });
+                    popup.update(cx, |state, cx| state.start_create(window, cx));
                 })
                 .into_any_element()
         };

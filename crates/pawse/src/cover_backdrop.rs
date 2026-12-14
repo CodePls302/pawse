@@ -40,12 +40,15 @@ pub struct Veil {
     weight: f32,
 }
 
-pub fn veil_factor(cx: &App) -> Option<Veil> {
-    let weight = presence(cx);
+pub fn veil_for(weight: f32, cx: &App) -> Option<Veil> {
     (weight > 0.).then(|| Veil {
         factor: cx.global::<SettingsStore>().blur_interface_opacity() / 100.,
         weight,
     })
+}
+
+pub fn veil_factor(cx: &App) -> Option<Veil> {
+    veil_for(presence(cx), cx)
 }
 
 fn presence(cx: &App) -> f32 {
