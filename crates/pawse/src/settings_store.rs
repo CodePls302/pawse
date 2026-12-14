@@ -162,6 +162,22 @@ fn default_blur_interface_opacity() -> f32 {
     BLUR_INTERFACE_OPACITY_DEFAULT
 }
 
+pub const SPECTRUM_BACKDROP_BLUR_MIN: f32 = 12.;
+pub const SPECTRUM_BACKDROP_BLUR_MAX: f32 = 96.;
+pub const SPECTRUM_BACKDROP_BLUR_DEFAULT: f32 = 36.;
+
+fn default_spectrum_backdrop_blur() -> f32 {
+    SPECTRUM_BACKDROP_BLUR_DEFAULT
+}
+
+pub const SPECTRUM_BACKDROP_OPACITY_MIN: f32 = 10.;
+pub const SPECTRUM_BACKDROP_OPACITY_MAX: f32 = 100.;
+pub const SPECTRUM_BACKDROP_OPACITY_DEFAULT: f32 = 50.;
+
+fn default_spectrum_backdrop_opacity() -> f32 {
+    SPECTRUM_BACKDROP_OPACITY_DEFAULT
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum RepeatModePersist {
@@ -805,6 +821,12 @@ pub struct UserSettings {
     #[serde(default)]
     pub spectrum_frame_rate: SpectrumFrameRate,
     #[serde(default = "default_true")]
+    pub spectrum_backdrop: bool,
+    #[serde(default = "default_spectrum_backdrop_blur")]
+    pub spectrum_backdrop_blur: f32,
+    #[serde(default = "default_spectrum_backdrop_opacity")]
+    pub spectrum_backdrop_opacity: f32,
+    #[serde(default = "default_true")]
     pub header_in_title_bar: bool,
     #[serde(default)]
     pub blur_background: BlurBackground,
@@ -963,6 +985,9 @@ impl Default for UserSettings {
             spectrum_tilt: SpectrumTilt::default(),
             spectrum_smoothing: SpectrumSmoothing::default(),
             spectrum_frame_rate: SpectrumFrameRate::default(),
+            spectrum_backdrop: true,
+            spectrum_backdrop_blur: SPECTRUM_BACKDROP_BLUR_DEFAULT,
+            spectrum_backdrop_opacity: SPECTRUM_BACKDROP_OPACITY_DEFAULT,
             header_in_title_bar: true,
             blur_background: BlurBackground::default(),
             blur_intensity: BLUR_INTENSITY_DEFAULT,
@@ -2041,6 +2066,45 @@ impl SettingsStore {
         self.save()
     }
 
+    pub fn spectrum_backdrop(&self) -> bool {
+        self.settings.spectrum_backdrop
+    }
+
+    pub fn set_spectrum_backdrop(&mut self, on: bool) -> anyhow::Result<()> {
+        self.settings.spectrum_backdrop = on;
+        self.save()
+    }
+
+    pub fn spectrum_backdrop_blur(&self) -> f32 {
+        let blur = self.settings.spectrum_backdrop_blur;
+        if blur.is_finite() {
+            blur.clamp(SPECTRUM_BACKDROP_BLUR_MIN, SPECTRUM_BACKDROP_BLUR_MAX)
+        } else {
+            SPECTRUM_BACKDROP_BLUR_DEFAULT
+        }
+    }
+
+    pub fn set_spectrum_backdrop_blur(&mut self, value: f32) -> anyhow::Result<()> {
+        self.settings.spectrum_backdrop_blur =
+            value.clamp(SPECTRUM_BACKDROP_BLUR_MIN, SPECTRUM_BACKDROP_BLUR_MAX);
+        self.save()
+    }
+
+    pub fn spectrum_backdrop_opacity(&self) -> f32 {
+        let opacity = self.settings.spectrum_backdrop_opacity;
+        if opacity.is_finite() {
+            opacity.clamp(SPECTRUM_BACKDROP_OPACITY_MIN, SPECTRUM_BACKDROP_OPACITY_MAX)
+        } else {
+            SPECTRUM_BACKDROP_OPACITY_DEFAULT
+        }
+    }
+
+    pub fn set_spectrum_backdrop_opacity(&mut self, value: f32) -> anyhow::Result<()> {
+        self.settings.spectrum_backdrop_opacity =
+            value.clamp(SPECTRUM_BACKDROP_OPACITY_MIN, SPECTRUM_BACKDROP_OPACITY_MAX);
+        self.save()
+    }
+
     pub fn header_in_title_bar(&self) -> bool {
         self.settings.header_in_title_bar
     }
@@ -2883,6 +2947,9 @@ mod tests {
             spectrum_tilt: SpectrumTilt::Gentle,
             spectrum_smoothing: SpectrumSmoothing::Twelfth,
             spectrum_frame_rate: SpectrumFrameRate::Efficient,
+            spectrum_backdrop: false,
+            spectrum_backdrop_blur: 30.,
+            spectrum_backdrop_opacity: 70.,
             header_in_title_bar: true,
             blur_background: BlurBackground::default(),
             blur_intensity: 12.5,
@@ -3364,6 +3431,40 @@ mod tests {
             assert!(contrast(primary_fg, primary) >= 4.5);
             assert!(distance(fg, primary) >= 0.2);
         }
+    }
+
+    #[test]
+    fn spectrum_backdrop_defaults_on_for_old_settings_files() {
+        let path = tmp_settings_path();
+        fs::write(&path, r#"{"music_folders": ["/music"]}"#).unwrap();
+        let store = SettingsStore::load_from(path.clone());
+        assert!(store.spectrum_backdrop());
+        assert_eq!(
+            store.spectrum_backdrop_blur(),
+            SPECTRUM_BACKDROP_BLUR_DEFAULT
+        );
+        assert_eq!(
+            store.spectrum_backdrop_opacity(),
+            SPECTRUM_BACKDROP_OPACITY_DEFAULT
+        );
+        cleanup(&path);
+    }
+
+    #[test]
+    fn spectrum_backdrop_values_are_clamped_on_read() {
+        let path = tmp_settings_path();
+        fs::write(
+            &path,
+            r#"{"spectrum_backdrop_blur": 5000, "spectrum_backdrop_opacity": -3}"#,
+        )
+        .unwrap();
+        let store = SettingsStore::load_from(path.clone());
+        assert_eq!(store.spectrum_backdrop_blur(), SPECTRUM_BACKDROP_BLUR_MAX);
+        assert_eq!(
+            store.spectrum_backdrop_opacity(),
+            SPECTRUM_BACKDROP_OPACITY_MIN
+        );
+        cleanup(&path);
     }
 
     #[test]

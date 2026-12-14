@@ -1,8 +1,11 @@
 # spectrum_view
 
 The spectrum in Cover view: one `SpectrumView` entity, held by `CoverModeView`, that reads the
-active target's `SignalTap`, runs `spectrum::Analyzer` once per frame and paints one of four
-styles into whatever box the cover view gives it. Also its group of settings.
+active target's `SignalTap`, runs `spectrum::Analyzer` once per frame and paints one of the
+styles into whatever box the cover view gives it. The same entity is the window's only
+spectrum feed: the blurred backdrop behind the whole window and the mini spectrum in the
+playlist header read its analyzer instead of running their own. Also its group of
+settings and the Cover view quick menu.
 
 Not here: the analysis itself (`spectrum/src/doc.md`), the tap and its latency
 (`audio_output/src/doc.md`, "Signal tap"), where the box sits in the cover stack and how
@@ -11,12 +14,24 @@ screen (`main_view.rs`, `pawse/src/doc.md`, "Main view").
 
 ## Files
 
-- `mod.rs` — `SpectrumView`: frame loop, tap hand-over, latency refresh, settings, hover;
-  `placement` (overlay on the cover, block in the stack or strip along the view's bottom,
-  each with its gap and height range) and the layout constants the cover view uses.
-- `paint.rs` — the four styles drawn with paths, quads and shaped lines; label formatting.
-- `settings.rs` — `settings_group`: Style, Tilt, Smoothing, Frame rate; Appearance shows
-  it right under Cover view.
+- `mod.rs` — `SpectrumView`: frame loop, tap hand-over, latency refresh, settings, hover,
+  the consumers outside Cover view (`set_consumer`, `mark_painted`, `paint_into`) and
+  `shared` (the feed of the newest main window, a weak global); `placement` (overlay on
+  the cover, block in the stack or strip along the view's bottom, each with its gap and
+  height range) and the layout constants the cover view uses.
+- `paint.rs` — the styles drawn with paths, quads and shaped lines; label formatting;
+  `fold_bars` / `bar_range` / `monstercat_filter`, which the backdrop reuses.
+- `backdrop.rs` — `SpectrumBackdrop`, the soft spectrum behind the whole window:
+  `shape` (Rise, Mirror, Radial per style), `glows` (bars to soft boxes), `Fade`
+  (its show / hide envelope). Pure parts unit-tested.
+- `mini.rs` — `MiniSpectrum`, a crisp small copy for page headers; `mini_style` (the
+  style it draws for the user's), `available`, `demand` (when it draws, holds or gives
+  the feed back). Pure parts unit-tested.
+- `quick_menu.rs` — the Cover view quick menu: style, colour, height, smoothing,
+  backdrop on / off, font.
+- `settings.rs` — `settings_group`: Style, Tilt, Smoothing, Frame rate, Backdrop (switch,
+  blur and intensity sliders, `BackdropSliders`); Appearance shows it right under Cover
+  view.
 
 ## Frame loop
 
@@ -59,6 +74,62 @@ screen (`main_view.rs`, `pawse/src/doc.md`, "Main view").
   whole view, so it spreads at most `SILHOUETTE_POINTS` over it: at 1/3-octave smoothing
   more points add work every frame, not detail.
 - Zone readouts are re-formatted at most every 125 ms, and only for the analyzer style.
+
+## Consumers outside Cover view
+
+- The loop runs while Cover view wants the spectrum (`set_wanted`) or any consumer is
+  registered (`set_consumer(id, Some(width))`); the last one leaving stops it, deactivates
+  the tap and resets the analyzer, as before. There is never a second analyzer or tap
+  reader: the backdrop and the mini spectrum observe the entity and redraw on its
+  notifies.
+- With Cover view not wanting it, the loop ticks on `frame_grid::SLOW` (30 fps, whatever
+  the Frame rate setting), `SLOWEST` with reduce motion, and the point count follows the
+  widest mini spectrum (`mini_style`'s step), at least `BACKDROP_POINTS`.
+- Consumers stamp `mark_painted` from their canvas prepaint, so the hidden-window check
+  works without Cover view. Paused or stopped audio settles the analyzer and the loop
+  goes to its 250 ms poll without notifying, so nothing redraws.
+- `shared` is a weak global set by every new `SpectrumView`: the playlist header finds
+  the feed without being handed it, and a closed window takes its feed along.
+
+## Backdrop (`backdrop.rs`)
+
+- `MainView` shows it while `spectrum_backdrop` is on (default on), motion is not reduced,
+  and not in Cover view with the spectrum toggled on (the real spectrum is drawn there).
+  It is shown on every screen, Settings and Tools included, above the cover backdrop and
+  under everything else. While shown it counts as a backdrop for the chrome veil
+  (`cover_backdrop::set_active` at full weight, `veil_content`), so content, side panels,
+  header and footer take the translucent colours `cover_backdrop.rs` already defines and
+  the interface-opacity setting scales; no surface has its own rule.
+- Blur is not a render pass: each bar is one gpui drop shadow (`paint_drop_shadows`),
+  which the GPU draws as an analytic Gaussian of a rounded box (sigma = the blur
+  setting). A few dozen bars (`bar_count`, about one per 56 px, 10 to 36; 18 per side for
+  Radial) folded from the feed with `fold_bars` and smoothed with `monstercat_filter`.
+  Silent bars (`MIN_LEVEL`) are skipped. Rising bars extend one blur below the window so
+  their feet stay solid.
+- Intensity scales the alpha (`opacity / 100 × (0.4 + 0.6 × level)`); the veil over
+  content dims it further, so text stays readable at the default 50 % (blur 36) in light, dark and
+  the Cyberpunk themes.
+- Shape per style: SoundCloud is mirrored around a line under the middle, Dubstep Gutter
+  glows on a ring around the centre, every other style rises from the bottom. Colour:
+  the spectrum colour setting (Rainbow by position; SoundCloud's own orange under Theme;
+  Braindance puts the highs in the HUD signal colour).
+- Show / hide fades over 280 ms (`Fade`, a pure function of time, `request_animation_frame`
+  while it moves; instant with reduce motion). Hiding gives the feed back at once; the
+  fade-out paints the last bars read.
+
+## Mini spectrum (`mini.rs`)
+
+- Drawn by `paint::draw` through `SpectrumView::paint_into` in `mini_style`: styles with
+  label rows, a scale or a cover to sit on become Silhouette, Dubstep Gutter (a disc that
+  wants a square) becomes Monstercat, the rest are kept. Crisp, at the user's colour and
+  height: it sits over the blurred backdrop without competing with it.
+- Its host decides `set_live` every render (the playlist page: a track is playing and
+  `available` — a feed, a tap, no reduce motion). A live mini registers on its first paint
+  with its plot width, redraws on feed frames while painted in the last 500 ms, holds
+  without redrawing after that and gives the feed back after a second (`demand`): a header
+  scrolled out of the list or a page under another one costs nothing. It registers again
+  on the next paint. `on_release` unregisters it.
+- Below `MIN_WIDTH` it paints nothing.
 
 ## Painting
 
@@ -118,6 +189,7 @@ screen (`main_view.rs`, `pawse/src/doc.md`, "Main view").
 Owner's calls; ask before changing.
 
 - All four styles stay: On the cover, Silhouette (default), Zones, Analyzer.
+- The backdrop is on by default (owner's request, 2026-12-14).
 - Silhouette spans the whole view along its bottom (window edge to the side panel), right
   above the footer, with its labels inside the plot. In Full screen it runs on under the
   lyrics panel, never under the queue.
