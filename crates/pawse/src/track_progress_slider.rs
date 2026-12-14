@@ -6,7 +6,8 @@ use gpui::{
     AppContext, Context, Entity, ParentElement, Render, Styled, Subscription, Window, div,
     prelude::FluentBuilder, px,
 };
-use gpui_component::h_flex;
+use gpui_component::{ActiveTheme, h_flex};
+use ui_components::cyber;
 
 use crate::theme_colors::Colors;
 use ui_components::slider::{Slider, SliderEvent};
@@ -87,10 +88,27 @@ impl Render for TrackProgressSlider {
         let show_labels = self.show_labels;
         let viewport_w = f32::from(window.viewport_size().width);
         let rem = f32::from(window.rem_size());
-        let label_w = rem * LABEL_W_REM;
+        let is_cyber = cyber::is_active(cx);
+        let extra_label_rem = if is_cyber && show_labels {
+            let max_len = self.position_str.len().max(self.duration_str.len());
+            if max_len > 7 {
+                1.4
+            } else if max_len > 5 {
+                1.0
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        let label_w = rem * (LABEL_W_REM + extra_label_rem);
         let labels_w = labels_width(rem, show_labels);
-        let slider_w = row_content_width(viewport_w, rem, show_labels) - labels_w;
+        let slider_w = (row_content_width(viewport_w, rem, show_labels)
+            - labels_w
+            - 2.0 * rem * extra_label_rem)
+            .max(120.0);
         let text_secondary = Colors::muted_foreground(cx);
+        let mono_family = cx.theme().mono_font_family.clone();
         h_flex()
             .gap_3()
             .items_center()
@@ -103,6 +121,7 @@ impl Render for TrackProgressSlider {
                         .flex_shrink_0()
                         .whitespace_nowrap()
                         .text_xs()
+                        .when(is_cyber, |d| d.font_family(mono_family.clone()))
                         .text_color(text_secondary)
                         .text_right()
                         .child(self.position_str.clone()),
@@ -116,6 +135,7 @@ impl Render for TrackProgressSlider {
                         .flex_shrink_0()
                         .whitespace_nowrap()
                         .text_xs()
+                        .when(is_cyber, |d| d.font_family(mono_family.clone()))
                         .text_color(text_secondary)
                         .child(self.duration_str.clone()),
                 )

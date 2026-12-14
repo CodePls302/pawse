@@ -1,8 +1,9 @@
 use gpui::{
     ClickEvent, Context, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div, px, svg,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, svg,
 };
 use gpui_component::tooltip::Tooltip;
+use ui_components::cyber;
 
 use crate::localization::tr;
 use crate::theme_colors::Colors;
@@ -21,6 +22,9 @@ impl NextButton {
 
 impl Render for NextButton {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_cyber = cyber::is_active(cx);
+        let muted = Colors::muted(cx);
+        let border = Colors::border(cx);
         div()
             .id("next_button")
             .cursor_pointer()
@@ -28,8 +32,14 @@ impl Render for NextButton {
             .flex()
             .items_center()
             .justify_center()
-            .rounded_full()
-            .hover(|style| style.bg(Colors::muted(cx)))
+            .when(!is_cyber, |d| d.rounded_full())
+            .when(is_cyber, |d| {
+                d.border_1().border_color(gpui::transparent_black())
+            })
+            .hover(move |style| {
+                let s = style.bg(muted);
+                if is_cyber { s.border_color(border) } else { s }
+            })
             .tooltip(|window, cx| Tooltip::new(tr().next.clone()).build(window, cx))
             .on_click(cx.listener(NextButton::on_click))
             .child(

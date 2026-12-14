@@ -22,7 +22,7 @@ pub use queue_button::{
     add_album_to_queue_button, add_to_queue_button, append_album_to_queue, append_tracks_to_queue,
     play_replacing_queue, replace_queue_and_play,
 };
-pub use row_style::current_row;
+pub use row_style::{current_row, current_title_color};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -31,6 +31,7 @@ use gpui::{
 };
 
 use crate::theme_colors::Colors;
+use ui_components::cyber;
 
 /// Theme colors used by the per-row controls (`like_button`, the queue and
 /// playlist buttons). Resolve once per render via [`RowButtonColors::from_cx`]
@@ -41,6 +42,7 @@ pub struct RowButtonColors {
     pub icon_hover: Hsla,
     pub icon: Hsla,
     pub accent: Hsla,
+    pub squared: bool,
 }
 
 impl RowButtonColors {
@@ -49,8 +51,17 @@ impl RowButtonColors {
             icon_hover: Colors::accent(cx),
             icon: Colors::muted_foreground(cx),
             accent: Colors::primary(cx),
+            squared: cyber::is_active(cx),
         }
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RowIconStyle {
+    pub icon_color: Hsla,
+    pub hover_bg: Hsla,
+    pub reveal_on_hover: bool,
+    pub squared: bool,
 }
 
 pub(super) fn row_icon_button(
@@ -58,19 +69,18 @@ pub(super) fn row_icon_button(
     button_size: f32,
     icon_path: &'static str,
     icon_size: f32,
-    icon_color: Hsla,
-    hover_bg: Hsla,
-    reveal_on_hover: bool,
+    style: RowIconStyle,
 ) -> Stateful<Div> {
+    let hover_bg = style.hover_bg;
     div()
         .id(id)
         .size(rems(button_size / 16.))
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full()
+        .when(!style.squared, |d| d.rounded_full())
         .cursor_pointer()
-        .when(reveal_on_hover, |d| {
+        .when(style.reveal_on_hover, |d| {
             d.opacity(0.).group_hover(LIKE_ROW_GROUP, |s| s.opacity(1.))
         })
         .hover(move |s| s.bg(hover_bg))
@@ -79,7 +89,7 @@ pub(super) fn row_icon_button(
             svg()
                 .path(icon_path)
                 .size(rems(icon_size / 16.))
-                .text_color(icon_color),
+                .text_color(style.icon_color),
         )
 }
 

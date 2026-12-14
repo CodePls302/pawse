@@ -461,6 +461,9 @@ fn playlist_track_row(
         cover_el
     };
 
+    let current_title_color = is_current
+        .then(|| crate::track_list::current_title_color(cx))
+        .flatten();
     let row_el = h_flex()
         .group(LIKE_ROW_GROUP)
         .w_full()
@@ -473,7 +476,9 @@ fn playlist_track_row(
         .border_color(p.border)
         .when(is_current, |s| crate::track_list::current_row(s, cx))
         .when(!available, |s| s.opacity(0.45))
-        .hover(|s| s.bg(p.list_hover))
+        .when(current_title_color.is_none(), |s| {
+            s.hover(|s| s.bg(p.list_hover))
+        })
         .child(leading)
         .child(
             div()
@@ -483,6 +488,7 @@ fn playlist_track_row(
                 .text_ellipsis()
                 .text_sm()
                 .when(is_current, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .when_some(current_title_color, |d, color| d.text_color(color))
                 .child(row.base.title.clone()),
         );
     track_columns(row_el, row, p.prefs, p.muted_fg)

@@ -423,6 +423,10 @@ fn queue_visible_range_row(
     let track_id = track.base.id;
     let is_current = Some(track_ix) == view.current_index;
 
+    let current_title_color = is_current
+        .then(|| crate::track_list::current_title_color(cx))
+        .flatten();
+
     h_flex()
         .id(ElementId::Integer(track_ix as u64))
         .group(LIKE_ROW_GROUP)
@@ -435,7 +439,9 @@ fn queue_visible_range_row(
         .border_b(px(1.))
         .border_color(params.border)
         .when(is_current, |s| crate::track_list::current_row(s, cx))
-        .hover(|s| s.bg(params.list_hover))
+        .when(current_title_color.is_none(), |s| {
+            s.hover(|s| s.bg(params.list_hover))
+        })
         .child(album_cover_cell(params, track.cover.clone()))
         .when_else(
             params.show_queue_artist,
@@ -453,6 +459,7 @@ fn queue_visible_range_row(
                                 .text_ellipsis()
                                 .text_sm()
                                 .when(is_current, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                .when_some(current_title_color, |d, color| d.text_color(color))
                                 .child(track.base.title.clone()),
                         )
                         .child(
@@ -476,6 +483,7 @@ fn queue_visible_range_row(
                         .text_ellipsis()
                         .text_sm()
                         .when(is_current, |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .when_some(current_title_color, |d, color| d.text_color(color))
                         .child(track.base.title.clone()),
                 )
             },
@@ -519,7 +527,7 @@ fn queue_visible_range_row(
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_full()
+                .when(!params.buttons.squared, |d| d.rounded_full())
                 .cursor(gpui::CursorStyle::PointingHand)
                 .opacity(0.)
                 .group_hover(LIKE_ROW_GROUP, |s| s.opacity(1.))

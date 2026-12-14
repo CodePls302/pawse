@@ -9,6 +9,10 @@ const BUNDLED_THEMES: &[(&str, &str)] = &[
     ("asciinema.json", include_str!("../themes/asciinema.json")),
     ("ayu.json", include_str!("../themes/ayu.json")),
     ("catppuccin.json", include_str!("../themes/catppuccin.json")),
+    (
+        "cyberpunk2077.json",
+        include_str!("../themes/cyberpunk2077.json"),
+    ),
     ("everforest.json", include_str!("../themes/everforest.json")),
     ("fahrenheit.json", include_str!("../themes/fahrenheit.json")),
     ("flexoki.json", include_str!("../themes/flexoki.json")),

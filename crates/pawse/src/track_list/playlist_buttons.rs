@@ -1,7 +1,7 @@
 use gpui::{ElementId, IntoElement, StatefulInteractiveElement, point, px};
 use gpui_component::tooltip::Tooltip;
 
-use super::{RowButtonColors, row_icon_button};
+use super::{RowButtonColors, RowIconStyle, row_icon_button};
 use crate::localization::tr;
 use crate::playback_queue::QueueSource;
 use crate::playlist_popup::OpenAddToPlaylist;
@@ -19,9 +19,12 @@ pub fn add_to_playlist_button(track_id: i64, colors: &RowButtonColors) -> impl I
         BUTTON_SIZE,
         "icons/s1-plus.svg",
         ICON_SIZE,
-        colors.icon,
-        colors.icon_hover,
-        true,
+        RowIconStyle {
+            icon_color: colors.icon,
+            hover_bg: colors.icon_hover,
+            reveal_on_hover: true,
+            squared: colors.squared,
+        },
     )
     .tooltip(|window, cx| Tooltip::new(tr().add_to_playlist.clone()).build(window, cx))
     .on_click(move |event, _, cx| {
@@ -52,9 +55,12 @@ pub fn remove_from_playlist_button(
         BUTTON_SIZE,
         "icons/s1-x.svg",
         ICON_SIZE,
-        colors.icon,
-        colors.icon_hover,
-        true,
+        RowIconStyle {
+            icon_color: colors.icon,
+            hover_bg: colors.icon_hover,
+            reveal_on_hover: true,
+            squared: colors.squared,
+        },
     )
     .tooltip(|window, cx| Tooltip::new(tr().remove_from_playlist.clone()).build(window, cx))
     .on_click(move |_, _, cx| {

@@ -7,10 +7,11 @@ use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, ClickEvent, Context, Div, Entity,
     FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent,
     ParentElement, Render, RenderImage, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, WindowControlArea, div, ease_out_quint, px, rems, svg,
+    Subscription, Task, Window, WindowControlArea, canvas, div, ease_out_quint, px, rems, svg,
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex};
+use ui_components::cyber;
 
 use super::lyrics_line::{Around, LyricsLine};
 use crate::cover_art_cache::drop_atlas_tile;
@@ -559,8 +560,9 @@ impl MiniPlayer {
     }
 
     fn chrome(&self, cx: &mut Context<Self>) -> Div {
+        let cyber_chrome = cyber::chrome(cx);
         let pin_color = if self.on_top {
-            Colors::primary(cx)
+            cyber_chrome.map_or_else(|| Colors::primary(cx), |c| c.signal)
         } else {
             Colors::foreground(cx)
         };
@@ -571,8 +573,13 @@ impl MiniPlayer {
                 .right(px(6.))
                 .gap_1()
                 .p(px(2.))
-                .rounded_full()
-                .bg(Colors::background(cx).opacity(SCRIM))
+                .when(cyber_chrome.is_none(), |d| d.rounded_full())
+                .when_some(cyber_chrome, |d, c| d.border_1().border_color(c.border))
+                .bg(Colors::background(cx).opacity(if cyber_chrome.is_some() {
+                    0.94
+                } else {
+                    SCRIM
+                }))
                 .when(self.can_pin, |d| {
                     d.child(
                         chrome_button("mini_pin", "icons/s1-pin.svg", pin_color, cx)
@@ -617,23 +624,46 @@ impl MiniPlayer {
             + cover_volume::ICON_SIZE
             + ROW_GAP
             + toggles_w;
+        let cyber_chrome = cyber::chrome(cx);
         let side = (h - PAD * 2.).min(w - PAD * 2. - GAP - controls_w).max(0.);
+        let thumb_radius = if cyber_chrome.is_some() {
+            0.
+        } else {
+            STRIP_RADIUS
+        };
         h_flex()
             .size_full()
             .p(px(PAD))
             .gap(px(GAP))
             .items_center()
             .child(
-                cover_layer(
-                    self.thumb.clone(),
-                    None,
-                    side,
-                    side,
-                    STRIP_RADIUS,
-                    Colors::secondary(cx),
-                    Colors::muted_foreground(cx),
-                )
-                .flex_shrink_0(),
+                div()
+                    .relative()
+                    .flex_shrink_0()
+                    .child(cover_layer(
+                        self.thumb.clone(),
+                        None,
+                        side,
+                        side,
+                        thumb_radius,
+                        Colors::secondary(cx),
+                        Colors::muted_foreground(cx),
+                    ))
+                    .when_some(cyber_chrome, |d, c| {
+                        d.child(
+                            canvas(
+                                |_, _, _| {},
+                                move |bounds, (), window, _| {
+                                    cyber::paint_inset_border(bounds, c.border, window);
+                                    cyber::paint_mini_brackets(
+                                        bounds, 7., 1.5, c.primary, c.signal, window,
+                                    );
+                                },
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                    }),
             )
             .child(
                 v_flex()
@@ -671,7 +701,9 @@ impl MiniPlayer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let side = w.min(h);
-        let scrim = Colors::background(cx).opacity(SCRIM);
+        let cyber_chrome = cyber::chrome(cx);
+        let scrim =
+            Colors::background(cx).opacity(if cyber_chrome.is_some() { 0.92 } else { SCRIM });
         let compact = overlay && h < COVER_LAYOUT_MIN_H + COMPACT_LYRICS_EXTRA;
         let around = self
             .lyrics_on
@@ -696,6 +728,7 @@ impl MiniPlayer {
                 .px(px(PAD))
                 .pt(px(PAD))
                 .bg(scrim)
+                .when_some(cyber_chrome, |d, c| d.border_t_1().border_color(c.border))
                 .child(self.text_block(None, cx))
                 .child(
                     h_flex()
@@ -812,6 +845,7 @@ impl Render for MiniPlayer {
             self.strip_body(w, h, rem, cx)
         };
         let queue_layer = self.queue_layer(h, cx);
+        let cyber_chrome = cyber::chrome(cx);
         div()
             .id("mini_player")
             .key_context(MINI_CONTEXT)
@@ -844,6 +878,21 @@ impl Render for MiniPlayer {
             })
             .child(div().absolute().size_0().track_focus(&self.focus_handle))
             .child(body)
+            .when_some(cyber_chrome, |d, c| {
+                d.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, (), window, _| {
+                            cyber::paint_inset_border(bounds, c.border, window);
+                            cyber::paint_top_signal_rail(
+                                bounds, c.primary, c.signal, c.rail, window,
+                            );
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
             .when(hovered && !queue_shown, |d| d.child(self.chrome(cx)))
             .children(queue_layer)
             .child(self.playlist_popup.clone())
@@ -899,15 +948,17 @@ fn control_button(
     color: gpui::Hsla,
     cx: &App,
 ) -> Stateful<Div> {
+    let is_cyber = cyber::is_active(cx);
+    let hover_bg = Colors::muted(cx);
     div()
         .id(id)
         .size(px(CONTROL_SIZE))
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full()
+        .when(!is_cyber, |d| d.rounded_full())
         .cursor_pointer()
-        .hover(|s| s.bg(Colors::muted(cx)))
+        .hover(move |s| s.bg(hover_bg))
         .child(svg().path(icon).size(px(CONTROL_ICON)).text_color(color))
 }
 
@@ -917,21 +968,24 @@ fn chrome_button(
     color: gpui::Hsla,
     cx: &App,
 ) -> Stateful<Div> {
+    let is_cyber = cyber::is_active(cx);
+    let hover_bg = Colors::muted(cx);
     div()
         .id(id)
         .size(px(CHROME_SIZE))
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full()
+        .when(!is_cyber, |d| d.rounded_full())
         .cursor_pointer()
-        .hover(|s| s.bg(Colors::muted(cx)))
+        .hover(move |s| s.bg(hover_bg))
         .child(svg().path(icon).size(px(CHROME_ICON)).text_color(color))
 }
 
 fn lyric_block(around: Around, rem: f32, cx: &App) -> AnyElement {
     let muted = Colors::muted_foreground(cx);
     let accent = Colors::primary(cx);
+    let cyber_chrome = cyber::chrome(cx);
     let side_line = |text: Option<SharedString>| {
         div()
             .w_full()
@@ -944,13 +998,25 @@ fn lyric_block(around: Around, rem: f32, cx: &App) -> AnyElement {
     };
     let shift = rem * 1.25;
     div()
+        .relative()
         .mx(px(PAD))
         .mb(px(6.))
         .px(px(10.))
         .py(px(4.))
-        .rounded(px(8.))
+        .when(cyber_chrome.is_none(), |d| d.rounded(px(8.)))
+        .when_some(cyber_chrome, |d, c| {
+            d.border_1().border_color(c.border).child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .w(px(2.))
+                    .bg(c.primary),
+            )
+        })
         .overflow_hidden()
-        .bg(Colors::background(cx).opacity(SCRIM))
+        .bg(Colors::background(cx).opacity(if cyber_chrome.is_some() { 0.92 } else { SCRIM }))
         .child(
             v_flex()
                 .relative()

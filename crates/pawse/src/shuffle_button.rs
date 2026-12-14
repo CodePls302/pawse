@@ -1,8 +1,9 @@
 use gpui::{
     ClickEvent, Context, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px, svg,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px, svg,
 };
 use gpui_component::tooltip::Tooltip;
+use ui_components::cyber;
 
 use crate::library_service::LibraryEvent;
 use crate::localization::tr;
@@ -35,6 +36,9 @@ impl ShuffleButton {
 impl Render for ShuffleButton {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = cx.global::<Services>().playback_queue.borrow().shuffle();
+        let is_cyber = cyber::is_active(cx);
+        let muted = Colors::muted(cx);
+        let border = Colors::border(cx);
         let color = if enabled {
             Colors::primary(cx)
         } else {
@@ -47,8 +51,18 @@ impl Render for ShuffleButton {
             .flex()
             .items_center()
             .justify_center()
-            .rounded_full()
-            .hover(|style| style.bg(Colors::muted(cx)))
+            .when(!is_cyber, |d| d.rounded_full())
+            .when(is_cyber, |d| {
+                d.border_1().border_color(if enabled {
+                    Colors::primary(cx)
+                } else {
+                    gpui::transparent_black()
+                })
+            })
+            .hover(move |style| {
+                let s = style.bg(muted);
+                if is_cyber { s.border_color(border) } else { s }
+            })
             .tooltip(|window, cx| Tooltip::new(tr().shuffle.clone()).build(window, cx))
             .on_click(cx.listener(ShuffleButton::on_click))
             .child(

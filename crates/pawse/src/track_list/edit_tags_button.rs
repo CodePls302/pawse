@@ -3,9 +3,10 @@ use std::rc::Rc;
 use gpui::{App, ElementId, IntoElement, StatefulInteractiveElement};
 use gpui_component::tooltip::Tooltip;
 
-use super::{RowButtonColors, row_icon_button};
+use super::{RowButtonColors, RowIconStyle, row_icon_button};
 use crate::localization::tr;
 use crate::theme_colors::Colors;
+use ui_components::cyber;
 
 const BUTTON_SIZE: f32 = 26.;
 const ICON_SIZE: f32 = 14.;
@@ -23,9 +24,12 @@ pub fn edit_tags_button(
         BUTTON_SIZE,
         "icons/s1-pencil.svg",
         ICON_SIZE,
-        colors.icon,
-        colors.icon_hover,
-        true,
+        RowIconStyle {
+            icon_color: colors.icon,
+            hover_bg: colors.icon_hover,
+            reveal_on_hover: true,
+            squared: colors.squared,
+        },
     )
     .tooltip(|window, cx| Tooltip::new(tr().edit_tags.clone()).build(window, cx))
     .on_click(move |_, window, cx| {
@@ -48,9 +52,12 @@ pub fn edit_album_tags_button(
         button_size,
         "icons/s1-pencil.svg",
         icon_size,
-        Colors::muted_foreground(cx),
-        Colors::muted(cx),
-        false,
+        RowIconStyle {
+            icon_color: Colors::muted_foreground(cx),
+            hover_bg: Colors::muted(cx),
+            reveal_on_hover: false,
+            squared: cyber::is_active(cx),
+        },
     )
     .tooltip(|window, cx| Tooltip::new(tr().edit_album_tags.clone()).build(window, cx))
     .on_click(move |_, window, cx| {

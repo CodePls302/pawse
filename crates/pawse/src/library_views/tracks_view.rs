@@ -442,6 +442,11 @@ fn track_row(
     let is_current = Some(track_id) == view.current_track_id;
     let track_for_queue = view.tracks_all[row.track_all_ix].clone();
 
+    let current_title_color = is_current
+        .then(|| crate::track_list::current_title_color(cx))
+        .flatten();
+    let active_icon_color = current_title_color.unwrap_or(p.foreground);
+
     h_flex()
         .group(LIKE_ROW_GROUP)
         .w_full()
@@ -453,7 +458,9 @@ fn track_row(
         .border_b(px(1.))
         .border_color(p.border)
         .when(is_current, |s| crate::track_list::current_row(s, cx))
-        .hover(|style| style.bg(p.list_hover))
+        .when(current_title_color.is_none(), |s| {
+            s.hover(|style| style.bg(p.list_hover))
+        })
         .child(if is_current {
             let icon = if view.is_playing {
                 "icons/play.svg"
@@ -464,7 +471,7 @@ fn track_row(
                 .w_8()
                 .flex()
                 .items_center()
-                .child(svg().path(icon).size(px(12.)).text_color(p.foreground))
+                .child(svg().path(icon).size(px(12.)).text_color(active_icon_color))
         } else {
             div()
                 .w_8()
@@ -479,6 +486,7 @@ fn track_row(
                 .overflow_hidden()
                 .text_ellipsis()
                 .when(is_current, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .when_some(current_title_color, |d, color| d.text_color(color))
                 .child(row.base.title.clone()),
         )
         .when(p.has_credits, |el| {

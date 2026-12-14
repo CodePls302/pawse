@@ -2,14 +2,15 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, Div, Entity, Hsla, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Render, StatefulInteractiveElement, StyleRefinement, Styled, WeakEntity, Window,
-    div, px, svg,
+    canvas, div, px, svg,
 };
 use gpui_component::{
-    Icon, Sizable, Size,
+    ActiveTheme, Icon, Sizable, Size,
     button::{Button, ButtonVariants},
     input::{Input, InputState},
     tooltip::Tooltip,
 };
+use ui_components::cyber::{self, CyberpunkTheme};
 
 use super::{MainView, TabColors};
 use crate::audio_settings::AudioSettings;
@@ -48,6 +49,8 @@ pub(super) struct HeaderState {
     pub current_tab: LibraryRootTab,
     pub view_menu_tab: Option<ViewMenuTab>,
     pub update_ready: bool,
+    pub cyber: CyberpunkTheme,
+    pub wide: bool,
 }
 
 pub(super) struct HeaderParts {
@@ -133,6 +136,8 @@ fn render_header(state: HeaderState, parts: &HeaderParts, cx: &mut Context<MainV
     let muted = Colors::muted(cx);
     let foreground = Colors::foreground(cx);
     let update_ready = state.update_ready;
+    let cyber_chrome = cyber::chrome(cx);
+    let mono_family = cx.theme().mono_font_family.clone();
 
     let settings = cx.global::<SettingsStore>();
     let liked_enabled = settings.liked_enabled();
@@ -150,7 +155,13 @@ fn render_header(state: HeaderState, parts: &HeaderParts, cx: &mut Context<MainV
         .gap_1()
         .when(in_title_bar, guard)
         .when(has_back, |d| {
-            d.child(back_button(foreground, muted, scale, cx))
+            d.child(back_button(
+                foreground,
+                muted,
+                scale,
+                cyber_chrome.is_some(),
+                cx,
+            ))
         })
         .when(!has_back, |d| {
             d.child(tab_icon_button(
@@ -160,6 +171,7 @@ fn render_header(state: HeaderState, parts: &HeaderParts, cx: &mut Context<MainV
                 LibraryRootTab::Albums,
                 colors,
                 scale,
+                cyber_chrome,
                 cx,
             ))
             .child(tab_icon_button(
@@ -169,6 +181,7 @@ fn render_header(state: HeaderState, parts: &HeaderParts, cx: &mut Context<MainV
                 LibraryRootTab::Artists,
                 colors,
                 scale,
+                cyber_chrome,
                 cx,
             ))
             .when(genres_enabled, |d| {
@@ -179,6 +192,7 @@ fn render_header(state: HeaderState, parts: &HeaderParts, cx: &mut Context<MainV
                     LibraryRootTab::Genres,
                     colors,
                     scale,
+                    cyber_chrome,
                     cx,
                 ))
             })
@@ -190,6 +204,7 @@ fn render_header(state: HeaderState, parts: &HeaderParts, cx: &mut Context<MainV
                     LibraryRootTab::Liked,
                     colors,
                     scale,
+                    cyber_chrome,
                     cx,
                 ))
             })
@@ -201,30 +216,55 @@ fn render_header(state: HeaderState, parts: &HeaderParts, cx: &mut Context<MainV
                     LibraryRootTab::Playlists,
                     colors,
                     scale,
+                    cyber_chrome,
                     cx,
                 ))
             })
-            .child(cover_mode_button(cover_mode, colors, scale, cx))
+            .child(cover_mode_button(
+                cover_mode,
+                colors,
+                scale,
+                cyber_chrome,
+                cx,
+            ))
         });
+    let equip_badge = cyber_chrome.filter(|_| state.wide && !cover_mode).map(|c| {
+        div()
+            .ml_2()
+            .px(px(6.))
+            .py(px(2.))
+            .border_1()
+            .border_color(c.border)
+            .bg(c.yellow)
+            .text_color(c.yellow_ink)
+            .font_family(mono_family.clone())
+            .text_size(px(10.))
+            .font_weight(gpui::FontWeight::BOLD)
+            .child(c.badge_label)
+    });
     let left_group = div()
         .flex_1()
         .flex()
         .items_center()
         .h_full()
-        .child(left_buttons);
+        .child(left_buttons)
+        .children(equip_badge);
 
+    let is_cyber = cyber_chrome.is_some();
     let right_buttons = div()
         .flex()
         .items_center()
         .gap_2()
         .when(in_title_bar, guard)
         .when(update_ready && !show_screen, |d| {
-            d.child(update_button(scale, cx))
+            d.child(update_button(scale, is_cyber, cx))
         })
         .when(!show_screen && tools_enabled, |d| {
-            d.child(tools_button(scale, cx))
+            d.child(tools_button(scale, is_cyber, cx))
         })
-        .when(!show_screen, |d| d.child(settings_gear_button(scale, cx)))
+        .when(!show_screen, |d| {
+            d.child(settings_gear_button(scale, is_cyber, cx))
+        })
         .child(parts.audio_settings.clone());
     let right_group = div()
         .flex_1()
@@ -234,7 +274,7 @@ fn render_header(state: HeaderState, parts: &HeaderParts, cx: &mut Context<MainV
         .h_full()
         .child(right_buttons);
 
-    let root = div().flex().items_center().pl_2().pr_2();
+    let root = div().relative().flex().items_center().pl_2().pr_2();
     let root = match placement {
         Placement::Below(bg) => root.size_full().bg(bg),
         Placement::TitleBar => root.size_full(),
@@ -253,13 +293,17 @@ fn render_header(state: HeaderState, parts: &HeaderParts, cx: &mut Context<MainV
                             .w(px(SEARCH_WIDTH))
                             .relative()
                             .when(in_title_bar, guard)
-                            .child(
-                                Input::new(&parts.search_input)
+                            .child({
+                                let input = Input::new(&parts.search_input)
                                     .with_size(Size::Medium)
-                                    .focus_bordered(false)
-                                    .rounded_full()
-                                    .bg(cover_backdrop::field_bg(title_bar, veil)),
-                            )
+                                    .focus_bordered(is_cyber)
+                                    .bg(cover_backdrop::field_bg(title_bar, veil));
+                                if let Some(c) = cyber_chrome {
+                                    input.rounded(px(0.)).border_1().border_color(c.border)
+                                } else {
+                                    input.rounded_full()
+                                }
+                            })
                             .child(
                                 div()
                                     .absolute()
@@ -285,13 +329,32 @@ fn render_header(state: HeaderState, parts: &HeaderParts, cx: &mut Context<MainV
             )
         })
         .child(right_group)
+        .when_some(cyber_chrome, |d, c| {
+            d.child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, (), window, _| {
+                        cyber::paint_signal_rail(bounds, c.primary, c.signal, c.rail, window);
+                    },
+                )
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(px(4.)),
+            )
+        })
 }
 
-fn settings_gear_button(scale: f32, cx: &mut Context<MainView>) -> impl IntoElement {
+fn settings_gear_button(
+    scale: f32,
+    is_cyber: bool,
+    cx: &mut Context<MainView>,
+) -> impl IntoElement {
     Button::new("settings_button")
         .ghost()
         .compact()
-        .rounded_full()
+        .when(!is_cyber, |b| b.rounded_full())
         .w(px(40. * scale))
         .h(px(40. * scale))
         .icon(
@@ -303,11 +366,11 @@ fn settings_gear_button(scale: f32, cx: &mut Context<MainView>) -> impl IntoElem
         .on_click(cx.listener(|this, _, window, cx| this.open_settings(0, window, cx)))
 }
 
-fn tools_button(scale: f32, cx: &mut Context<MainView>) -> impl IntoElement {
+fn tools_button(scale: f32, is_cyber: bool, cx: &mut Context<MainView>) -> impl IntoElement {
     Button::new("tools_button")
         .ghost()
         .compact()
-        .rounded_full()
+        .when(!is_cyber, |b| b.rounded_full())
         .w(px(40. * scale))
         .h(px(40. * scale))
         .icon(
@@ -319,11 +382,11 @@ fn tools_button(scale: f32, cx: &mut Context<MainView>) -> impl IntoElement {
         .on_click(cx.listener(|this, _, window, cx| this.open_tools_page(0, window, cx)))
 }
 
-fn update_button(scale: f32, cx: &mut Context<MainView>) -> impl IntoElement {
+fn update_button(scale: f32, is_cyber: bool, cx: &mut Context<MainView>) -> impl IntoElement {
     Button::new("update_button")
         .ghost()
         .compact()
-        .rounded_full()
+        .when(!is_cyber, |b| b.rounded_full())
         .w(px(40. * scale))
         .h(px(40. * scale))
         .icon(
@@ -339,6 +402,7 @@ fn back_button(
     fg: Hsla,
     hover_bg: Hsla,
     scale: f32,
+    is_cyber: bool,
     cx: &mut Context<MainView>,
 ) -> impl IntoElement {
     div()
@@ -347,7 +411,7 @@ fn back_button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full()
+        .when(!is_cyber, |d| d.rounded_full())
         .hover(move |style| style.bg(hover_bg))
         .on_click(cx.listener(|this, _, window, cx| {
             this.leave_overlays(window, cx);
@@ -366,6 +430,7 @@ fn back_button(
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn tab_icon_button(
     id: &'static str,
     icon_path: &'static str,
@@ -373,6 +438,7 @@ fn tab_icon_button(
     tab: LibraryRootTab,
     colors: TabColors,
     scale: f32,
+    cyber_chrome: Option<cyber::CyberChrome>,
     cx: &mut Context<MainView>,
 ) -> impl IntoElement {
     let fg = if active {
@@ -385,12 +451,44 @@ fn tab_icon_button(
 
     div()
         .id(id)
+        .relative()
         .size(px(36. * scale))
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full()
-        .when(active, move |d| d.bg(active_bg))
+        .when(cyber_chrome.is_none(), |d| {
+            d.rounded_full().when(active, move |d| d.bg(active_bg))
+        })
+        .when_some(cyber_chrome.filter(|_| active), |d, c| {
+            d.child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, (), window, _| {
+                        cyber::paint_chamfer(
+                            bounds,
+                            cyber::ChamferStyle {
+                                cut_tr: 6.,
+                                cut_bl: 0.,
+                                fill: active_bg,
+                                border: Some((1., c.border)),
+                            },
+                            window,
+                        );
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(2.))
+                    .bg(c.signal),
+            )
+        })
         .hover(move |s| s.bg(hover_bg))
         .tooltip(move |window, cx| {
             let label = match tab {
@@ -408,13 +506,18 @@ fn tab_icon_button(
                 .update(cx, |view, cx| view.select_tab(tab, cx));
             cx.notify();
         }))
-        .child(svg().path(icon_path).size(px(20. * scale)).text_color(fg))
+        .child(
+            div()
+                .relative()
+                .child(svg().path(icon_path).size(px(20. * scale)).text_color(fg)),
+        )
 }
 
 fn cover_mode_button(
     active: bool,
     colors: TabColors,
     scale: f32,
+    cyber_chrome: Option<cyber::CyberChrome>,
     cx: &mut Context<MainView>,
 ) -> impl IntoElement {
     let fg = if active {
@@ -427,21 +530,55 @@ fn cover_mode_button(
 
     div()
         .id("tab_cover_mode")
+        .relative()
         .size(px(36. * scale))
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full()
-        .when(active, move |d| d.bg(active_bg))
+        .when(cyber_chrome.is_none(), |d| {
+            d.rounded_full().when(active, move |d| d.bg(active_bg))
+        })
+        .when_some(cyber_chrome.filter(|_| active), |d, c| {
+            d.child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, (), window, _| {
+                        cyber::paint_chamfer(
+                            bounds,
+                            cyber::ChamferStyle {
+                                cut_tr: 6.,
+                                cut_bl: 0.,
+                                fill: active_bg,
+                                border: Some((1., c.border)),
+                            },
+                            window,
+                        );
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(2.))
+                    .bg(c.signal),
+            )
+        })
         .hover(move |s| s.bg(hover_bg))
         .tooltip(|window, cx| Tooltip::new(tr().cover_mode.clone()).build(window, cx))
         .on_click(cx.listener(move |this, _, window, cx| {
             this.toggle_cover_mode(window, cx);
         }))
         .child(
-            svg()
-                .path("icons/s1-cover.svg")
-                .size(px(20. * scale))
-                .text_color(fg),
+            div().relative().child(
+                svg()
+                    .path("icons/s1-cover.svg")
+                    .size(px(20. * scale))
+                    .text_color(fg),
+            ),
         )
 }

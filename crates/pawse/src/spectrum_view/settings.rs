@@ -4,6 +4,7 @@ use gpui_component::{
     button::{Button, ButtonGroup},
     h_flex,
 };
+use ui_components::cyber;
 use ui_components::settings::{SettingField, SettingGroup, SettingItem};
 use ui_resources::i18n::spectrum_strings;
 
@@ -21,6 +22,24 @@ pub(crate) const STYLES: [SpectrumStyle; 7] = [
     SpectrumStyle::SoundCloud,
     SpectrumStyle::Gutter,
 ];
+pub(crate) const STYLES_CYBER: [SpectrumStyle; 8] = [
+    SpectrumStyle::Cover,
+    SpectrumStyle::Silhouette,
+    SpectrumStyle::Zones,
+    SpectrumStyle::Analyzer,
+    SpectrumStyle::Monstercat,
+    SpectrumStyle::SoundCloud,
+    SpectrumStyle::Gutter,
+    SpectrumStyle::Braindance,
+];
+
+pub(crate) fn available_styles(cx: &App) -> &'static [SpectrumStyle] {
+    if cyber::is_active(cx) {
+        &STYLES_CYBER
+    } else {
+        &STYLES
+    }
+}
 const TILTS: [SpectrumTilt; 3] = [
     SpectrumTilt::Off,
     SpectrumTilt::Gentle,
@@ -49,6 +68,7 @@ pub(crate) fn style_label(style: SpectrumStyle) -> SharedString {
         SpectrumStyle::Monstercat => SharedString::new_static("Monstercat"),
         SpectrumStyle::SoundCloud => SharedString::new_static("SoundCloud"),
         SpectrumStyle::Gutter => SharedString::new_static("Dubstep Gutter"),
+        SpectrumStyle::Braindance => SharedString::new_static("Braindance"),
     }
 }
 
@@ -111,10 +131,12 @@ pub fn settings_group() -> SettingGroup {
             SettingItem::new(
                 s.style.clone(),
                 SettingField::render(|_window, cx: &mut App| {
-                    let current = cx.global::<SettingsStore>().spectrum_style();
+                    let current =
+                        super::effective_style(cx.global::<SettingsStore>().spectrum_style(), cx);
+                    let styles = available_styles(cx);
                     h_flex().items_center().justify_end().child(choice(
                         "spectrum-style",
-                        &STYLES,
+                        styles,
                         current,
                         style_label,
                         SettingsStore::set_spectrum_style,

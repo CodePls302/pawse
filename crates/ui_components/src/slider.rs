@@ -2,9 +2,11 @@ use gpui::{
     AppContext, Bounds, Context, DispatchPhase, DragMoveEvent, Empty, EntityId, EventEmitter,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Point, Render, StatefulInteractiveElement, Styled, Window, canvas, div,
-    prelude::FluentBuilder, px, relative, rems,
+    fill, point, prelude::FluentBuilder, px, relative, rems, size,
 };
 use gpui_component::ActiveTheme;
+
+use crate::cyber;
 
 /// Empty entity used as GPUI drag payload.
 /// GPUI requires a draggable entity type; this invisible Render impl satisfies that.
@@ -222,6 +224,154 @@ impl Render for Slider {
         let tooltip_text = tooltip_info.and_then(|v| self.tooltip_formatter.as_ref().map(|f| f(v)));
 
         let vertical = self.vertical;
+        let cyber_chrome = cyber::chrome(cx);
+        let hover_pct = tooltip_info.map(|v| {
+            if self.max > self.min {
+                ((v - self.min) / (self.max - self.min)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        });
+        let mono_family = cx.theme().mono_font_family.clone();
+        let muted_bg = cx.theme().muted;
+        let fg_color = cx.theme().foreground;
+        let bg_color = cx.theme().background;
+
+        let track_el = if let Some(c) = cyber_chrome {
+            let edge_cap = if c.is_dark { c.yellow } else { c.fg };
+            let thumb_bg = if show_thumb { c.signal } else { edge_cap };
+            let unfilled_tick = c.border.opacity(if c.is_dark { 0.8 } else { 0.9 });
+            let filled_tick = c.primary_fg.opacity(if c.is_dark { 0.55 } else { 0.45 });
+            let preview_pct = hover_pct.filter(|_| self.hovered);
+            div()
+                .relative()
+                .bg(muted_bg)
+                .border_1()
+                .border_color(c.border.opacity(0.65))
+                .map(|d| {
+                    if vertical {
+                        d.h_full().w(px(6.))
+                    } else {
+                        d.w_full().h(px(6.))
+                    }
+                })
+                .child(div().absolute().bg(c.primary).map(|d| {
+                    if vertical {
+                        d.w_full().bottom(px(0.)).h(relative(pct))
+                    } else {
+                        d.h_full().left(px(0.)).w(relative(pct))
+                    }
+                }))
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, (), window, _| {
+                            let span = if vertical {
+                                f32::from(bounds.size.height)
+                            } else {
+                                f32::from(bounds.size.width)
+                            };
+                            if span < 96. {
+                                return;
+                            }
+                            let steps = if span >= 200. { 10 } else { 5 };
+                            for i in 1..steps {
+                                let frac = i as f32 / steps as f32;
+                                let tick_col = if frac <= pct {
+                                    filled_tick
+                                } else {
+                                    unfilled_tick
+                                };
+                                if vertical {
+                                    let y = bounds.origin.y + bounds.size.height * (1.0 - frac);
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            point(bounds.origin.x, y),
+                                            size(bounds.size.width, px(1.)),
+                                        ),
+                                        tick_col,
+                                    ));
+                                } else {
+                                    let x = bounds.origin.x + bounds.size.width * frac;
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            point(x, bounds.origin.y),
+                                            size(px(1.), bounds.size.height),
+                                        ),
+                                        tick_col,
+                                    ));
+                                }
+                            }
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .when_some(preview_pct, |d, hp| {
+                    d.child(div().absolute().bg(c.signal.opacity(0.9)).map(|el| {
+                        if vertical {
+                            el.w(px(10.))
+                                .h(px(2.))
+                                .top(relative(1.0 - hp))
+                                .left(px(-3.))
+                        } else {
+                            el.w(px(2.)).h(px(10.)).left(relative(hp)).top(px(-3.))
+                        }
+                    }))
+                })
+                .child(div().absolute().bg(thumb_bg).map(|d| {
+                    if vertical {
+                        let (tw, th) = if show_thumb { (14., 4.) } else { (8., 2.) };
+                        d.w(px(tw))
+                            .h(px(th))
+                            .top(relative(1.0 - pct))
+                            .mt(-px(th * 0.5))
+                            .left(px((4. - tw) * 0.5))
+                    } else {
+                        let (tw, th) = if show_thumb { (4., 14.) } else { (2., 8.) };
+                        d.w(px(tw))
+                            .h(px(th))
+                            .left(relative(pct))
+                            .ml(-px(tw * 0.5))
+                            .top(px((4. - th) * 0.5))
+                    }
+                }))
+        } else {
+            div()
+                .relative()
+                .rounded_full()
+                .bg(muted_bg)
+                .map(|d| {
+                    if vertical {
+                        d.h_full().w(px(4.))
+                    } else {
+                        d.w_full().h(px(4.))
+                    }
+                })
+                .child(div().absolute().rounded_full().bg(fg_color).map(|d| {
+                    if vertical {
+                        d.w_full().bottom(px(0.)).h(relative(pct))
+                    } else {
+                        d.h_full().left(px(0.)).w(relative(pct))
+                    }
+                }))
+                .child(
+                    div()
+                        .absolute()
+                        .size(px(12.))
+                        .rounded_full()
+                        .bg(fg_color)
+                        .opacity(if show_thumb { 1.0 } else { 0.0 })
+                        .map(|d| {
+                            if vertical {
+                                d.top(relative(1.0 - pct)).mt(-px(6.)).left(px(-4.))
+                            } else {
+                                d.left(relative(pct)).ml(-px(6.)).top(px(-4.))
+                            }
+                        }),
+                )
+        };
+
         let mut element = div()
             .id(("slider-track", entity_id))
             .relative()
@@ -301,47 +451,7 @@ impl Render for Slider {
                     });
                 }
             })
-            .child(
-                div()
-                    .relative()
-                    .rounded_full()
-                    .bg(cx.theme().muted)
-                    .map(|d| {
-                        if vertical {
-                            d.h_full().w(px(4.))
-                        } else {
-                            d.w_full().h(px(4.))
-                        }
-                    })
-                    .child(
-                        div()
-                            .absolute()
-                            .rounded_full()
-                            .bg(cx.theme().foreground)
-                            .map(|d| {
-                                if vertical {
-                                    d.w_full().bottom(px(0.)).h(relative(pct))
-                                } else {
-                                    d.h_full().left(px(0.)).w(relative(pct))
-                                }
-                            }),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .size(px(12.))
-                            .rounded_full()
-                            .bg(cx.theme().foreground)
-                            .opacity(if show_thumb { 1.0 } else { 0.0 })
-                            .map(|d| {
-                                if vertical {
-                                    d.top(relative(1.0 - pct)).mt(-px(6.)).left(px(-4.))
-                                } else {
-                                    d.left(relative(pct)).ml(-px(6.)).top(px(-4.))
-                                }
-                            }),
-                    ),
-            )
+            .child(track_el)
             // Invisible canvas overlay that serves two purposes:
             // 1. Captures the element's rendered bounds (track_bounds) for position-to-value mapping
             // 2. Registers a global capture-phase MouseUp handler every frame (GPUI clears per-frame
@@ -377,12 +487,45 @@ impl Render for Slider {
             });
 
         if let Some(text) = tooltip_text {
-            let hover_pct = if self.max > self.min {
-                (tooltip_info.unwrap() - self.min) / (self.max - self.min)
+            let hover_pct = hover_pct.unwrap_or(0.0);
+            let tip = if let Some(c) = cyber_chrome {
+                let wide = text.len() > 5;
+                div()
+                    .absolute()
+                    .left(relative(hover_pct))
+                    .ml(rems(if wide { -2.0 } else { -1.6 }))
+                    .top(rems(-1.65))
+                    .min_w(rems(if wide { 4.0 } else { 3.2 }))
+                    .px(rems(0.45))
+                    .h(rems(1.2))
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .whitespace_nowrap()
+                    .font_family(mono_family)
+                    .text_color(c.yellow_ink)
+                    .text_size(rems(0.6875))
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, (), window, _| {
+                                cyber::paint_chamfer(
+                                    bounds,
+                                    cyber::ChamferStyle {
+                                        cut_tr: 4.,
+                                        cut_bl: 4.,
+                                        fill: c.yellow,
+                                        border: Some((1., c.yellow_ink.opacity(0.55))),
+                                    },
+                                    window,
+                                );
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .child(div().relative().child(text))
             } else {
-                0.0
-            };
-            element = element.child(
                 div()
                     .absolute()
                     .left(relative(hover_pct))
@@ -393,11 +536,12 @@ impl Render for Slider {
                     .justify_center()
                     .items_center()
                     .rounded(rems(0.25))
-                    .bg(cx.theme().foreground)
-                    .text_color(cx.theme().background)
+                    .bg(fg_color)
+                    .text_color(bg_color)
                     .text_size(rems(0.6875))
-                    .child(text),
-            );
+                    .child(text)
+            };
+            element = element.child(tip);
         }
 
         element

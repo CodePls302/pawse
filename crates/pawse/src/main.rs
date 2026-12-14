@@ -27,6 +27,7 @@ pub mod cover_volume;
 pub mod discord_bridge;
 pub mod dlna_settings;
 pub mod error_bridge;
+pub mod font_picker;
 pub mod footer;
 pub mod frame_grid;
 pub mod fuzzy;
@@ -78,7 +79,6 @@ pub mod shuffle_button;
 pub mod similar_tracks;
 #[cfg(not(target_os = "macos"))]
 pub mod single_instance;
-pub mod font_picker;
 pub mod sleep_timer;
 pub mod spectrum_view;
 pub mod subsonic_settings;

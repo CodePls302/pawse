@@ -13,11 +13,12 @@ use music_library::Track;
 
 use crate::theme_colors::Colors;
 
-use super::{RowButtonColors, row_icon_button};
+use super::{RowButtonColors, RowIconStyle, row_icon_button};
 use crate::localization::tr;
 use crate::playback_queue::QueueSource;
 use crate::services::Services;
 use crate::settings_store::SettingsStore;
+use ui_components::cyber;
 
 pub fn append_tracks_to_queue(tracks: Vec<Rc<Track>>, cx: &mut App) {
     if tracks.is_empty() {
@@ -118,9 +119,12 @@ pub fn add_to_queue_button(
         button_size,
         "icons/add-queue.svg",
         icon_size,
-        colors.icon,
-        colors.icon_hover,
-        true,
+        RowIconStyle {
+            icon_color: colors.icon,
+            hover_bg: colors.icon_hover,
+            reveal_on_hover: true,
+            squared: colors.squared,
+        },
     )
     .tooltip(|window, cx| Tooltip::new(tr().add_to_queue.clone()).build(window, cx))
     .on_click(move |_, _, cx| {
@@ -140,9 +144,12 @@ pub fn add_album_to_queue_button(
         button_size,
         "icons/add-queue.svg",
         icon_size,
-        Colors::muted_foreground(cx),
-        Colors::muted(cx),
-        false,
+        RowIconStyle {
+            icon_color: Colors::muted_foreground(cx),
+            hover_bg: Colors::muted(cx),
+            reveal_on_hover: false,
+            squared: cyber::is_active(cx),
+        },
     )
     .tooltip(|window, cx| Tooltip::new(tr().add_album_to_queue.clone()).build(window, cx))
     .on_click(move |_, _, cx| {

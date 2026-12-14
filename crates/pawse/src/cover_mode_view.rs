@@ -10,8 +10,8 @@ use gpui::{
     Styled, StyledImage, Subscription, Task, Transformation, Window, canvas, div, ease_out_quint,
     img, point, px, quadratic, size, svg,
 };
-use gpui_component::h_flex;
-use gpui_component::tooltip::Tooltip;
+use gpui_component::{ActiveTheme, h_flex, tooltip::Tooltip};
+use ui_components::cyber;
 
 use crate::cover_art_cache::drop_atlas_tile;
 use crate::cover_backdrop;
@@ -48,6 +48,8 @@ const CONTROLS_HIDE_DELAY: Duration = Duration::from_secs(3);
 const CONTROLS_SLIDE_IN: Duration = Duration::from_millis(320);
 const CONTROLS_SLIDE_OUT: Duration = Duration::from_millis(200);
 const COVER_SLIDE: Duration = Duration::from_millis(300);
+const KIROSHI_LOCK: Duration = Duration::from_millis(260);
+const KIROSHI_SPLIT: Duration = Duration::from_millis(140);
 const COVER_SLIDE_GAP: f32 = 40.;
 const COVER_SHADOW_BLUR: f32 = 28.;
 const FULL_SCREEN_SHADOW_BLUR: f32 = 16.;
@@ -69,6 +71,9 @@ pub struct CoverModeView {
     sliding: bool,
     slide_forward: bool,
     slide_seq: u64,
+    kiroshi_seq: u64,
+    kiroshi_lock_active: bool,
+    kiroshi_split_active: bool,
     queue_index: Option<usize>,
     active: bool,
     chrome_visible: bool,
@@ -87,6 +92,7 @@ pub struct CoverModeView {
     show_lyrics: bool,
     show_queue: bool,
     controls_held: bool,
+    cm_play_hovered: bool,
     spectrum: Entity<SpectrumView>,
     ink_thumb: Option<usize>,
     cover_volume: Entity<CoverVolume>,
@@ -95,6 +101,7 @@ pub struct CoverModeView {
     remote_cover_task: Option<Task<()>>,
     remote_cover_wanted: bool,
     _slide_task: Option<Task<()>>,
+    _kiroshi_task: Option<Task<()>>,
     _engine_subscription: Subscription,
     _status_subscription: Subscription,
     _library_subscription: Subscription,
@@ -361,6 +368,17 @@ fn stack_layout(
     }
 }
 
+fn cover_top_clearance(avail_h: f32, layout: &StackLayout, under: f32) -> f32 {
+    let strip_h = layout.spectrum.strip_height().unwrap_or(0.);
+    let block_h = match layout.spectrum {
+        SpectrumSlot::Below { gap, height } => gap + height,
+        _ => 0.,
+    };
+    let inner_h = (avail_h - layout.drop - strip_h).max(0.);
+    let stack_h = layout.cover_h + under + block_h;
+    layout.drop + (inner_h - stack_h).max(0.) * 0.5
+}
+
 fn fit_cover_box(aspect: Option<f32>, max_w: f32, max_h: f32) -> (f32, f32) {
     match aspect {
         Some(a) if a.is_finite() && a > 0. => {
@@ -419,12 +437,14 @@ impl CoverModeView {
         );
 
         let library_event_bus = cx.global::<Services>().library_event_bus.clone();
-        let library_subscription =
-            cx.subscribe(&library_event_bus, |this, _, event: &LibraryEvent, cx| {
-                if let LibraryEvent::CatalogChanged = event {
-                    this.populate_current(false, cx);
-                }
-            });
+        let library_subscription = cx.subscribe(
+            &library_event_bus,
+            |this, _, event: &LibraryEvent, cx| match event {
+                LibraryEvent::CatalogChanged => this.populate_current(false, cx),
+                LibraryEvent::QueueChanged if this.active => cx.notify(),
+                _ => {}
+            },
+        );
 
         let progress = cx.new(|cx| TrackProgressSlider::new(window, cx));
 
@@ -483,6 +503,9 @@ impl CoverModeView {
             sliding: false,
             slide_forward: true,
             slide_seq: 0,
+            kiroshi_seq: 0,
+            kiroshi_lock_active: false,
+            kiroshi_split_active: false,
             queue_index: None,
             active: false,
             chrome_visible: true,
@@ -501,6 +524,7 @@ impl CoverModeView {
             show_lyrics: false,
             show_queue: false,
             controls_held: false,
+            cm_play_hovered: false,
             spectrum,
             ink_thumb: None,
             cover_volume,
@@ -509,6 +533,7 @@ impl CoverModeView {
             remote_cover_task: None,
             remote_cover_wanted: false,
             _slide_task: None,
+            _kiroshi_task: None,
             _engine_subscription: engine_subscription,
             _status_subscription: status_subscription,
             _library_subscription: library_subscription,
@@ -585,13 +610,26 @@ impl CoverModeView {
         }
     }
 
+    pub fn avail_height(&self, window: &Window, chrome_visible: bool) -> f32 {
+        if self.measured.height > px(0.) {
+            f32::from(self.measured.height)
+        } else {
+            let vh = f32::from(window.viewport_size().height);
+            if chrome_visible {
+                (vh - 144.).max(160.)
+            } else {
+                vh
+            }
+        }
+    }
+
     fn stack_inputs(&self, avail: Size<Pixels>, cx: &App) -> StackInputs {
         let has_track = !self.track_title.is_empty();
         let show_text = has_track && !self.chrome_visible;
         let show_progress_bar = show_text && self.show_progress;
         let spectrum_style =
             (self.show_spectrum && has_track && cx.global::<Services>().player.has_signal_tap())
-                .then_some(self.spectrum_style);
+                .then_some(spectrum_view::effective_style(self.spectrum_style, cx));
         let bar_max = if self.chrome_visible {
             0.
         } else {
@@ -651,6 +689,7 @@ impl CoverModeView {
     fn reset_controls(&mut self) {
         self.controls_shown = false;
         self.controls_held = false;
+        self.cm_play_hovered = false;
         self.controls_from = 0.;
         self.controls_at = Instant::now();
         self.controls_hide_task = None;
@@ -659,6 +698,9 @@ impl CoverModeView {
     fn set_controls_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.controls_shown == shown {
             return;
+        }
+        if !shown {
+            self.cm_play_hovered = false;
         }
         self.controls_from = self.controls_progress(cx);
         self.controls_shown = shown;
@@ -706,6 +748,7 @@ impl CoverModeView {
             self._full_cover_task = None;
             self.release_full_cover(cx);
             self.end_cover_slide(cx);
+            self.end_kiroshi_lock();
             self.spectrum
                 .update(cx, |spectrum, cx| spectrum.set_wanted(false, cx));
         }
@@ -741,6 +784,7 @@ impl CoverModeView {
 
     #[allow(clippy::too_many_arguments)]
     fn bar_button(
+        &self,
         id: &'static str,
         icon: &'static str,
         label: SharedString,
@@ -753,13 +797,91 @@ impl CoverModeView {
         handler: fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>),
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let cyber_chrome = cyber::chrome(cx);
+        if let Some(c) = cyber_chrome
+            && bg.is_some()
+        {
+            let hovered = self.cm_play_hovered;
+            let (plate_fill, icon_fg, sliver) = if c.is_dark {
+                if hovered {
+                    (c.yellow, c.yellow_ink, c.primary)
+                } else {
+                    (bg.unwrap_or(c.primary), fg, c.signal)
+                }
+            } else if hovered {
+                (hover, fg, c.signal)
+            } else {
+                (bg.unwrap_or(c.primary), fg, c.signal.opacity(0.9))
+            };
+            return div()
+                .id(id)
+                .relative()
+                .size(px(btn_size))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .on_hover(cx.listener(|this, &hovered, _, cx| {
+                    if this.cm_play_hovered != hovered {
+                        this.cm_play_hovered = hovered;
+                        cx.notify();
+                    }
+                }))
+                .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+                .on_click(cx.listener(handler))
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, (), window, _| {
+                            if c.is_dark {
+                                cyber::paint_chamfer_glow(
+                                    bounds,
+                                    8.,
+                                    5.,
+                                    if hovered { c.yellow } else { c.primary },
+                                    window,
+                                );
+                            }
+                            cyber::paint_chamfer(
+                                bounds,
+                                cyber::ChamferStyle {
+                                    cut_tr: 8.,
+                                    cut_bl: 5.,
+                                    fill: plate_fill,
+                                    border: (!c.is_dark)
+                                        .then_some((1., c.yellow_ink.opacity(0.35))),
+                                },
+                                window,
+                            );
+                            cyber::paint_chamfer_sliver(bounds, 8., 1.5, 2.2, sliver, window);
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .child(
+                    div().relative().child(
+                        svg()
+                            .path(icon)
+                            .size(px(icon_size))
+                            .when(flipped, |s| {
+                                s.with_transformation(Transformation::scale(size(-1.0, 1.0)))
+                            })
+                            .text_color(icon_fg),
+                    ),
+                );
+        }
+
         div()
             .id(id)
             .size(px(btn_size))
             .flex()
             .items_center()
             .justify_center()
-            .rounded_full()
+            .when(cyber_chrome.is_none(), |d| d.rounded_full())
+            .when_some(cyber_chrome, |d, c| {
+                d.border_1().border_color(c.border.opacity(0.65))
+            })
             .cursor_pointer()
             .when_some(bg, |d, c| d.bg(c))
             .hover(move |s| s.bg(hover))
@@ -804,7 +926,7 @@ impl CoverModeView {
                         .flex_shrink_0()
                         .items_center()
                         .gap_2()
-                        .child(Self::bar_button(
+                        .child(self.bar_button(
                             "cm_prev",
                             "icons/next.svg",
                             tr().previous.clone(),
@@ -817,7 +939,7 @@ impl CoverModeView {
                             Self::on_prev_click,
                             cx,
                         ))
-                        .child(Self::bar_button(
+                        .child(self.bar_button(
                             "cm_play",
                             play_icon,
                             play_label,
@@ -830,7 +952,7 @@ impl CoverModeView {
                             Self::on_play_click,
                             cx,
                         ))
-                        .child(Self::bar_button(
+                        .child(self.bar_button(
                             "cm_next",
                             "icons/next.svg",
                             tr().next.clone(),
@@ -857,7 +979,7 @@ impl CoverModeView {
                             .size(px(COVER_AUX_SIZE))
                             .child(self.cover_volume.clone()),
                     )
-                    .child(Self::bar_button(
+                    .child(self.bar_button(
                         "cm_lyrics",
                         "icons/s2-lyrics.svg",
                         tr().lyrics.clone(),
@@ -870,7 +992,7 @@ impl CoverModeView {
                         Self::on_lyrics_click,
                         cx,
                     ))
-                    .child(Self::bar_button(
+                    .child(self.bar_button(
                         "cm_queue",
                         "icons/s2-queue.svg",
                         tr().queue.clone(),
@@ -905,6 +1027,7 @@ impl CoverModeView {
         let path = track.path.clone();
         let index = queue.current_index();
         drop(queue);
+        let track_changed = self.artists_track_id != Some(track_id) || self.queue_index != index;
         self.track_title = title.into();
         self.album_id = album_id;
         self.track_path = Some(path);
@@ -916,6 +1039,9 @@ impl CoverModeView {
             .map(|(id, name)| (id, SharedString::from(name)))
             .collect();
         let (cache, library) = (services.cover_art_cache.clone(), services.library.clone());
+        if animate && track_changed {
+            self.trigger_kiroshi_lock(cx);
+        }
         let new_thumb = cache.borrow_mut().get_large(cover, &library, cx);
         if self.cover_art_id != cover {
             self.ink_thumb = None;
@@ -973,6 +1099,42 @@ impl CoverModeView {
         self.release_prev_cover(cx);
     }
 
+    fn trigger_kiroshi_lock(&mut self, cx: &mut Context<Self>) {
+        self.kiroshi_seq = self.kiroshi_seq.wrapping_add(1);
+        if cyber::is_active(cx) && !cx.reduce_motion() {
+            self.kiroshi_lock_active = true;
+            self.kiroshi_split_active = true;
+            self._kiroshi_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(KIROSHI_SPLIT).await;
+                let keep_going = this
+                    .update(cx, |view, cx| {
+                        view.kiroshi_split_active = false;
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !keep_going {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(KIROSHI_LOCK.saturating_sub(KIROSHI_SPLIT))
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    view.kiroshi_lock_active = false;
+                    view._kiroshi_task = None;
+                    cx.notify();
+                });
+            }));
+        } else {
+            self.end_kiroshi_lock();
+        }
+    }
+
+    fn end_kiroshi_lock(&mut self) {
+        self.kiroshi_lock_active = false;
+        self.kiroshi_split_active = false;
+        self._kiroshi_task = None;
+    }
+
     fn release_prev_cover(&mut self, cx: &mut Context<Self>) {
         self.prev_large_cover = None;
         if let Some(old) = self.prev_full_cover.take() {
@@ -998,6 +1160,7 @@ impl CoverModeView {
         self.queue_index = None;
         self.release_full_cover(cx);
         self.end_cover_slide(cx);
+        self.end_kiroshi_lock();
         self._full_cover_task = None;
     }
 
@@ -1095,6 +1258,17 @@ impl Render for CoverModeView {
         }
         let show_bar = !self.chrome_visible && controls_t > 0.;
         let bar_reserve = if show_bar { bar_max * controls_t } else { 0. };
+        let under = bar_reserve + text_h;
+        let layout = stack_layout(
+            avail_w,
+            avail_h,
+            self.cover_aspect,
+            spectrum_style,
+            under,
+            bar_max + text_h,
+            show_text,
+        );
+        let top_clearance = cover_top_clearance(avail_h, &layout, under);
         let StackLayout {
             spectrum,
             drop,
@@ -1102,32 +1276,65 @@ impl Render for CoverModeView {
             cover_w,
             cover_h,
             column_w,
-        } = stack_layout(
-            avail_w,
-            avail_h,
-            self.cover_aspect,
-            spectrum_style,
-            bar_reserve + text_h,
-            bar_max + text_h,
-            show_text,
-        );
+        } = layout;
         let strip_h = spectrum.strip_height();
         let progress_w = column_w * COVER_PROGRESS_W_FRAC;
         let wanted = self.active && spectrum != SpectrumSlot::Off;
         self.spectrum
             .update(cx, |spectrum, cx| spectrum.set_wanted(wanted, cx));
 
-        let shadow = vec![BoxShadow {
-            color: gpui::black().opacity(0.5),
-            offset: point(px(0.), px(18.)),
-            blur_radius: px(if self.chrome_visible {
-                COVER_SHADOW_BLUR
+        let cyber_chrome = cyber::chrome(cx);
+        let mono_family = cx.theme().mono_font_family.clone();
+        let reduce_motion = cx.reduce_motion();
+        let track_counter = cyber_chrome.and_then(|_| {
+            let queue = cx.global::<Services>().playback_queue.borrow();
+            let total = queue.len();
+            queue
+                .current_index()
+                .filter(|_| total > 0)
+                .map(|ix| SharedString::from(format!("TRK {:02}/{:02}", ix + 1, total)))
+        });
+
+        let shadow = if let Some(c) = cyber_chrome {
+            if c.is_dark {
+                vec![
+                    BoxShadow {
+                        color: gpui::black().opacity(0.62),
+                        offset: point(px(0.), px(14.)),
+                        blur_radius: px(22.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    },
+                    BoxShadow {
+                        color: c.signal.opacity(0.22),
+                        offset: point(px(0.), px(0.)),
+                        blur_radius: px(if self.chrome_visible { 36. } else { 24. }),
+                        spread_radius: px(0.),
+                        inset: false,
+                    },
+                ]
             } else {
-                FULL_SCREEN_SHADOW_BLUR
-            }),
-            spread_radius: px(0.),
-            inset: false,
-        }];
+                vec![BoxShadow {
+                    color: gpui::black().opacity(0.18),
+                    offset: point(px(0.), px(8.)),
+                    blur_radius: px(14.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }]
+            }
+        } else {
+            vec![BoxShadow {
+                color: gpui::black().opacity(0.5),
+                offset: point(px(0.), px(18.)),
+                blur_radius: px(if self.chrome_visible {
+                    COVER_SHADOW_BLUR
+                } else {
+                    FULL_SCREEN_SHADOW_BLUR
+                }),
+                spread_radius: px(0.),
+                inset: false,
+            }]
+        };
 
         let bar = show_bar.then(|| {
             let row = self.controls_row(bar_colors, play_icon, play_label, show_controls, cx);
@@ -1249,13 +1456,148 @@ impl Render for CoverModeView {
                     .justify_center()
                     .pt(px(drop))
                     .when_some(strip_h, |d, height| d.pb(px(height)))
-                    .child(match spectrum_overlay {
-                        Some(overlay) => div()
-                            .relative()
-                            .flex_shrink_0()
-                            .child(cover_square)
-                            .child(overlay),
-                        None => cover_square,
+                    .child({
+                        let core = match spectrum_overlay {
+                            Some(overlay) => div()
+                                .relative()
+                                .flex_shrink_0()
+                                .child(cover_square)
+                                .child(overlay),
+                            None => div().relative().flex_shrink_0().child(cover_square),
+                        };
+                        if let Some(c) = cyber_chrome {
+                            let chrome_visible = self.chrome_visible;
+                            let with_ticks = chrome_visible || controls_t > 0.1;
+                            let hud_alpha = if chrome_visible {
+                                1.0
+                            } else {
+                                0.35 + 0.65 * controls_t
+                            };
+                            let label_alpha = if chrome_visible { 1.0 } else { controls_t };
+                            let tight_top = top_clearance < 32.;
+                            let reticle = div().absolute().child(
+                                canvas(
+                                    |_, _, _| {},
+                                    move |bounds, (), window, _| {
+                                        cyber::paint_corner_brackets(
+                                            bounds,
+                                            cyber::BracketStyle {
+                                                arm: 22.,
+                                                thickness: 2.,
+                                                primary: c.primary.opacity(hud_alpha),
+                                                signal: c.signal.opacity(hud_alpha * 0.85),
+                                                yellow: c.yellow.opacity(hud_alpha),
+                                                with_ticks,
+                                            },
+                                            window,
+                                        );
+                                    },
+                                )
+                                .size_full(),
+                            );
+                            let reticle_el = if reduce_motion || !self.kiroshi_lock_active {
+                                reticle
+                                    .top(px(-10.))
+                                    .right(px(-10.))
+                                    .bottom(px(-10.))
+                                    .left(px(-10.))
+                                    .into_any_element()
+                            } else {
+                                reticle
+                                    .with_animation(
+                                        ("cm-kiroshi-lock", self.kiroshi_seq),
+                                        Animation::new(KIROSHI_LOCK).with_easing(ease_out_quint()),
+                                        |el, delta| {
+                                            let pad = px(-(10. + 14. * (1. - delta)));
+                                            el.top(pad).right(pad).bottom(pad).left(pad)
+                                        },
+                                    )
+                                    .into_any_element()
+                            };
+                            let split_ghost = (c.is_dark
+                                && !reduce_motion
+                                && self.kiroshi_split_active)
+                                .then(|| {
+                                    div()
+                                        .absolute()
+                                        .top(px(-10.))
+                                        .right(px(-10.))
+                                        .bottom(px(-10.))
+                                        .left(px(-10.))
+                                        .child(
+                                            canvas(
+                                                |_, _, _| {},
+                                                move |bounds, (), window, _| {
+                                                    cyber::paint_corner_brackets(
+                                                        bounds,
+                                                        cyber::BracketStyle {
+                                                            arm: 22.,
+                                                            thickness: 1.5,
+                                                            primary: c.signal.opacity(0.6),
+                                                            signal: c.primary.opacity(0.6),
+                                                            yellow: c.yellow.opacity(0.4),
+                                                            with_ticks: false,
+                                                        },
+                                                        window,
+                                                    );
+                                                },
+                                            )
+                                            .size_full(),
+                                        )
+                                        .with_animation(
+                                            ("cm-kiroshi-split", self.kiroshi_seq),
+                                            Animation::new(KIROSHI_SPLIT)
+                                                .with_easing(ease_out_quint()),
+                                            |el, delta| {
+                                                let shift = 3.5 * (1. - delta);
+                                                el.left(px(-10. - shift))
+                                                    .right(px(-10. + shift))
+                                                    .opacity(1. - delta)
+                                            },
+                                        )
+                                });
+                            let top_tags = (label_alpha > 0.02).then(|| {
+                                let row = h_flex()
+                                    .absolute()
+                                    .justify_between()
+                                    .items_center()
+                                    .opacity(label_alpha)
+                                    .child(
+                                        div()
+                                            .font_family(mono_family.clone())
+                                            .text_size(px(10.))
+                                            .text_color(c.signal)
+                                            .when(tight_top, |d| {
+                                                d.px(px(4.))
+                                                    .bg(Colors::background(cx).opacity(0.86))
+                                            })
+                                            .child(c.optics_label),
+                                    )
+                                    .when_some(track_counter, |d, counter| {
+                                        d.child(
+                                            div()
+                                                .font_family(mono_family)
+                                                .text_size(px(10.))
+                                                .text_color(if c.is_dark { c.yellow } else { c.fg })
+                                                .when(tight_top, |d| {
+                                                    d.px(px(4.))
+                                                        .bg(Colors::background(cx).opacity(0.86))
+                                                })
+                                                .child(counter),
+                                        )
+                                    });
+                                if tight_top {
+                                    row.top(px(6.)).left(px(8.)).right(px(8.))
+                                } else {
+                                    row.top(px(-24.)).left(px(-10.)).right(px(-10.))
+                                }
+                            });
+                            core.child(reticle_el)
+                                .children(split_ghost)
+                                .children(top_tags)
+                        } else {
+                            core
+                        }
                     })
                     .when(show_text, |d| {
                         let mut row = h_flex()
@@ -1356,9 +1698,32 @@ impl Render for CoverModeView {
 
 #[cfg(test)]
 mod tests {
-    use super::{SpectrumSlot, sniff_image_format, spectrum_view, stack_layout};
+    use super::{
+        SpectrumSlot, cover_top_clearance, sniff_image_format, spectrum_view, stack_layout,
+    };
     use crate::settings_store::SpectrumStyle;
     use gpui::ImageFormat;
+
+    #[test]
+    fn top_clearance_accounts_for_below_spectrum_block() {
+        let layout = stack_layout(
+            1200.,
+            600.,
+            Some(1.),
+            Some(SpectrumStyle::Braindance),
+            0.,
+            0.,
+            false,
+        );
+        assert!(matches!(layout.spectrum, SpectrumSlot::Below { .. }));
+        let clearance = cover_top_clearance(600., &layout, 0.);
+        assert!(
+            (clearance - super::SPECTRUM_MARGIN_V).abs() < 1e-2,
+            "expected ~{}px clearance with height-limited Braindance layout, got {clearance}",
+            super::SPECTRUM_MARGIN_V
+        );
+        assert!(clearance < 32.);
+    }
 
     #[test]
     fn cover_is_sized_as_without_spectrum_unless_a_block_takes_room() {
