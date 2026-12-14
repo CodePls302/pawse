@@ -1,3 +1,5 @@
+pub mod backdrop;
+pub mod mini;
 mod paint;
 pub mod quick_menu;
 pub mod settings;
@@ -7,9 +9,10 @@ use std::time::{Duration, Instant};
 
 use audio_output::SignalTap;
 use gpui::{
-    App, AppContext, Bounds, Context, DispatchPhase, Font, InteractiveElement, IntoElement,
-    MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div,
+    App, AppContext, Bounds, Context, DispatchPhase, Entity, EntityId, Font, Global,
+    InteractiveElement, IntoElement, MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, Render,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window,
+    canvas, div,
 };
 use gpui_component::ActiveTheme;
 use spectrum::{Analyzer, Settings, ZONES};
@@ -32,6 +35,52 @@ const ZONE_TEXT_REFRESH: Duration = Duration::from_millis(125);
 const HIDDEN_AFTER: Duration = Duration::from_secs(1);
 const DEFAULT_POINTS: usize = 256;
 const MAX_POINTS: usize = 1_024;
+/// Points the analyzer keeps when only the backdrop reads it: it folds them
+/// into a few dozen soft bars, so more would only cost.
+const BACKDROP_POINTS: usize = 128;
+
+/// The window's one spectrum feed, for views outside Cover view (the backdrop,
+/// the mini spectrum in the playlist header). It is the cover view's
+/// `SpectrumView`; held weakly so a closed window takes it along.
+struct Shared(WeakEntity<SpectrumView>);
+
+impl Global for Shared {}
+
+/// The spectrum feed of the newest main window, if it is still alive.
+pub fn shared(cx: &App) -> Option<Entity<SpectrumView>> {
+    cx.try_global::<Shared>()
+        .and_then(|shared| shared.0.upgrade())
+}
+
+/// The analyzer's point count for a plot of `width` px drawn in `style`.
+fn points_for(style: SpectrumStyle, width: f32) -> Option<usize> {
+    let width = paint::plot_width(style, width);
+    (width > 1.)
+        .then(|| ((width / paint::point_step(style, width)) as usize + 1).clamp(2, MAX_POINTS))
+}
+
+/// The resolved colours a style paints with (`Palette`), from the colour
+/// setting and the theme.
+fn palette(color: SpectrumColor, cx: &App) -> Palette {
+    let accent = match color {
+        SpectrumColor::Rainbow => paint::hue(0.15, 1.),
+        other => other
+            .rgb()
+            .map_or_else(|| Colors::primary(cx), |c| gpui::rgb(c).into()),
+    };
+    let cyber_chrome = cyber::chrome(cx);
+    Palette {
+        accent,
+        fg: Colors::foreground(cx),
+        muted: Colors::muted_foreground(cx),
+        signal: cyber_chrome.map_or(accent, |c| c.signal),
+        yellow: cyber_chrome.map_or(accent, |c| c.yellow),
+        yellow_ink: cyber_chrome.map_or(Colors::background(cx), |c| c.yellow_ink),
+        is_dark: cx.theme().mode.is_dark(),
+        rainbow: color == SpectrumColor::Rainbow,
+        themed: color == SpectrumColor::Theme,
+    }
+}
 
 pub struct Block {
     pub gap: f32,
@@ -139,6 +188,9 @@ pub struct SpectrumView {
     legend: SharedString,
     tap: Option<Arc<SignalTap>>,
     wanted: bool,
+    /// Views outside Cover view reading this feed, each with the plot width
+    /// it draws at (0 for one that only folds the curve into soft bars).
+    consumers: Vec<(EntityId, f32)>,
     cover_luma: f32,
     bounds: Bounds<Pixels>,
     hover: Option<f32>,
@@ -171,6 +223,7 @@ impl SpectrumView {
             legend: SharedString::default(),
             tap: None,
             wanted: false,
+            consumers: Vec::new(),
             cover_luma: 1.,
             bounds: Bounds::default(),
             hover: None,
@@ -188,7 +241,114 @@ impl SpectrumView {
         };
         view.analyzer.set_points(DEFAULT_POINTS);
         view.apply_settings(cx);
+        let weak = cx.weak_entity();
+        cx.set_global(Shared(weak));
         view
+    }
+
+    /// The analysis every consumer reads; only valid to paint from while the
+    /// feed runs (it is reset when the last consumer leaves).
+    pub fn analyzer(&self) -> &Analyzer {
+        &self.analyzer
+    }
+
+    pub fn style(&self) -> SpectrumStyle {
+        self.style
+    }
+
+    pub fn color(&self) -> SpectrumColor {
+        self.color
+    }
+
+    pub fn gain(&self) -> SpectrumGain {
+        self.gain
+    }
+
+    /// Whether the feed's loop runs for anyone.
+    pub fn is_running(&self) -> bool {
+        self.frames.is_some()
+    }
+
+    /// A consumer drew a frame from the feed (its canvas prepaint). Without a
+    /// paint from anyone for `HIDDEN_AFTER` the window is taken as hidden.
+    pub fn mark_painted(&mut self) {
+        self.painted_at = Instant::now();
+    }
+
+    /// Register (`Some(plot width)`) or drop (`None`) a consumer outside
+    /// Cover view. The feed runs while Cover view or any consumer wants it.
+    pub fn set_consumer(&mut self, id: EntityId, width: Option<f32>, cx: &mut Context<Self>) {
+        let at = self.consumers.iter().position(|(c, _)| *c == id);
+        match (at, width) {
+            (Some(ix), Some(width)) => self.consumers[ix].1 = width,
+            (None, Some(width)) => self.consumers.push((id, width)),
+            (Some(ix), None) => {
+                self.consumers.swap_remove(ix);
+            }
+            (None, None) => return,
+        }
+        self.sync_running(cx);
+    }
+
+    /// Paint the current analysis in `style` into `bounds` with the user's
+    /// colour and height: the mini spectrum's crisp copy of the feed.
+    pub fn paint_into(
+        &self,
+        style: SpectrumStyle,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let ui_font = window.text_style().font();
+        let mono_font = Font {
+            family: cx.theme().mono_font_family.clone(),
+            ..ui_font.clone()
+        };
+        let name_font = paint::semibold(&ui_font);
+        let frame = Frame {
+            analyzer: &self.analyzer,
+            gain_db: self.gain.db(),
+            style,
+            palette: palette(self.color, cx),
+            cover_luma: 1.,
+            hovered: false,
+            reduce_motion: cx.reduce_motion(),
+            sweep_phase: (self.sweep_epoch.elapsed().as_secs_f32() / 2.6).fract(),
+            readout: None,
+            zone_text: &self.zone_text,
+            legend: &self.legend,
+            ui_font: &ui_font,
+            name_font: &name_font,
+            mono_font: &mono_font,
+        };
+        paint::draw(&frame, bounds, window, cx);
+    }
+
+    fn sync_running(&mut self, cx: &mut Context<Self>) {
+        let running = self.wanted || !self.consumers.is_empty();
+        if running == self.frames.is_some() {
+            return;
+        }
+        if running {
+            self.last_tick = Instant::now();
+            self.painted_at = self.last_tick;
+            self.idle = false;
+            self.frames = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    let Ok(wait) = this.update(cx, |view, cx| view.tick(cx)) else {
+                        return;
+                    };
+                    cx.background_executor().timer(wait).await;
+                }
+            }));
+        } else {
+            self.frames = None;
+            if let Some(tap) = self.tap.take() {
+                tap.set_active(false);
+            }
+            self.analyzer.reset();
+            cx.notify();
+        }
     }
 
     pub fn set_cover_luma(&mut self, luma: f32) {
@@ -207,27 +367,11 @@ impl SpectrumView {
             return;
         }
         self.wanted = wanted;
-        if wanted {
-            self.last_tick = Instant::now();
-            self.painted_at = self.last_tick;
-            self.idle = false;
-            self.frames = Some(cx.spawn(async move |this, cx| {
-                loop {
-                    let Ok(wait) = this.update(cx, |view, cx| view.tick(cx)) else {
-                        return;
-                    };
-                    cx.background_executor().timer(wait).await;
-                }
-            }));
-        } else {
-            self.frames = None;
-            if let Some(tap) = self.tap.take() {
-                tap.set_active(false);
-            }
-            self.analyzer.reset();
+        if !wanted {
             self.hover = None;
             self.readout = None;
         }
+        self.sync_running(cx);
     }
 
     fn refresh_readout(&mut self, style: SpectrumStyle, now: Instant) {
@@ -341,10 +485,17 @@ impl SpectrumView {
     fn tick(&mut self, cx: &mut Context<Self>) -> Duration {
         self.sync_tap(cx);
         let style = effective_style(self.style, cx);
-        let width = paint::plot_width(style, f32::from(self.bounds.size.width));
-        if width > 1. {
-            let count = (width / paint::point_step(style, width)) as usize + 1;
-            self.analyzer.set_points(count.clamp(2, MAX_POINTS));
+        let points = if self.wanted {
+            points_for(style, f32::from(self.bounds.size.width))
+        } else {
+            let widest = self.consumers.iter().map(|(_, w)| *w).fold(0., f32::max);
+            Some(
+                points_for(mini::mini_style(style), widest)
+                    .map_or(BACKDROP_POINTS, |n| n.max(BACKDROP_POINTS)),
+            )
+        };
+        if let Some(count) = points {
+            self.analyzer.set_points(count);
         }
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f32();
@@ -391,6 +542,9 @@ impl SpectrumView {
         cx.notify();
         let period = if cx.reduce_motion() {
             frame_grid::SLOWEST
+        } else if !self.wanted {
+            // only the backdrop and the mini spectrum: ambient, capped at 30 fps
+            frame_grid::SLOW
         } else if self.window_active {
             self.period
         } else {
@@ -428,25 +582,7 @@ impl Render for SpectrumView {
             self.refresh_legend();
         }
         let reduce_motion = cx.reduce_motion();
-        let accent = match self.color {
-            SpectrumColor::Rainbow => paint::hue(0.15, 1.),
-            other => other
-                .rgb()
-                .map_or_else(|| Colors::primary(cx), |c| gpui::rgb(c).into()),
-        };
-        let cyber_chrome = cyber::chrome(cx);
-        let is_dark = cx.theme().mode.is_dark();
-        let palette = Palette {
-            accent,
-            fg: Colors::foreground(cx),
-            muted: Colors::muted_foreground(cx),
-            signal: cyber_chrome.map_or(accent, |c| c.signal),
-            yellow: cyber_chrome.map_or(accent, |c| c.yellow),
-            yellow_ink: cyber_chrome.map_or(Colors::background(cx), |c| c.yellow_ink),
-            is_dark,
-            rainbow: self.color == SpectrumColor::Rainbow,
-            themed: self.color == SpectrumColor::Theme,
-        };
+        let palette = palette(self.color, cx);
         let sweep_phase = (self.sweep_epoch.elapsed().as_secs_f32() / 2.6).fract();
         let gain_db = self.gain.db();
         let ui_font = window.text_style().font();

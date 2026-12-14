@@ -22,6 +22,12 @@ pub struct SpectrumStrings {
     pub smoothing_auto: SharedString,
     pub frame_rate: SharedString,
     pub frame_rate_desc: SharedString,
+    pub backdrop: SharedString,
+    pub backdrop_desc: SharedString,
+    pub backdrop_blur: SharedString,
+    pub backdrop_blur_desc: SharedString,
+    pub backdrop_opacity: SharedString,
+    pub backdrop_opacity_desc: SharedString,
 }
 
 pub fn spectrum_strings() -> &'static SpectrumStrings {
@@ -81,6 +87,16 @@ static EN: SpectrumStrings = SpectrumStrings {
     frame_rate_desc: SharedString::new_static(
         "60 frames per second (recommended) move smoothly. 120 only help on a 120 Hz screen and double the load on the processor and the battery; 30 halve it.",
     ),
+    backdrop: SharedString::new_static("Backdrop"),
+    backdrop_desc: SharedString::new_static(
+        "A soft, blurred spectrum behind the whole app while music plays. It is hidden where Cover view already shows the spectrum, and with reduced motion.",
+    ),
+    backdrop_blur: SharedString::new_static("Backdrop blur"),
+    backdrop_blur_desc: SharedString::new_static("How soft the backdrop's glow is."),
+    backdrop_opacity: SharedString::new_static("Backdrop intensity"),
+    backdrop_opacity_desc: SharedString::new_static(
+        "How strongly the backdrop shows through. Lower keeps text calmer.",
+    ),
 };
 
 static RU: SpectrumStrings = SpectrumStrings {
@@ -111,6 +127,16 @@ static RU: SpectrumStrings = SpectrumStrings {
     frame_rate_desc: SharedString::new_static(
         "60 кадров в секунду (рекомендуется) — плавно. 120 помогают только на экране 120 Гц и вдвое повышают нагрузку на процессор и батарею; 30 — вдвое её снижают.",
     ),
+    backdrop: SharedString::new_static("Фон"),
+    backdrop_desc: SharedString::new_static(
+        "Мягкий размытый спектр за всем приложением, пока играет музыка. Скрыт там, где режим обложки уже показывает спектр, и при уменьшении движения.",
+    ),
+    backdrop_blur: SharedString::new_static("Размытие фона"),
+    backdrop_blur_desc: SharedString::new_static("Насколько мягким будет свечение фона."),
+    backdrop_opacity: SharedString::new_static("Яркость фона"),
+    backdrop_opacity_desc: SharedString::new_static(
+        "Насколько сильно фон просвечивает. Меньше — спокойнее текст.",
+    ),
 };
 
 static UK: SpectrumStrings = SpectrumStrings {
@@ -140,6 +166,16 @@ static UK: SpectrumStrings = SpectrumStrings {
     frame_rate: SharedString::new_static("Частота кадрів"),
     frame_rate_desc: SharedString::new_static(
         "60 кадрів на секунду (рекомендовано) — плавно. 120 допомагають лише на екрані 120 Гц і вдвічі підвищують навантаження на процесор і батарею; 30 — удвічі його знижують.",
+    ),
+    backdrop: SharedString::new_static("Тло"),
+    backdrop_desc: SharedString::new_static(
+        "М’який розмитий спектр за всім застосунком, поки грає музика. Прихований там, де режим обкладинки вже показує спектр, і при зменшенні руху.",
+    ),
+    backdrop_blur: SharedString::new_static("Розмиття тла"),
+    backdrop_blur_desc: SharedString::new_static("Наскільки м’яким буде світіння тла."),
+    backdrop_opacity: SharedString::new_static("Яскравість тла"),
+    backdrop_opacity_desc: SharedString::new_static(
+        "Наскільки сильно тло просвічує. Менше — спокійніший текст.",
     ),
 };
 
@@ -173,6 +209,16 @@ static DE: SpectrumStrings = SpectrumStrings {
     frame_rate_desc: SharedString::new_static(
         "60 Bilder pro Sekunde (empfohlen) laufen flüssig. 120 helfen nur auf einem 120-Hz-Bildschirm und verdoppeln die Last für Prozessor und Akku; 30 halbieren sie.",
     ),
+    backdrop: SharedString::new_static("Hintergrund"),
+    backdrop_desc: SharedString::new_static(
+        "Ein weiches, unscharfes Spektrum hinter der ganzen App, während Musik läuft. Ausgeblendet, wo die Cover-Ansicht das Spektrum schon zeigt, und bei reduzierter Bewegung.",
+    ),
+    backdrop_blur: SharedString::new_static("Hintergrund-Unschärfe"),
+    backdrop_blur_desc: SharedString::new_static("Wie weich das Leuchten des Hintergrunds ist."),
+    backdrop_opacity: SharedString::new_static("Hintergrund-Intensität"),
+    backdrop_opacity_desc: SharedString::new_static(
+        "Wie stark der Hintergrund durchscheint. Weniger hält den Text ruhiger.",
+    ),
 };
 
 static FR: SpectrumStrings = SpectrumStrings {
@@ -204,6 +250,16 @@ static FR: SpectrumStrings = SpectrumStrings {
     frame_rate: SharedString::new_static("Fréquence d'images"),
     frame_rate_desc: SharedString::new_static(
         "60 images par seconde (recommandé) sont fluides. 120 ne servent que sur un écran 120 Hz et doublent la charge du processeur et de la batterie ; 30 la divisent par deux.",
+    ),
+    backdrop: SharedString::new_static("Arrière-plan"),
+    backdrop_desc: SharedString::new_static(
+        "Un spectre doux et flou derrière toute l’app pendant la lecture. Masqué là où la vue Pochette montre déjà le spectre, et avec la réduction des animations.",
+    ),
+    backdrop_blur: SharedString::new_static("Flou de l’arrière-plan"),
+    backdrop_blur_desc: SharedString::new_static("Douceur de la lueur de l’arrière-plan."),
+    backdrop_opacity: SharedString::new_static("Intensité de l’arrière-plan"),
+    backdrop_opacity_desc: SharedString::new_static(
+        "À quel point l’arrière-plan transparaît. Plus bas, le texte reste plus calme.",
     ),
 };
 
@@ -237,6 +293,16 @@ static ES: SpectrumStrings = SpectrumStrings {
     frame_rate_desc: SharedString::new_static(
         "60 fotogramas por segundo (recomendado) se ven fluidos. 120 solo ayudan en una pantalla de 120 Hz y duplican la carga del procesador y de la batería; 30 la reducen a la mitad.",
     ),
+    backdrop: SharedString::new_static("Fondo"),
+    backdrop_desc: SharedString::new_static(
+        "Un espectro suave y desenfocado detrás de toda la app mientras suena música. Se oculta donde la vista de portada ya muestra el espectro y con movimiento reducido.",
+    ),
+    backdrop_blur: SharedString::new_static("Desenfoque del fondo"),
+    backdrop_blur_desc: SharedString::new_static("Qué tan suave es el brillo del fondo."),
+    backdrop_opacity: SharedString::new_static("Intensidad del fondo"),
+    backdrop_opacity_desc: SharedString::new_static(
+        "Cuánto se transparenta el fondo. Menos deja el texto más tranquilo.",
+    ),
 };
 
 static PT: SpectrumStrings = SpectrumStrings {
@@ -268,6 +334,16 @@ static PT: SpectrumStrings = SpectrumStrings {
     frame_rate: SharedString::new_static("Taxa de quadros"),
     frame_rate_desc: SharedString::new_static(
         "60 quadros por segundo (recomendado) são fluidos. 120 só ajudam numa tela de 120 Hz e dobram a carga no processador e na bateria; 30 a reduzem pela metade.",
+    ),
+    backdrop: SharedString::new_static("Fundo"),
+    backdrop_desc: SharedString::new_static(
+        "Um espectro suave e desfocado atrás de todo o app enquanto a música toca. Fica oculto onde a vista de capa já mostra o espectro e com movimento reduzido.",
+    ),
+    backdrop_blur: SharedString::new_static("Desfoque do fundo"),
+    backdrop_blur_desc: SharedString::new_static("Quão suave é o brilho do fundo."),
+    backdrop_opacity: SharedString::new_static("Intensidade do fundo"),
+    backdrop_opacity_desc: SharedString::new_static(
+        "Quanto o fundo aparece. Menos deixa o texto mais calmo.",
     ),
 };
 
@@ -301,6 +377,16 @@ static IT: SpectrumStrings = SpectrumStrings {
     frame_rate_desc: SharedString::new_static(
         "60 fotogrammi al secondo (consigliato) sono fluidi. 120 servono solo su uno schermo a 120 Hz e raddoppiano il carico su processore e batteria; 30 lo dimezzano.",
     ),
+    backdrop: SharedString::new_static("Sfondo"),
+    backdrop_desc: SharedString::new_static(
+        "Uno spettro morbido e sfocato dietro tutta l’app mentre suona la musica. Nascosto dove la vista copertina mostra già lo spettro e con il movimento ridotto.",
+    ),
+    backdrop_blur: SharedString::new_static("Sfocatura dello sfondo"),
+    backdrop_blur_desc: SharedString::new_static("Quanto è morbido il bagliore dello sfondo."),
+    backdrop_opacity: SharedString::new_static("Intensità dello sfondo"),
+    backdrop_opacity_desc: SharedString::new_static(
+        "Quanto traspare lo sfondo. Meno rende il testo più calmo.",
+    ),
 };
 
 static NL: SpectrumStrings = SpectrumStrings {
@@ -332,6 +418,16 @@ static NL: SpectrumStrings = SpectrumStrings {
     frame_rate: SharedString::new_static("Beeldsnelheid"),
     frame_rate_desc: SharedString::new_static(
         "60 beelden per seconde (aanbevolen) lopen vloeiend. 120 helpen alleen op een 120Hz-scherm en verdubbelen de belasting van processor en batterij; 30 halveren die.",
+    ),
+    backdrop: SharedString::new_static("Achtergrond"),
+    backdrop_desc: SharedString::new_static(
+        "Een zacht, wazig spectrum achter de hele app terwijl er muziek speelt. Verborgen waar de hoesweergave het spectrum al toont, en bij beperkte beweging.",
+    ),
+    backdrop_blur: SharedString::new_static("Achtergrondvervaging"),
+    backdrop_blur_desc: SharedString::new_static("Hoe zacht de gloed van de achtergrond is."),
+    backdrop_opacity: SharedString::new_static("Achtergrondintensiteit"),
+    backdrop_opacity_desc: SharedString::new_static(
+        "Hoe sterk de achtergrond doorschijnt. Lager houdt tekst rustiger.",
     ),
 };
 
@@ -365,6 +461,16 @@ static SV: SpectrumStrings = SpectrumStrings {
     frame_rate_desc: SharedString::new_static(
         "60 bilder per sekund (rekommenderas) är mjukt. 120 hjälper bara på en 120 Hz-skärm och fördubblar belastningen på processorn och batteriet; 30 halverar den.",
     ),
+    backdrop: SharedString::new_static("Bakgrund"),
+    backdrop_desc: SharedString::new_static(
+        "Ett mjukt, suddigt spektrum bakom hela appen medan musik spelas. Dolt där omslagsvyn redan visar spektrumet, och med reducerad rörelse.",
+    ),
+    backdrop_blur: SharedString::new_static("Bakgrundsoskärpa"),
+    backdrop_blur_desc: SharedString::new_static("Hur mjukt bakgrundens sken är."),
+    backdrop_opacity: SharedString::new_static("Bakgrundsintensitet"),
+    backdrop_opacity_desc: SharedString::new_static(
+        "Hur starkt bakgrunden lyser igenom. Lägre håller texten lugnare.",
+    ),
 };
 
 static PL: SpectrumStrings = SpectrumStrings {
@@ -397,6 +503,16 @@ static PL: SpectrumStrings = SpectrumStrings {
     frame_rate_desc: SharedString::new_static(
         "60 klatek na sekundę (zalecane) jest płynne. 120 pomaga tylko na ekranie 120 Hz i podwaja obciążenie procesora i baterii; 30 zmniejsza je o połowę.",
     ),
+    backdrop: SharedString::new_static("Tło"),
+    backdrop_desc: SharedString::new_static(
+        "Miękkie, rozmyte spektrum za całą aplikacją podczas odtwarzania. Ukryte tam, gdzie widok okładki już pokazuje spektrum, i przy ograniczonym ruchu.",
+    ),
+    backdrop_blur: SharedString::new_static("Rozmycie tła"),
+    backdrop_blur_desc: SharedString::new_static("Jak miękka jest poświata tła."),
+    backdrop_opacity: SharedString::new_static("Intensywność tła"),
+    backdrop_opacity_desc: SharedString::new_static(
+        "Jak mocno tło prześwituje. Mniej to spokojniejszy tekst.",
+    ),
 };
 
 static CS: SpectrumStrings = SpectrumStrings {
@@ -426,6 +542,16 @@ static CS: SpectrumStrings = SpectrumStrings {
     frame_rate: SharedString::new_static("Snímková frekvence"),
     frame_rate_desc: SharedString::new_static(
         "60 snímků za sekundu (doporučeno) je plynulých. 120 pomůže jen na displeji 120 Hz a zdvojnásobí zátěž procesoru a baterie; 30 ji sníží na polovinu.",
+    ),
+    backdrop: SharedString::new_static("Pozadí"),
+    backdrop_desc: SharedString::new_static(
+        "Měkké rozmazané spektrum za celou aplikací, když hraje hudba. Skryté tam, kde zobrazení obalu už spektrum ukazuje, a při omezení pohybu.",
+    ),
+    backdrop_blur: SharedString::new_static("Rozmazání pozadí"),
+    backdrop_blur_desc: SharedString::new_static("Jak měkká je záře pozadí."),
+    backdrop_opacity: SharedString::new_static("Intenzita pozadí"),
+    backdrop_opacity_desc: SharedString::new_static(
+        "Jak silně pozadí prosvítá. Méně znamená klidnější text.",
     ),
 };
 
@@ -457,6 +583,16 @@ static TR: SpectrumStrings = SpectrumStrings {
     frame_rate_desc: SharedString::new_static(
         "Saniyede 60 kare (önerilen) akıcıdır. 120 kare yalnızca 120 Hz ekranda fark yaratır ve işlemci ile pil yükünü ikiye katlar; 30 kare bu yükü yarıya indirir.",
     ),
+    backdrop: SharedString::new_static("Arka plan"),
+    backdrop_desc: SharedString::new_static(
+        "Müzik çalarken tüm uygulamanın arkasında yumuşak, bulanık bir spektrum. Kapak görünümünün zaten spektrumu gösterdiği yerde ve azaltılmış harekette gizlenir.",
+    ),
+    backdrop_blur: SharedString::new_static("Arka plan bulanıklığı"),
+    backdrop_blur_desc: SharedString::new_static("Arka plan parıltısının ne kadar yumuşak olduğu."),
+    backdrop_opacity: SharedString::new_static("Arka plan yoğunluğu"),
+    backdrop_opacity_desc: SharedString::new_static(
+        "Arka planın ne kadar belirgin olduğu. Düşük değer metni sakin tutar.",
+    ),
 };
 
 static ZH: SpectrumStrings = SpectrumStrings {
@@ -487,6 +623,14 @@ static ZH: SpectrumStrings = SpectrumStrings {
     frame_rate_desc: SharedString::new_static(
         "每秒 60 帧（推荐）已足够流畅。120 帧只在 120 Hz 屏幕上有效，并会让处理器和电池的负担翻倍；30 帧可将负担减半。",
     ),
+    backdrop: SharedString::new_static("背景"),
+    backdrop_desc: SharedString::new_static(
+        "播放音乐时，在整个应用后面显示柔和的模糊频谱。在封面视图已显示频谱的地方以及减少动态效果时隐藏。",
+    ),
+    backdrop_blur: SharedString::new_static("背景模糊"),
+    backdrop_blur_desc: SharedString::new_static("背景光晕的柔和程度。"),
+    backdrop_opacity: SharedString::new_static("背景强度"),
+    backdrop_opacity_desc: SharedString::new_static("背景透出的强度。越低文字越清晰。"),
 };
 
 static JA: SpectrumStrings = SpectrumStrings {
@@ -516,6 +660,16 @@ static JA: SpectrumStrings = SpectrumStrings {
     frame_rate: SharedString::new_static("フレームレート"),
     frame_rate_desc: SharedString::new_static(
         "毎秒 60 フレーム（推奨）で十分滑らかです。120 フレームは 120 Hz の画面でのみ効果があり、プロセッサとバッテリーへの負荷が倍になります。30 フレームでは負荷が半分になります。",
+    ),
+    backdrop: SharedString::new_static("背景"),
+    backdrop_desc: SharedString::new_static(
+        "音楽の再生中、アプリ全体の後ろにぼかした柔らかなスペクトラムを表示します。カバー表示ですでにスペクトラムがある場所と、視差効果を減らす設定では非表示になります。",
+    ),
+    backdrop_blur: SharedString::new_static("背景のぼかし"),
+    backdrop_blur_desc: SharedString::new_static("背景の光のやわらかさ。"),
+    backdrop_opacity: SharedString::new_static("背景の強さ"),
+    backdrop_opacity_desc: SharedString::new_static(
+        "背景が透けて見える強さ。低いほど文字が落ち着きます。",
     ),
 };
 
@@ -547,6 +701,16 @@ static KO: SpectrumStrings = SpectrumStrings {
     frame_rate_desc: SharedString::new_static(
         "초당 60프레임(권장)이면 충분히 부드럽습니다. 120프레임은 120Hz 화면에서만 효과가 있고 프로세서와 배터리 부담이 두 배가 되며, 30프레임은 부담을 절반으로 줄입니다.",
     ),
+    backdrop: SharedString::new_static("배경"),
+    backdrop_desc: SharedString::new_static(
+        "음악이 재생되는 동안 앱 전체 뒤에 부드럽게 흐린 스펙트럼을 표시합니다. 커버 보기에서 이미 스펙트럼이 보이는 곳과 동작 줄이기 상태에서는 숨겨집니다.",
+    ),
+    backdrop_blur: SharedString::new_static("배경 흐림"),
+    backdrop_blur_desc: SharedString::new_static("배경 빛의 부드러운 정도."),
+    backdrop_opacity: SharedString::new_static("배경 강도"),
+    backdrop_opacity_desc: SharedString::new_static(
+        "배경이 비치는 정도. 낮을수록 글자가 차분해집니다.",
+    ),
 };
 
 static VI: SpectrumStrings = SpectrumStrings {
@@ -576,6 +740,16 @@ static VI: SpectrumStrings = SpectrumStrings {
     frame_rate: SharedString::new_static("Tốc độ khung hình"),
     frame_rate_desc: SharedString::new_static(
         "60 khung hình mỗi giây (khuyến nghị) đã mượt. 120 chỉ có ích trên màn hình 120 Hz và tăng gấp đôi tải cho bộ xử lý và pin; 30 giảm tải đi một nửa.",
+    ),
+    backdrop: SharedString::new_static("Nền"),
+    backdrop_desc: SharedString::new_static(
+        "Phổ âm mờ, dịu phía sau toàn bộ ứng dụng khi đang phát nhạc. Ẩn ở nơi chế độ ảnh bìa đã hiện phổ âm và khi giảm chuyển động.",
+    ),
+    backdrop_blur: SharedString::new_static("Độ mờ nền"),
+    backdrop_blur_desc: SharedString::new_static("Độ dịu của ánh sáng nền."),
+    backdrop_opacity: SharedString::new_static("Cường độ nền"),
+    backdrop_opacity_desc: SharedString::new_static(
+        "Mức nền hiện xuyên qua. Thấp hơn giúp chữ dịu hơn.",
     ),
 };
 
@@ -607,6 +781,16 @@ static ID: SpectrumStrings = SpectrumStrings {
     frame_rate_desc: SharedString::new_static(
         "60 bingkai per detik (disarankan) sudah mulus. 120 hanya berguna di layar 120 Hz dan menggandakan beban prosesor dan baterai; 30 memangkasnya hingga separuh.",
     ),
+    backdrop: SharedString::new_static("Latar"),
+    backdrop_desc: SharedString::new_static(
+        "Spektrum lembut dan buram di belakang seluruh aplikasi saat musik diputar. Disembunyikan di tempat tampilan sampul sudah menampilkan spektrum, dan saat gerakan dikurangi.",
+    ),
+    backdrop_blur: SharedString::new_static("Keburaman latar"),
+    backdrop_blur_desc: SharedString::new_static("Seberapa lembut cahaya latar."),
+    backdrop_opacity: SharedString::new_static("Intensitas latar"),
+    backdrop_opacity_desc: SharedString::new_static(
+        "Seberapa kuat latar terlihat. Lebih rendah membuat teks lebih tenang.",
+    ),
 };
 
 static TH: SpectrumStrings = SpectrumStrings {
@@ -637,6 +821,14 @@ static TH: SpectrumStrings = SpectrumStrings {
     frame_rate_desc: SharedString::new_static(
         "60 เฟรมต่อวินาที (แนะนำ) ลื่นไหลอยู่แล้ว 120 เฟรมช่วยได้เฉพาะบนจอ 120 Hz และเพิ่มภาระของโปรเซสเซอร์และแบตเตอรี่เป็นสองเท่า ส่วน 30 เฟรมลดภาระลงครึ่งหนึ่ง",
     ),
+    backdrop: SharedString::new_static("พื้นหลัง"),
+    backdrop_desc: SharedString::new_static(
+        "สเปกตรัมนุ่มเบลอด้านหลังทั้งแอปขณะเล่นเพลง ซ่อนในที่ที่มุมมองปกแสดงสเปกตรัมอยู่แล้ว และเมื่อลดการเคลื่อนไหว",
+    ),
+    backdrop_blur: SharedString::new_static("ความเบลอของพื้นหลัง"),
+    backdrop_blur_desc: SharedString::new_static("ความนุ่มของแสงพื้นหลัง"),
+    backdrop_opacity: SharedString::new_static("ความเข้มของพื้นหลัง"),
+    backdrop_opacity_desc: SharedString::new_static("พื้นหลังโปร่งผ่านมากแค่ไหน ค่าต่ำทำให้ตัวอักษรสงบกว่า"),
 };
 
 static HI: SpectrumStrings = SpectrumStrings {
@@ -666,5 +858,15 @@ static HI: SpectrumStrings = SpectrumStrings {
     frame_rate: SharedString::new_static("फ़्रेम दर"),
     frame_rate_desc: SharedString::new_static(
         "60 फ़्रेम प्रति सेकंड (अनुशंसित) सहज हैं। 120 सिर्फ़ 120 Hz स्क्रीन पर फ़र्क लाते हैं और प्रोसेसर व बैटरी पर भार दोगुना कर देते हैं; 30 भार आधा कर देते हैं।",
+    ),
+    backdrop: SharedString::new_static("बैकड्रॉप"),
+    backdrop_desc: SharedString::new_static(
+        "संगीत चलते समय पूरे ऐप के पीछे एक नरम, धुंधला स्पेक्ट्रम। जहाँ कवर व्यू पहले से स्पेक्ट्रम दिखाता है और कम मोशन में यह छिपा रहता है।",
+    ),
+    backdrop_blur: SharedString::new_static("बैकड्रॉप धुंधलापन"),
+    backdrop_blur_desc: SharedString::new_static("बैकड्रॉप की चमक कितनी नरम हो।"),
+    backdrop_opacity: SharedString::new_static("बैकड्रॉप तीव्रता"),
+    backdrop_opacity_desc: SharedString::new_static(
+        "बैकड्रॉप कितना झलकता है। कम रखने से टेक्स्ट शांत रहता है।",
     ),
 };

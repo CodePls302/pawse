@@ -744,6 +744,13 @@ Integrations:
   without a backdrop. Every new popover or dropdown must use
   `popover_bg(color, veil_factor(cx))`, which never drops below `POPOVER_MIN_OPACITY`: a
   list of devices or playlists must stay readable.
+- The spectrum backdrop (`spectrum_view/backdrop.rs`, `spectrum_view/doc.md`, "Backdrop")
+  is a child view of `MainView` painted right above the cover backdrop, on every screen
+  (Settings and Tools too), except in Cover view with the spectrum on. While it is shown
+  `MainView` treats the window as having a backdrop: root background, `veil_content`,
+  `set_active` at full weight, so every surface takes the translucent colours above and
+  nothing new. Its frames reach `MainView` as a child's notify (not `observe_self`), so
+  the Settings and Tools screens stay cached blocks.
 - Full screen (cover mode with the chrome hidden) is decided once per render by
   `main_view::stage::Stage` (`main_view/doc.md`): over a backdrop the title bar has no
   background (without one it takes the content background); the lyrics panel has none

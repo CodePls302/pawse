@@ -1181,6 +1181,28 @@ fn note(hz: f32) -> String {
 /// Fold `values` across `BAR_BAND` into `count` buckets, each 0..=1 of the
 /// style's dB range (loudest point in each bucket wins).
 fn bar_values(freqs: &[f32], values: &[f32], plot: Plot, count: usize) -> Vec<f32> {
+    fold_bars(freqs, values, (plot.top_db, plot.bottom_db), count)
+}
+
+/// The style's dB range, its top moved down by `gain_db` (bars reach higher),
+/// as the bar styles draw it.
+pub(super) fn bar_range(style: SpectrumStyle, gain_db: f32) -> (f32, f32) {
+    let (top, bottom) = range(style);
+    (top - gain_db, bottom)
+}
+
+/// Fold a spectrum (`freqs` / `values` in dB) across `BAR_BAND` into `count`
+/// bars, each 0..=1 of `(top_db, bottom_db)`: the loudest point in a bar wins,
+/// and a bar no point lands in takes the blend of its neighbours.
+pub(super) fn fold_bars(
+    freqs: &[f32],
+    values: &[f32],
+    (top_db, bottom_db): (f32, f32),
+    count: usize,
+) -> Vec<f32> {
+    if count == 0 {
+        return Vec::new();
+    }
     let (lo, hi) = (position(BAR_BAND.0), position(BAR_BAND.1));
     let mut bars = vec![f32::NAN; count];
     for (&hz, &db) in freqs.iter().zip(values) {
@@ -1189,7 +1211,7 @@ fn bar_values(freqs: &[f32], values: &[f32], plot: Plot, count: usize) -> Vec<f3
             continue;
         }
         let i = ((t * count as f32) as usize).min(count - 1);
-        let v = ((db - plot.bottom_db) / (plot.top_db - plot.bottom_db)).clamp(0., 1.);
+        let v = ((db - bottom_db) / (top_db - bottom_db)).clamp(0., 1.);
         bars[i] = if bars[i].is_nan() { v } else { bars[i].max(v) };
     }
     // a bar no point landed in takes the average of its neighbours
@@ -1224,7 +1246,7 @@ fn bar_levels(frame: &Frame, plot: Plot, count: usize) -> Vec<f32> {
 
 /// The "monstercat filter": every bar lifts its neighbours by its own height
 /// divided by `falloff` per bar of distance, so peaks read as smooth hills.
-fn monstercat_filter(bars: &mut [f32], falloff: f32) {
+pub(super) fn monstercat_filter(bars: &mut [f32], falloff: f32) {
     let n = bars.len();
     for z in 0..n {
         let mut v = bars[z];
@@ -1772,6 +1794,33 @@ mod tests {
         assert_eq!(note(440.), "A4");
         assert_eq!(note(1_244.5), "D#6");
         assert_eq!(note(27.5), "A0");
+    }
+
+    #[test]
+    fn fold_bars_keeps_the_loudest_point_and_fills_empty_bars() {
+        // a dense spectrum: every bar gets points, the loudest one wins
+        let freqs: Vec<f32> = (0..400)
+            .map(|i| spectrum::frequency(i as f32 / 399.))
+            .collect();
+        let mut levels = vec![-90.; freqs.len()];
+        let loud = freqs.iter().position(|&hz| hz > 1_000.).unwrap();
+        levels[loud] = -10.;
+        let bars = fold_bars(&freqs, &levels, (-10., -70.), 16);
+        assert_eq!(bars.len(), 16);
+        assert_eq!(bars.iter().filter(|&&v| v == 1.).count(), 1);
+        assert!(bars.iter().all(|&v| (0. ..=1.).contains(&v)));
+
+        // two points for many bars: the bars between take their blend
+        let sparse = fold_bars(&[100., 5_000.], &[-70., -10.], (-10., -70.), 8);
+        assert!(sparse.iter().all(|v| !v.is_nan()));
+        assert!(sparse.windows(2).all(|w| w[0] <= w[1] + 1e-6), "{sparse:?}");
+        assert!(fold_bars(&freqs, &levels, (-10., -70.), 0).is_empty());
+    }
+
+    #[test]
+    fn bar_range_moves_only_the_top_by_the_gain() {
+        let (top, bottom) = range(SpectrumStyle::Monstercat);
+        assert_eq!(bar_range(SpectrumStyle::Monstercat, 6.), (top - 6., bottom));
     }
 
     #[test]
