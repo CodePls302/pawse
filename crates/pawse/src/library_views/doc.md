@@ -91,6 +91,9 @@ trigger (`main_view/doc.md`).
   it stays stale while the block is replayed. Settings that change data are followed by
   the view's own `observe_global::<SettingsStore>`, which compares a snapshot first: it
   fires on every settings write.
+- Every track row is wrapped in `track_list::track_context_menu` (right click). The row
+  hands it its track, its heart state, its place (`MenuPlace`) and its own click as Play;
+  album pages pass `album_page`, artist pages `page_artist`, an own playlist `Playlist`.
 - Search: the trimmed query is fuzzy-matched (`crate::fuzzy`) against haystacks built at
   load, best first; the list scrolls to the top.
 
@@ -167,7 +170,9 @@ trigger (`main_view/doc.md`).
   a set, from its album's *known* artists — and on an artist page from the page artist
   — shows them in an artist column; when the album's artist is not known, every track
   shows its credit. Artist pages show it only in the album-artist grouping. The column
-  is reserved per album group so titles align; the full credit is in a tooltip.
+  is reserved per album group so titles align; the full credit is in a tooltip. It takes
+  `GUEST_SHARE` (2) of the free width against the title's `TITLE_SHARE` (4): most tracks
+  there have no guest, so it gets less than a full artist column.
 - An artist page keeps the grouping it was opened with. An album the artist is only
   partly on gets a queue menu (the artist's tracks / the whole album), and the page a
   "Full albums" toggle that re-fetches with whole albums (`tracks_all` stays the queue
@@ -193,8 +198,12 @@ trigger (`main_view/doc.md`).
   `PlaylistTracksChanged`). All tracks is a `PlaylistTracksView` without reorder or
   remove.
 - Columns (`TrackListPrefs`, the `Tracks` view menu) are one preference for Liked, every
-  playlist and All tracks; widths in rems; the title keeps `TITLE_MIN_WIDTH` (a `flex_1`
-  item would give way first). Album names come from `track_albums_map`, which also
+  playlist and All tracks. Title, artist and album share the free width by flex-grow,
+  `TITLE_SHARE` : `NAME_SHARE` : `NAME_SHARE` = 4 : 3 : 3 (40 / 30 / 30 % with both names
+  on), with no basis of their own; the year is fixed rems. The title keeps
+  `TITLE_MIN_WIDTH`, so in a narrow window the name columns shrink to nothing first.
+  No column headers. The row buttons keep their space: an overlay over the album name
+  would need an opaque row background, and rows are translucent over the blur backdrop. Album names come from `track_albums_map`, which also
   names unavailable tracks; not from `albums()`, since a reload runs on every drop.
 - Unavailable tracks are dimmed; hiding them only drops rows (the queue skips
   unplayable tracks anyway). The "Unavailable: N" label is computed when tracks change.

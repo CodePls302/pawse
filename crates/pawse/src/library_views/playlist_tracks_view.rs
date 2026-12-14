@@ -15,8 +15,9 @@ use gpui_component::{
 
 use crate::theme_colors::Colors;
 use crate::track_list::{
-    LIKE_ROW_GROUP, RowButtonColors, add_to_playlist_button, add_to_queue_button, like_button,
-    remove_from_playlist_button, track_duration,
+    LIKE_ROW_GROUP, MenuPlace, RowButtonColors, TrackMenu, add_to_playlist_button,
+    add_to_queue_button, like_button, remove_from_playlist_button, track_context_menu,
+    track_duration, view_action,
 };
 use nucleo_matcher::{Config, Matcher};
 use ui_components::cover_thumb::cover_thumb;
@@ -24,8 +25,8 @@ use ui_components::cover_thumb::cover_thumb;
 use crate::fuzzy::fuzzy_sorted;
 use crate::library_service::{LibraryEvent, LibraryService};
 use crate::library_views::track_row::{
-    CoverTrackRow, TITLE_MIN_WIDTH, TrackListPrefs, TrackNames, build_haystacks, track_columns,
-    unavailable_label,
+    CoverTrackRow, TITLE_MIN_WIDTH, TITLE_SHARE, TrackListPrefs, TrackNames, build_haystacks,
+    track_columns, unavailable_label,
 };
 use crate::localization::{LangChanged, tr};
 use crate::playback_queue::QueueSource;
@@ -441,6 +442,27 @@ fn playlist_track_row(
     };
     let can_reorder = remove_playlist_id.is_some() && view.filter.is_empty();
     let drag_title = row.base.title.clone();
+    let menu = TrackMenu {
+        track: track_for_queue.clone(),
+        liked: row.base.liked,
+        place: remove_playlist_id.map_or(
+            MenuPlace::Library {
+                album_page: false,
+                page_artist: None,
+            },
+            MenuPlace::Playlist,
+        ),
+        play: view_action(cx.weak_entity(), move |this, window, cx| {
+            crate::track_list::play_replacing_queue(
+                this.tracks_all.clone(),
+                track_all_ix,
+                this.source,
+                window,
+                cx,
+            );
+        }),
+        remove_from_queue: None,
+    };
 
     let cover_el = cover_thumb(row.cover.as_ref(), COVER_SIZE, 3., p.muted, p.muted_fg);
 
@@ -483,6 +505,7 @@ fn playlist_track_row(
         .child(
             div()
                 .flex_1()
+                .flex_grow(TITLE_SHARE)
                 .min_w(rems(TITLE_MIN_WIDTH))
                 .overflow_hidden()
                 .text_ellipsis()
@@ -491,7 +514,7 @@ fn playlist_track_row(
                 .when_some(current_title_color, |d, color| d.text_color(color))
                 .child(row.base.title.clone()),
         );
-    track_columns(row_el, row, p.prefs, p.muted_fg)
+    let row_el = track_columns(row_el, row, p.prefs, p.muted_fg)
         .when(p.playlists_enabled, |el| {
             el.child(add_to_playlist_button(track_id, &p.buttons))
         })
@@ -547,6 +570,6 @@ fn playlist_track_row(
                     );
                 }),
             )
-        })
-        .into_any_element()
+        });
+    track_context_menu(row_el, menu).into_any_element()
 }

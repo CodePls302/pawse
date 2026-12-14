@@ -16,8 +16,9 @@ use gpui_component::{
 
 use crate::theme_colors::Colors;
 use crate::track_list::{
-    LIKE_ROW_GROUP, RowButtonColors, TrackRowBase, add_to_playlist_button, add_to_queue_button,
-    fmt_track_num, like_button, track_duration,
+    LIKE_ROW_GROUP, MenuPlace, RowButtonColors, TrackMenu, TrackRowBase, add_to_playlist_button,
+    add_to_queue_button, fmt_track_num, like_button, track_context_menu, track_duration,
+    view_action,
 };
 use nucleo_matcher::{Config, Matcher};
 
@@ -25,7 +26,7 @@ use crate::fuzzy::fuzzy_sorted;
 use crate::library_service::LibraryEvent;
 use crate::library_views::album_info::{AlbumInfo, HeightChanged};
 use crate::library_views::track_row::{
-    TITLE_MIN_WIDTH, artist_column, build_haystacks, guest_credits,
+    GUEST_SHARE, TITLE_MIN_WIDTH, TITLE_SHARE, artist_column, build_haystacks, guest_credits,
 };
 use crate::localization::{LangChanged, tr};
 use crate::now_playing::NavigateToArtistRequested;
@@ -446,8 +447,26 @@ fn track_row(
         .then(|| crate::track_list::current_title_color(cx))
         .flatten();
     let active_icon_color = current_title_color.unwrap_or(p.foreground);
+    let menu = TrackMenu {
+        track: track_for_queue.clone(),
+        liked: row.base.liked,
+        place: MenuPlace::Library {
+            album_page: true,
+            page_artist: None,
+        },
+        play: view_action(cx.weak_entity(), move |this, window, cx| {
+            crate::track_list::play_replacing_queue(
+                this.tracks_all.clone(),
+                track_all_ix,
+                crate::playback_queue::QueueSource::Unknown,
+                window,
+                cx,
+            );
+        }),
+        remove_from_queue: None,
+    };
 
-    h_flex()
+    let row_el = h_flex()
         .group(LIKE_ROW_GROUP)
         .w_full()
         .h(px(TRACK_ROW_HEIGHT))
@@ -481,6 +500,7 @@ fn track_row(
         .child(
             div()
                 .flex_1()
+                .flex_grow(TITLE_SHARE)
                 .min_w(px(0.))
                 .when(p.has_credits, |d| d.min_w(rems(TITLE_MIN_WIDTH)))
                 .overflow_hidden()
@@ -490,7 +510,12 @@ fn track_row(
                 .child(row.base.title.clone()),
         )
         .when(p.has_credits, |el| {
-            el.child(artist_column(track_id, &row.credit, p.muted_fg))
+            el.child(artist_column(
+                track_id,
+                &row.credit,
+                GUEST_SHARE,
+                p.muted_fg,
+            ))
         })
         .when(p.tag_editor_enabled && row.base.local, |el| {
             el.child(crate::track_list::edit_tags_button(
@@ -515,6 +540,6 @@ fn track_row(
                 window,
                 cx,
             );
-        }))
-        .into_any_element()
+        }));
+    track_context_menu(row_el, menu).into_any_element()
 }

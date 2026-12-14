@@ -4,10 +4,12 @@
 //! a view never pays memory for a field it doesn't render.
 //!
 //! The submodules hold the shared row controls (`like_button`, the
-//! add/remove-to-queue and playlist buttons, and the `current_row` styling)
+//! add/remove-to-queue and playlist buttons, the right-click `context_menu`,
+//! and the `current_row` styling)
 //! re-exported here so call sites use a single `crate::track_list::` namespace.
 
 mod cache_button;
+mod context_menu;
 mod edit_tags_button;
 mod like_button;
 mod playlist_buttons;
@@ -15,9 +17,15 @@ mod queue_button;
 mod row_style;
 
 pub use cache_button::{move_to_local_button, save_to_cache_button};
+pub use context_menu::{
+    MenuAction, MenuPlace, TrackMenu, TrackNavBus, track_context_menu, track_nav_bus, view_action,
+};
 pub use edit_tags_button::{edit_album_tags_button, edit_tags_button};
-pub use like_button::{LIKE_ROW_GROUP, like_button};
-pub use playlist_buttons::{add_to_playlist_button, remove_from_playlist_button};
+pub use like_button::{LIKE_ROW_GROUP, like_button, toggle_liked};
+pub use playlist_buttons::{
+    add_to_playlist_button, open_playlist_popup, remove_from_playlist_button,
+    remove_track_from_playlist,
+};
 pub use queue_button::{
     add_album_to_queue_button, add_to_queue_button, append_album_to_queue, append_tracks_to_queue,
     play_replacing_queue, replace_queue_and_play,

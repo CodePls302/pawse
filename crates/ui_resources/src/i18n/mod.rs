@@ -46,6 +46,7 @@ mod sv;
 mod th;
 mod tools;
 mod tr;
+mod track_menu;
 mod tray;
 mod uk;
 mod vi;
@@ -61,6 +62,7 @@ pub use playlist_import::{PlaylistImportStrings, playlist_import_strings};
 pub use similar::{SimilarStrings, similar_strings};
 pub use spectrum::{SpectrumStrings, spectrum_strings};
 pub use tools::{ToolsStrings, tools_strings};
+pub use track_menu::{TrackMenuStrings, track_menu_strings};
 pub use tray::{TrayStrings, tray_strings};
 pub use view_menu::{ViewMenuStrings, view_menu_strings};
 

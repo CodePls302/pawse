@@ -149,6 +149,7 @@ pub struct MainView {
     _footer_sleep_timer_subscription: Subscription,
     _footer_album_subscription: Subscription,
     _footer_artist_subscription: Subscription,
+    _track_nav_subscriptions: [Subscription; 2],
     _footer_cover_subscription: Subscription,
     _cover_album_subscription: Subscription,
     _cover_artist_subscription: Subscription,
@@ -481,6 +482,31 @@ impl MainView {
             }
         });
 
+        // The track menu's Go to album / artist, from any track list or the queue.
+        let track_nav = crate::track_list::track_nav_bus(cx);
+        let track_nav_subscriptions = [
+            cx.subscribe(&track_nav, {
+                let library_view = library_view.clone();
+                move |this, _, event: &NavigateToAlbumRequested, cx| {
+                    this.close_screens();
+                    this.set_cover_mode(false, cx);
+                    library_view.update(cx, |view, cx| {
+                        view.navigate_to_album(event.album_id, cx);
+                    });
+                }
+            }),
+            cx.subscribe(&track_nav, {
+                let library_view = library_view.clone();
+                move |this, _, event: &NavigateToArtistRequested, cx| {
+                    this.close_screens();
+                    this.set_cover_mode(false, cx);
+                    library_view.update(cx, |view, cx| {
+                        view.navigate_to_artist(event.artist_id, event.track_id, cx);
+                    });
+                }
+            }),
+        ];
+
         let footer_cover_subscription = cx.subscribe_in(
             &footer,
             window,
@@ -727,6 +753,7 @@ impl MainView {
             _footer_sleep_timer_subscription: footer_sleep_timer_subscription,
             _footer_album_subscription: footer_album_subscription,
             _footer_artist_subscription: footer_artist_subscription,
+            _track_nav_subscriptions: track_nav_subscriptions,
             _footer_cover_subscription: footer_cover_subscription,
             _cover_album_subscription: cover_album_subscription,
             _cover_artist_subscription: cover_artist_subscription,
