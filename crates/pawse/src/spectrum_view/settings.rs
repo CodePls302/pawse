@@ -1,16 +1,21 @@
-use gpui::{App, ParentElement, SharedString, Styled};
+use gpui::{
+    App, AppContext, Context, Entity, ParentElement, SharedString, Styled, Subscription, div, px,
+};
 use gpui_component::{
     Selectable, Sizable,
     button::{Button, ButtonGroup},
     h_flex,
+    slider::{Slider, SliderEvent, SliderState},
+    switch::Switch,
 };
 use ui_components::cyber;
 use ui_components::settings::{SettingField, SettingGroup, SettingItem};
 use ui_resources::i18n::spectrum_strings;
 
 use crate::settings_store::{
-    SettingsStore, SpectrumFrameRate, SpectrumSmoothing, SpectrumStyle, SpectrumTilt,
-    notify_save_error,
+    SPECTRUM_BACKDROP_BLUR_MAX, SPECTRUM_BACKDROP_BLUR_MIN, SPECTRUM_BACKDROP_OPACITY_MAX,
+    SPECTRUM_BACKDROP_OPACITY_MIN, SettingsStore, SpectrumFrameRate, SpectrumSmoothing,
+    SpectrumStyle, SpectrumTilt, notify_save_error,
 };
 
 pub(crate) const STYLES: [SpectrumStyle; 7] = [
@@ -122,9 +127,72 @@ fn choice<T: Copy + PartialEq + 'static>(
     })
 }
 
-pub fn settings_group() -> SettingGroup {
+/// The backdrop's two sliders (Settings → Appearance → Spectrum). `MainView`
+/// owns them with their subscriptions, like the cover blur's sliders.
+pub struct BackdropSliders {
+    pub blur: Entity<SliderState>,
+    pub opacity: Entity<SliderState>,
+    _subscriptions: [Subscription; 4],
+}
+
+impl BackdropSliders {
+    pub fn new<V: 'static>(cx: &mut Context<V>) -> Self {
+        let (blur, blur_subs) = slider(
+            cx,
+            SPECTRUM_BACKDROP_BLUR_MIN..=SPECTRUM_BACKDROP_BLUR_MAX,
+            SettingsStore::spectrum_backdrop_blur,
+            SettingsStore::set_spectrum_backdrop_blur,
+        );
+        let (opacity, opacity_subs) = slider(
+            cx,
+            SPECTRUM_BACKDROP_OPACITY_MIN..=SPECTRUM_BACKDROP_OPACITY_MAX,
+            SettingsStore::spectrum_backdrop_opacity,
+            SettingsStore::set_spectrum_backdrop_opacity,
+        );
+        let [a, b] = blur_subs;
+        let [c, d] = opacity_subs;
+        Self {
+            blur,
+            opacity,
+            _subscriptions: [a, b, c, d],
+        }
+    }
+}
+
+fn slider<V: 'static>(
+    cx: &mut Context<V>,
+    range: std::ops::RangeInclusive<f32>,
+    read: fn(&SettingsStore) -> f32,
+    save: fn(&mut SettingsStore, f32) -> anyhow::Result<()>,
+) -> (Entity<SliderState>, [Subscription; 2]) {
+    let saved = read(cx.global::<SettingsStore>());
+    let state = cx.new(|_| {
+        SliderState::new()
+            .min(*range.start())
+            .max(*range.end())
+            .step(1.)
+            .default_value(saved)
+    });
+    let observe = cx.observe(&state, |_, _, cx| cx.notify());
+    let subscription = cx.subscribe(&state, move |_, _, event: &SliderEvent, cx| {
+        let SliderEvent::Change(value) = event else {
+            return;
+        };
+        if let Err(e) = save(cx.global_mut::<SettingsStore>(), value.start()) {
+            notify_save_error(cx, e);
+        }
+    });
+    (state, [observe, subscription])
+}
+
+pub fn settings_group(
+    backdrop_blur: Entity<SliderState>,
+    backdrop_opacity: Entity<SliderState>,
+    cx: &App,
+) -> SettingGroup {
     let s = spectrum_strings();
-    SettingGroup::new()
+    let backdrop_on = cx.global::<SettingsStore>().spectrum_backdrop();
+    let group = SettingGroup::new()
         .title(s.title.clone())
         .description(s.about.clone())
         .item(
@@ -192,5 +260,53 @@ pub fn settings_group() -> SettingGroup {
                 }),
             )
             .description(s.frame_rate_desc.clone()),
+        )
+        .item(
+            SettingItem::new(
+                s.backdrop.clone(),
+                SettingField::render(|_window, cx: &mut App| {
+                    let enabled = cx.global::<SettingsStore>().spectrum_backdrop();
+                    h_flex().items_center().justify_end().child(
+                        Switch::new("spectrum-backdrop-toggle")
+                            .checked(enabled)
+                            .on_click(|on, _, cx| {
+                                if let Err(e) =
+                                    cx.global_mut::<SettingsStore>().set_spectrum_backdrop(*on)
+                                {
+                                    notify_save_error(cx, e);
+                                }
+                            }),
+                    )
+                }),
+            )
+            .description(s.backdrop_desc.clone()),
+        );
+    if !backdrop_on {
+        return group;
+    }
+    group
+        .item(
+            SettingItem::new(
+                s.backdrop_blur.clone(),
+                SettingField::render(move |_window, _cx: &mut App| {
+                    h_flex()
+                        .items_center()
+                        .justify_end()
+                        .child(div().w(px(160.)).child(Slider::new(&backdrop_blur)))
+                }),
+            )
+            .description(s.backdrop_blur_desc.clone()),
+        )
+        .item(
+            SettingItem::new(
+                s.backdrop_opacity.clone(),
+                SettingField::render(move |_window, _cx: &mut App| {
+                    h_flex()
+                        .items_center()
+                        .justify_end()
+                        .child(div().w(px(160.)).child(Slider::new(&backdrop_opacity)))
+                }),
+            )
+            .description(s.backdrop_opacity_desc.clone()),
         )
 }

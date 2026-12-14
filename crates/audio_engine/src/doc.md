@@ -2,8 +2,8 @@
 
 The playback engine: one `audio-engine` thread owns the decoder, feeds an `EngineOutput`,
 is driven by `Command`s and reports `EngineEvent`s. It does fades, seeking, cue-track
-ranges, gapless hand-over, streamed sources, the normalization and equalizer passes and the
-idle release of the output.
+ranges, gapless hand-over, crossfade, streamed sources, the normalization and equalizer passes
+and the idle release of the output.
 
 Not here: decoding (`audio_decoder/src/doc.md`), devices, modes and the ring buffer
 (`audio_output/src/doc.md`), the filters (`equalizer/src/doc.md`), the meter and the gain
@@ -14,13 +14,17 @@ and when — `PlaybackOpener`, `Player`, the AirPlay and cast targets (`pawse/sr
 ## Files
 
 - `engine.rs` — `AudioEngine` (the handle) and `AudioEngineLoop` (the thread): commands,
-  fades, seeking, release deadline.
+  fades, seeking, release deadline, arming and starting a crossfade.
+- `crossfade.rs` — the crossfade's pure half: the equal-power curve (`gains`), the fade
+  length rule (`fade_length`), which formats mix (`can_mix`), the frame-by-frame mix
+  (`Ramp`), and the fading-out track (`Outgoing`, `Mixing`); `trim_to` / `frames_until`
+  (the cue cut both tracks use).
 - `stream.rs` — `StreamingSource` (a decoder on its own thread for network sources) and the
   `Source` enum the loop polls (local `Decoder` or stream).
 - `engine_manager.rs` — `EngineManager`, the GPUI-side handle: pumps engine events into a
   channel the UI reads and mirrors the control calls. The app reaches it through
   `pawse::cast::Player`.
-- `types.rs` — `Command`, `EngineEvent`, `StreamTrack`, `TrackLoudness`.
+- `types.rs` — `Command`, `EngineEvent`, `StreamTrack`, `TrackLoudness`, `CrossfadeTrack`.
 - `lib.rs` — re-exports `MediaStream`, `Superseded` and `can_stream` from `audio_decoder`.
 - `test/main.rs` — manual smoke binary.
 
@@ -188,6 +192,48 @@ not when it is heard: the buffer still holds the tail. The app answers `TrackEnd
 - Not gapless: a track in another format (`Output::write` rebuilds the stream with a new
   buffer and the old tail goes with it) and a remote track that is not cached (`Prepare`
   clears the output and pauses while it downloads).
+
+## Crossfade
+
+The end of a track fades out while the next one fades in. The app decides whether and with
+what (`pawse/src/crossfade.rs`); the engine only mixes what it was armed with.
+
+- `Command::ArmCrossfade(Some(track))` arms the next track: a local path (a cached server
+  track is one too, through the resolver), never a stream. `handle_arm` opens the decoder on
+  the engine thread right away (as a gapless `SetLocalTrack` would) and refuses quietly — the
+  hand-over stays gapless — when there is no current track or its end is unknown, the file
+  does not open, the formats differ (`can_mix`: rate, channels and bit depth, since
+  `Output::write` rebuilds the stream on any of them; nothing decoded from DSD), or the fade
+  comes out under `MIN_FADE` (500 ms) after `fade_length` caps it at a third of the shorter
+  track. `None` disarms. Arming never consumes `ended_naturally`: it is handled before
+  `handle_command` takes the flag.
+- Start: before decoding the next batch, `maybe_begin_crossfade` starts once the current
+  track is within the fade of its end (`track_end`, or the file's duration), while playing
+  and not during a pause or seek fade-out. Armed so late that less than `MIN_FADE` is left
+  (or a seek landed there), the arm is dropped and the track ends gapless. The current
+  source and its `GainStage` become the `Outgoing`; the armed source is installed like any
+  track (fresh `GainStage`, cue seek, `track_end`), and the ramp is `min(fade, remaining)`,
+  so the outgoing track is used up exactly when the ramp ends.
+- Events: `CrossfadeStarted { id }` (the armed `CrossfadeTrack::id`, so the app knows which
+  arm really started even if a later `ArmCrossfade` was already on its way), then the new track's `Loaded`, `PositionChanged(0)` and
+  `Playing`. The old track gets no `TrackEnded`; positions from then on are the new track's.
+- Chain per batch: the incoming batch is trimmed and normalized with its own gain, the
+  outgoing is decoded, trimmed at its own cue end and normalized with its own gain
+  (`Outgoing::fill`), the two are mixed in f32 (`Ramp::mix`, equal power: out `cos`, in
+  `sin`), and the equalizer runs once on the mix — one filter state, no jump when the fade
+  ends. Mixed batches carry the incoming's metadata, which equals the outgoing's.
+- The ramp counts frames, not time, so a pause (the output fade covers both tracks) and the
+  kept partial batch resume the same mix to the sample. An outgoing track that ends early
+  (an estimated duration) leaves the incoming fading in alone; an outgoing stream with
+  nothing buffered leaves a gap in the tail rather than waiting.
+- Dropped (`drop_crossfade`: arm and mix) by every track change — `SetLocalTrack`,
+  `SetStreamTrack`, `Prepare` (all through `reset_track_state`), `Stop`, `Fail`, a failed
+  decode and the end of the track. A seek drops only the mix (`do_seek`): it lands in the
+  incoming track and the outgoing one is not heard again; behind a seek fade the jump to unity
+  is covered by the fade.
+- Tests: `crossfade.rs` covers the curve, the length rule, the format rule and the mix of two
+  lengths; `engine.rs` runs whole crossfades over generated WAVs (overlap and continuity, own
+  gains, disarm and a format mismatch, seek, skip and pause during the fade).
 
 ## Decisions
 

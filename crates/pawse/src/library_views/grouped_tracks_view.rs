@@ -21,15 +21,18 @@ use crate::artist_card::{ArtistCards, Card, HEADER_HEIGHT, card_header};
 use crate::cover_art_cache::CoverArtCache;
 use crate::theme_colors::Colors;
 use crate::track_list::{
-    LIKE_ROW_GROUP, RowButtonColors, TrackRowBase, add_to_playlist_button, add_to_queue_button,
-    append_album_to_queue, append_tracks_to_queue, fmt_track_num, like_button, track_duration,
+    LIKE_ROW_GROUP, MenuPlace, RowButtonColors, TrackMenu, TrackRowBase, add_to_playlist_button,
+    add_to_queue_button, append_album_to_queue, append_tracks_to_queue, fmt_track_num, like_button,
+    track_context_menu, track_duration, view_action,
 };
 use nucleo_matcher::{Config, Matcher};
 use ui_components::cover_thumb::cover_thumb;
 
 use crate::fuzzy::fuzzy_scored;
 use crate::library_service::{LibraryEvent, LibraryService};
-use crate::library_views::track_row::{TITLE_MIN_WIDTH, artist_column, guest_credits};
+use crate::library_views::track_row::{
+    GUEST_SHARE, TITLE_MIN_WIDTH, TITLE_SHARE, artist_column, guest_credits,
+};
 use crate::localization::{LangChanged, tr};
 use crate::now_playing::{NavigateToAlbumRequested, NavigateToArtistRequested};
 use crate::services::Services;
@@ -1120,8 +1123,29 @@ fn artist_track_row(
     let current_title_color = is_current
         .then(|| crate::track_list::current_title_color(cx))
         .flatten();
+    let menu = TrackMenu {
+        track: track_for_queue.clone(),
+        liked: track.base.liked,
+        place: MenuPlace::Library {
+            album_page: false,
+            page_artist: match view.scope {
+                Scope::Artist { id, .. } => Some(id),
+                Scope::Genre { .. } => None,
+            },
+        },
+        play: view_action(cx.weak_entity(), move |this, window, cx| {
+            crate::track_list::play_replacing_queue(
+                this.tracks_all.clone(),
+                global_ix,
+                crate::playback_queue::QueueSource::Unknown,
+                window,
+                cx,
+            );
+        }),
+        remove_from_queue: None,
+    };
 
-    h_flex()
+    let row_el = h_flex()
         .group(LIKE_ROW_GROUP)
         .w_full()
         .h(px(TRACK_ROW_HEIGHT))
@@ -1139,6 +1163,7 @@ fn artist_track_row(
         .child(
             div()
                 .flex_1()
+                .flex_grow(TITLE_SHARE)
                 .min_w(px(0.))
                 .when(has_credits, |d| d.min_w(rems(TITLE_MIN_WIDTH)))
                 .overflow_hidden()
@@ -1148,7 +1173,12 @@ fn artist_track_row(
                 .child(track.base.title.clone()),
         )
         .when(has_credits, |el| {
-            el.child(artist_column(track_id, &track.credit, p.muted_fg))
+            el.child(artist_column(
+                track_id,
+                &track.credit,
+                GUEST_SHARE,
+                p.muted_fg,
+            ))
         })
         .when(p.tag_editor_enabled && track.base.local, |el| {
             el.child(crate::track_list::edit_tags_button(
@@ -1173,8 +1203,8 @@ fn artist_track_row(
                 window,
                 cx,
             );
-        }))
-        .into_any_element()
+        }));
+    track_context_menu(row_el, menu).into_any_element()
 }
 
 fn page_header(

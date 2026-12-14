@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use audio_common::ReplayGain;
-use audio_engine::{Command, StreamTrack, StreamingSource, TrackLoudness};
+use audio_engine::{Command, CrossfadeTrack, StreamTrack, StreamingSource, TrackLoudness};
 use music_library::Track;
 use music_library::remote::{self, Location};
 
@@ -112,14 +112,37 @@ impl PlaybackOpener {
         self.supersede();
     }
 
+    /// The engine's crossfade arm for `track`, when it can be opened at once (a
+    /// local file or a cached copy); `None` otherwise, and the hand-over stays
+    /// gapless. A stream is never armed: the engine thread must not open one.
+    pub fn crossfade_track(&self, track: &TrackRequest, fade: Duration) -> Option<CrossfadeTrack> {
+        let path = PathBuf::from(&track.path);
+        self.is_ready(&path).then(|| CrossfadeTrack {
+            id: track.id,
+            path,
+            start_offset: offset(track.start_offset_ms),
+            track_duration: track.duration,
+            loudness: self.loudness(track, &track.path, track.start_offset_ms),
+            fade,
+        })
+    }
+
+    pub fn arm_crossfade(&self, track: Option<CrossfadeTrack>) {
+        (self.sink)(Command::ArmCrossfade(track));
+    }
+
+    fn is_ready(&self, path: &Path) -> bool {
+        match remote::location(&path.to_string_lossy()) {
+            Location::File(file) => file.exists(),
+            Location::Remote(_) => self.backend.cached(path).is_some(),
+            Location::Invalid => false,
+        }
+    }
+
     pub fn start(&self, track: &TrackRequest, after: AfterLoad) {
         let generation = self.supersede();
         let path = PathBuf::from(&track.path);
-        let ready = match remote::location(&track.path) {
-            Location::File(file) => file.exists(),
-            Location::Remote(_) => self.backend.cached(&path).is_some(),
-            Location::Invalid => false,
-        };
+        let ready = self.is_ready(&path);
         let loudness = self.loudness(track, &track.path, track.start_offset_ms);
         let estimate = after == AfterLoad::Play && self.backend.wants_estimate(track);
         if ready && !estimate {

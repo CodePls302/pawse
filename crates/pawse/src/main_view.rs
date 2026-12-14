@@ -45,6 +45,8 @@ use crate::queue_view::QueueView;
 use crate::scrobble_settings::{ScrobbleInputs, ScrobbleUiState};
 use crate::settings_store::{BlurBackground, SettingsStore, ui_scale};
 use crate::settings_view::SettingsSliders;
+use crate::spectrum_view::backdrop::SpectrumBackdrop;
+use crate::spectrum_view::mini::{MiniSlot, MiniSpectrumOverlay};
 use crate::theme_colors::Colors;
 use ui_components::cyber;
 
@@ -106,6 +108,8 @@ pub struct MainView {
     cover_mode_view: Entity<CoverModeView>,
     os_fullscreen: bool,
     cover_backdrop: Entity<CoverBackdrop>,
+    spectrum_backdrop: Entity<SpectrumBackdrop>,
+    mini_overlay: Entity<MiniSpectrumOverlay>,
     cover_volume: Entity<CoverVolume>,
     _cover_skin: Entity<CoverSkin>,
     show_queue: bool,
@@ -127,6 +131,7 @@ pub struct MainView {
     _blur_interface_opacity_slider: Entity<SliderState>,
     _blur_interface_opacity_slider_observe: Subscription,
     _blur_interface_opacity_slider_subscription: Subscription,
+    _backdrop_sliders: crate::spectrum_view::settings::BackdropSliders,
     settings_screen: Entity<crate::settings_view::SettingsScreen>,
     _screens_observe: Subscription,
     search_input: Entity<InputState>,
@@ -149,6 +154,7 @@ pub struct MainView {
     _footer_sleep_timer_subscription: Subscription,
     _footer_album_subscription: Subscription,
     _footer_artist_subscription: Subscription,
+    _track_nav_subscriptions: [Subscription; 2],
     _footer_cover_subscription: Subscription,
     _cover_album_subscription: Subscription,
     _cover_artist_subscription: Subscription,
@@ -173,7 +179,8 @@ pub struct MainView {
 
 impl MainView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let library_view = cx.new(|cx| LibraryView::new(window, cx));
+        let mini_slot = MiniSlot::default();
+        let library_view = cx.new(|cx| LibraryView::new(mini_slot.clone(), window, cx));
         let view_menu_tab = library_view.read(cx).view_menu_tab();
 
         let library_subscription = cx.subscribe_in(
@@ -308,6 +315,10 @@ impl MainView {
             },
         );
 
+        let backdrop_sliders = crate::spectrum_view::settings::BackdropSliders::new(cx);
+        let backdrop_blur_slider = backdrop_sliders.blur.clone();
+        let backdrop_opacity_slider = backdrop_sliders.opacity.clone();
+
         let remote_port_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(cx.global::<SettingsStore>().remote_port().to_string())
@@ -401,6 +412,8 @@ impl MainView {
             let lyrics_slider = lyrics_slider.clone();
             let blur_intensity_slider = blur_intensity_slider.clone();
             let blur_interface_opacity_slider = blur_interface_opacity_slider.clone();
+            let backdrop_blur_slider = backdrop_blur_slider.clone();
+            let backdrop_opacity_slider = backdrop_opacity_slider.clone();
             let remote_port_input = remote_port_input.clone();
             let scrobble_ui = scrobble_ui.clone();
             let scrobble_inputs = scrobble_inputs.clone();
@@ -412,6 +425,8 @@ impl MainView {
                         lyrics: lyrics_slider.clone(),
                         blur_intensity: blur_intensity_slider.clone(),
                         blur_interface_opacity: blur_interface_opacity_slider.clone(),
+                        backdrop_blur: backdrop_blur_slider.clone(),
+                        backdrop_opacity: backdrop_opacity_slider.clone(),
                     },
                     remote_port_input.clone(),
                     scrobble_ui.clone(),
@@ -431,6 +446,8 @@ impl MainView {
                 lyrics: lyrics_slider.clone(),
                 blur_intensity: blur_intensity_slider.clone(),
                 blur_interface_opacity: blur_interface_opacity_slider.clone(),
+                backdrop_blur: backdrop_blur_slider.clone(),
+                backdrop_opacity: backdrop_opacity_slider.clone(),
             },
             remote_port_input.clone(),
             scrobble_ui.clone(),
@@ -482,6 +499,31 @@ impl MainView {
             }
         });
 
+        // The track menu's Go to album / artist, from any track list or the queue.
+        let track_nav = crate::track_list::track_nav_bus(cx);
+        let track_nav_subscriptions = [
+            cx.subscribe(&track_nav, {
+                let library_view = library_view.clone();
+                move |this, _, event: &NavigateToAlbumRequested, cx| {
+                    this.close_screens();
+                    this.set_cover_mode(false, cx);
+                    library_view.update(cx, |view, cx| {
+                        view.navigate_to_album(event.album_id, cx);
+                    });
+                }
+            }),
+            cx.subscribe(&track_nav, {
+                let library_view = library_view.clone();
+                move |this, _, event: &NavigateToArtistRequested, cx| {
+                    this.close_screens();
+                    this.set_cover_mode(false, cx);
+                    library_view.update(cx, |view, cx| {
+                        view.navigate_to_artist(event.artist_id, event.track_id, cx);
+                    });
+                }
+            }),
+        ];
+
         let footer_cover_subscription = cx.subscribe_in(
             &footer,
             window,
@@ -528,6 +570,9 @@ impl MainView {
         });
         let cover_backdrop = cx.new(CoverBackdrop::new);
         let cover_backdrop_observe = cx.observe(&cover_backdrop, |_, _, cx| cx.notify());
+        let spectrum_feed = cover_mode_view.read(cx).spectrum().clone();
+        let spectrum_backdrop = cx.new(|cx| SpectrumBackdrop::new(spectrum_feed.clone(), cx));
+        let mini_overlay = cx.new(|cx| MiniSpectrumOverlay::new(spectrum_feed, mini_slot, cx));
         let cover_skin = crate::cover_skin::shared(cx);
 
         let cover_observe_subscription =
@@ -556,6 +601,8 @@ impl MainView {
             let lyrics_slider = lyrics_slider.clone();
             let blur_intensity_slider = blur_intensity_slider.clone();
             let blur_interface_opacity_slider = blur_interface_opacity_slider.clone();
+            let backdrop_blur_slider = backdrop_blur_slider.clone();
+            let backdrop_opacity_slider = backdrop_opacity_slider.clone();
             let remote_port_input = remote_port_input.clone();
             let scrobble_ui = scrobble_ui.clone();
             let scrobble_inputs = scrobble_inputs.clone();
@@ -585,6 +632,8 @@ impl MainView {
                         lyrics: lyrics_slider.clone(),
                         blur_intensity: blur_intensity_slider.clone(),
                         blur_interface_opacity: blur_interface_opacity_slider.clone(),
+                        backdrop_blur: backdrop_blur_slider.clone(),
+                        backdrop_opacity: backdrop_opacity_slider.clone(),
                     },
                     remote_port_input.clone(),
                     scrobble_ui.clone(),
@@ -679,6 +728,8 @@ impl MainView {
             cover_mode_view,
             os_fullscreen: false,
             cover_backdrop,
+            spectrum_backdrop,
+            mini_overlay,
             cover_volume,
             _cover_skin: cover_skin,
             show_queue: false,
@@ -700,6 +751,7 @@ impl MainView {
             _blur_interface_opacity_slider: blur_interface_opacity_slider,
             _blur_interface_opacity_slider_observe: blur_interface_opacity_slider_observe,
             _blur_interface_opacity_slider_subscription: blur_interface_opacity_slider_subscription,
+            _backdrop_sliders: backdrop_sliders,
             settings_screen: cx.new(|_| crate::settings_view::SettingsScreen::new(settings_pages)),
             _screens_observe: cx.observe_self(|this, cx| {
                 if this.show_settings {
@@ -728,6 +780,7 @@ impl MainView {
             _footer_sleep_timer_subscription: footer_sleep_timer_subscription,
             _footer_album_subscription: footer_album_subscription,
             _footer_artist_subscription: footer_artist_subscription,
+            _track_nav_subscriptions: track_nav_subscriptions,
             _footer_cover_subscription: footer_cover_subscription,
             _cover_album_subscription: cover_album_subscription,
             _cover_artist_subscription: cover_artist_subscription,
@@ -1010,18 +1063,32 @@ impl Render for MainView {
         let backdrop = (!show_screen && (cover_mode || blur == BlurBackground::AllViews))
             .then(|| self.cover_backdrop.read(cx).frame())
             .flatten();
-        let has_backdrop = backdrop.is_some();
+        // the spectrum behind everything, except where Cover view shows it
+        let spectrum_backdrop = {
+            let settings = cx.global::<SettingsStore>();
+            settings.spectrum_backdrop()
+                && !cx.reduce_motion()
+                && !(cover_mode && settings.spectrum_visible())
+        };
+        self.spectrum_backdrop
+            .update(cx, |layer, cx| layer.set_shown(spectrum_backdrop, cx));
+        let show_library = !cover_mode && !show_screen;
+        self.mini_overlay
+            .update(cx, |overlay, cx| overlay.set_host_visible(show_library, cx));
+        let spectrum_presence = self.spectrum_backdrop.read(cx).presence();
+        let has_backdrop = backdrop.is_some() || spectrum_presence > 0.;
         if backdrop.as_ref().is_some_and(|frame| frame.progress < 1.) {
             window.request_animation_frame();
         }
         let veil_content = has_backdrop && !cover_mode;
-        cover_backdrop::set_active(
-            backdrop
-                .as_ref()
-                .map_or(0., cover_backdrop::Backdrop::presence),
-            cx,
-        );
-        let veil = cover_backdrop::veil_factor(cx);
+        let cover_presence = backdrop
+            .as_ref()
+            .map_or(0., cover_backdrop::Backdrop::presence);
+        // Only the blurred cover-art backdrop publishes to the global popover
+        // veil, so popups and dropdowns stay crisp and opaque over the spectrum
+        // backdrop.
+        cover_backdrop::set_active(cover_presence, cx);
+        let veil = cover_backdrop::veil_for(cover_presence.max(spectrum_presence), cx);
         let stage = stage::Stage::new(
             cover_mode,
             self.cover_mode_view.read(cx),
@@ -1163,6 +1230,7 @@ impl Render for MainView {
             .when_some(backdrop, |d, frame| {
                 d.child(cover_backdrop::layers(frame, background))
             })
+            .child(self.spectrum_backdrop.clone())
             .children((self.show_queue || self.queue_closing).then(|| {
                 sliding(
                     div().absolute().top_0().right_0().h(px(bar_height)).when(
@@ -1191,7 +1259,7 @@ impl Render for MainView {
                     .when(!cover_mode && !self.show_queue && !self.show_lyrics, |d| {
                         d.mr_4()
                     })
-                    .when(cover_mode, |d| d.relative())
+                    .when(cover_mode || show_library, |d| d.relative())
                     .when_some(area_strip, |d, strip| d.child(strip.layer()))
                     .child(if cover_mode {
                         self.cover_mode_view.clone().into_any_element()
@@ -1202,6 +1270,7 @@ impl Render for MainView {
                     } else {
                         crate::view_cache::full(&self.library_view)
                     })
+                    .when(show_library, |d| d.child(self.mini_overlay.clone()))
                     .when(
                         cover_mode
                             && (chrome_visible || controls_t > 0. || self.spectrum_menu_open),
@@ -1458,7 +1527,7 @@ fn resize_handle(id: &'static str) -> gpui::Stateful<gpui::Div> {
         .cursor(gpui::CursorStyle::ResizeLeftRight)
 }
 
-/// Opens the quick spectrum menu (style, colour, height, smoothing).
+/// Opens the quick spectrum menu (style, colour, height, smoothing, backdrop).
 fn cover_spectrum_menu_button(
     open: bool,
     colors: TabColors,

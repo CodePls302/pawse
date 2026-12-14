@@ -470,3 +470,56 @@ fn a_cue_track_and_a_stream_get_the_right_tag_rule() {
     opener.start(&cue, AfterLoad::Stay);
     assert!(!loudness_of(&next(&rx)).tags);
 }
+
+#[test]
+fn only_a_track_that_opens_at_once_is_armed_for_a_crossfade() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.flac");
+    std::fs::write(&file, b"x").unwrap();
+    let cached = locator(3, "k", "flac");
+    let streamed = locator(3, "s", "flac");
+    let (opener, rx) = with_backend(Fake {
+        cached: HashSet::from([PathBuf::from(&cached)]),
+        known: HashMap::from([(
+            2,
+            ReplayGain {
+                gain_db: -4.0,
+                peak: None,
+            },
+        )]),
+        ..Default::default()
+    });
+    let fade = Duration::from_secs(6);
+
+    let mut cue = request(1, &file.to_string_lossy());
+    cue.start_offset_ms = 1500;
+    cue.is_cue = true;
+    let armed = opener.crossfade_track(&cue, fade).expect("a local file");
+    assert_eq!(armed.path, file);
+    assert_eq!(armed.start_offset, Some(Duration::from_millis(1500)));
+    assert_eq!(armed.fade, fade);
+    assert!(
+        !armed.loudness.tags,
+        "a cue segment never takes the file's tags"
+    );
+
+    let armed = opener
+        .crossfade_track(&request(2, &cached), fade)
+        .expect("cached");
+    assert_eq!(armed.loudness.known.map(|g| g.gain_db), Some(-4.0));
+
+    assert!(
+        opener
+            .crossfade_track(&request(3, &streamed), fade)
+            .is_none()
+    );
+    assert!(
+        opener
+            .crossfade_track(&request(4, "/gone/a.flac"), fade)
+            .is_none()
+    );
+    assert_quiet(&rx);
+
+    opener.arm_crossfade(None);
+    assert!(matches!(next(&rx), Command::ArmCrossfade(None)));
+}

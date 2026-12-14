@@ -20,6 +20,7 @@ use crate::now_playing::{NavigateToAlbumRequested, NavigateToArtistRequested};
 use crate::playback_queue::QueueSource;
 use crate::services::Services;
 use crate::settings_store::SettingsStore;
+use crate::spectrum_view::mini::MiniSlot;
 use music_library::ArtistGrouping;
 
 #[derive(Clone, Debug)]
@@ -136,6 +137,7 @@ pub struct LibraryView {
     genres: Option<GenresRoot>,
     liked_view: Entity<LikedView>,
     playlists_view: Entity<PlaylistsView>,
+    mini_slot: MiniSlot,
     _album_subscription: Subscription,
     _artist_subscription: Subscription,
     _playlist_subscription: Subscription,
@@ -146,7 +148,7 @@ pub struct LibraryView {
 }
 
 impl LibraryView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(mini_slot: MiniSlot, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let albums_view = cx.new(|cx| AlbumsView::new(window, cx));
         let artists_view = cx.new(|cx| ArtistsView::new(window, cx));
         let liked_view = cx.new(|cx| LikedView::new(window, cx));
@@ -212,6 +214,7 @@ impl LibraryView {
             genres: None,
             liked_view,
             playlists_view,
+            mini_slot,
             _album_subscription: album_subscription,
             _artist_subscription: artist_subscription,
             _playlist_subscription: playlist_subscription,
@@ -461,11 +464,13 @@ impl LibraryView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mini_slot = self.mini_slot.clone();
         let view = cx.new(|cx| {
             PlaylistTracksView::new(
                 playlist.name.clone().into(),
                 QueueSource::Playlist(playlist.id),
                 playlist.file_path.is_none(),
+                mini_slot,
                 window,
                 cx,
             )
@@ -479,11 +484,13 @@ impl LibraryView {
     }
 
     fn show_all_tracks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mini_slot = self.mini_slot.clone();
         let view = cx.new(|cx| {
             PlaylistTracksView::new(
                 tr().all_tracks.clone(),
                 QueueSource::AllTracks,
                 false,
+                mini_slot,
                 window,
                 cx,
             )
@@ -521,30 +528,40 @@ impl EventEmitter<LibraryViewEvent> for LibraryView {}
 
 impl Render for LibraryView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().relative().size_full().child(match self.stack.last() {
-            Some(NavEntry::Root(LibraryRootTab::Albums)) => {
-                v_flex().size_full().child(self.albums_view.clone())
-            }
-            Some(NavEntry::Root(LibraryRootTab::Artists)) => {
-                v_flex().size_full().child(self.artists_view.clone())
-            }
-            Some(NavEntry::Root(LibraryRootTab::Genres)) => match &self.genres {
-                Some(genres) => v_flex().size_full().child(genres.view.clone()),
+        div()
+            .relative()
+            .size_full()
+            .child(crate::spectrum_view::mini::clear_on_prepaint(
+                self.mini_slot.clone(),
+            ))
+            .child(match self.stack.last() {
+                Some(NavEntry::Root(LibraryRootTab::Albums)) => {
+                    v_flex().size_full().child(self.albums_view.clone())
+                }
+                Some(NavEntry::Root(LibraryRootTab::Artists)) => {
+                    v_flex().size_full().child(self.artists_view.clone())
+                }
+                Some(NavEntry::Root(LibraryRootTab::Genres)) => match &self.genres {
+                    Some(genres) => v_flex().size_full().child(genres.view.clone()),
+                    None => v_flex().size_full(),
+                },
+                Some(NavEntry::Root(LibraryRootTab::Liked)) => {
+                    v_flex().size_full().child(self.liked_view.clone())
+                }
+                Some(NavEntry::Root(LibraryRootTab::Playlists)) => {
+                    v_flex().size_full().child(self.playlists_view.clone())
+                }
+                Some(NavEntry::AlbumTracks { view, .. }) => {
+                    v_flex().size_full().child(view.clone())
+                }
+                Some(NavEntry::ArtistTracks { view, .. } | NavEntry::GenreTracks { view, .. }) => {
+                    v_flex().size_full().child(view.clone())
+                }
+                Some(NavEntry::PlaylistTracks { view, .. }) => {
+                    v_flex().size_full().child(view.clone())
+                }
                 None => v_flex().size_full(),
-            },
-            Some(NavEntry::Root(LibraryRootTab::Liked)) => {
-                v_flex().size_full().child(self.liked_view.clone())
-            }
-            Some(NavEntry::Root(LibraryRootTab::Playlists)) => {
-                v_flex().size_full().child(self.playlists_view.clone())
-            }
-            Some(NavEntry::AlbumTracks { view, .. }) => v_flex().size_full().child(view.clone()),
-            Some(NavEntry::ArtistTracks { view, .. } | NavEntry::GenreTracks { view, .. }) => {
-                v_flex().size_full().child(view.clone())
-            }
-            Some(NavEntry::PlaylistTracks { view, .. }) => v_flex().size_full().child(view.clone()),
-            None => v_flex().size_full(),
-        })
+            })
     }
 }
 
