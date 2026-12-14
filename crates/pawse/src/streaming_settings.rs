@@ -198,8 +198,33 @@ fn youtube_import_error(
     error: youtube_music::Error,
     browser: Option<youtube_music::Browser>,
 ) -> SharedString {
+    let chromium = browser.filter(|browser| browser.is_chromium());
     match error {
+        // Chrome 127+ on Windows encrypts cookies with a key only Chrome can
+        // use, so yt-dlp reads the rows but cannot decrypt them: no sign-in.
+        youtube_music::Error::Auth if cfg!(windows) && chromium.is_some() => format!(
+            "Could not read a YouTube sign-in from {name}. On Windows, {name} encrypts its cookies so other apps can't use them. Import from a Firefox-based browser (Firefox, Floorp, Zen…), or paste the Cookie header below.",
+            name = chromium.map_or("", |b| b.title()),
+        )
+        .into(),
         youtube_music::Error::Auth => streaming_strings().youtube_not_signed_in.clone(),
+        youtube_music::Error::Server(message)
+            if chromium.is_some()
+                && message.to_ascii_lowercase().contains("could not copy") =>
+        {
+            let name = chromium.map_or("", |b| b.title());
+            let mut text = format!(
+                "{name} keeps its cookies locked while it is open. Quit {name} completely (including from the system tray) and try again"
+            );
+            if cfg!(windows) {
+                text.push_str(&format!(
+                    ". On Windows, newer {name} versions also encrypt cookies so other apps can't read them; if it still fails, import from a Firefox-based browser or paste the Cookie header below."
+                ));
+            } else {
+                text.push_str(", or paste the Cookie header below.");
+            }
+            text.into()
+        }
         youtube_music::Error::Server(message)
             if browser == Some(youtube_music::Browser::Safari)
                 && (message.to_ascii_lowercase().contains("operation not permitted")

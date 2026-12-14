@@ -467,3 +467,19 @@ fn play_and_view_counts_are_not_mistaken_for_unlinked_artists() {
     assert_eq!(tracks.len(), 1);
     assert_eq!(tracks[0].artists, vec!["Actual Artist"]);
 }
+
+#[test]
+fn browser_cookie_sources() {
+    use crate::Browser;
+    let all = Browser::all();
+    assert!(all.contains(&Browser::Chrome) && all.contains(&Browser::Firefox));
+    assert_eq!(Browser::Chrome.cookie_source().unwrap(), "chrome");
+    assert_eq!(Browser::Firefox.cookie_source().unwrap(), "firefox");
+    assert!(Browser::Edge.is_chromium() && !Browser::Floorp.is_chromium());
+    if all.contains(&Browser::Floorp) {
+        let source = Browser::Floorp.cookie_source().unwrap();
+        assert!(source.to_string_lossy().starts_with("firefox:"));
+    } else {
+        assert!(Browser::Floorp.cookie_source().is_err());
+    }
+}

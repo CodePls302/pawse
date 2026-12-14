@@ -30,6 +30,10 @@ pub enum Browser {
     Chrome,
     Safari,
     Firefox,
+    Floorp,
+    Zen,
+    LibreWolf,
+    Waterfox,
     Edge,
     Brave,
     Chromium,
@@ -38,31 +42,42 @@ pub enum Browser {
 }
 
 impl Browser {
-    pub fn all() -> &'static [Browser] {
+    /// The browsers offered for cookie import on this platform. Firefox forks
+    /// are listed only when their profile folder exists, since yt-dlp has no
+    /// name for them and is pointed at that folder instead.
+    pub fn all() -> Vec<Browser> {
         #[cfg(target_os = "macos")]
-        {
-            &[
-                Browser::Chrome,
-                Browser::Safari,
-                Browser::Firefox,
-                Browser::Edge,
-                Browser::Brave,
-                Browser::Opera,
-                Browser::Vivaldi,
-            ]
-        }
+        let candidates = [
+            Browser::Chrome,
+            Browser::Safari,
+            Browser::Firefox,
+            Browser::Floorp,
+            Browser::Zen,
+            Browser::LibreWolf,
+            Browser::Waterfox,
+            Browser::Edge,
+            Browser::Brave,
+            Browser::Opera,
+            Browser::Vivaldi,
+        ];
         #[cfg(not(target_os = "macos"))]
-        {
-            &[
-                Browser::Chrome,
-                Browser::Firefox,
-                Browser::Edge,
-                Browser::Brave,
-                Browser::Chromium,
-                Browser::Opera,
-                Browser::Vivaldi,
-            ]
-        }
+        let candidates = [
+            Browser::Chrome,
+            Browser::Firefox,
+            Browser::Floorp,
+            Browser::Zen,
+            Browser::LibreWolf,
+            Browser::Waterfox,
+            Browser::Edge,
+            Browser::Brave,
+            Browser::Chromium,
+            Browser::Opera,
+            Browser::Vivaldi,
+        ];
+        candidates
+            .into_iter()
+            .filter(|browser| browser.fork_folder().is_none() || browser.profile_root().is_some())
+            .collect()
     }
 
     pub fn as_str(self) -> &'static str {
@@ -70,6 +85,10 @@ impl Browser {
             Browser::Chrome => "chrome",
             Browser::Safari => "safari",
             Browser::Firefox => "firefox",
+            Browser::Floorp => "floorp",
+            Browser::Zen => "zen",
+            Browser::LibreWolf => "librewolf",
+            Browser::Waterfox => "waterfox",
             Browser::Edge => "edge",
             Browser::Brave => "brave",
             Browser::Chromium => "chromium",
@@ -83,12 +102,67 @@ impl Browser {
             Browser::Chrome => "Chrome",
             Browser::Safari => "Safari",
             Browser::Firefox => "Firefox",
+            Browser::Floorp => "Floorp",
+            Browser::Zen => "Zen",
+            Browser::LibreWolf => "LibreWolf",
+            Browser::Waterfox => "Waterfox",
             Browser::Edge => "Edge",
             Browser::Brave => "Brave",
             Browser::Chromium => "Chromium",
             Browser::Opera => "Opera",
             Browser::Vivaldi => "Vivaldi",
         }
+    }
+
+    /// Chromium-based browsers, whose cookie store is locked while the browser
+    /// runs and, for Chrome on Windows, encrypted so only Chrome can read it.
+    pub fn is_chromium(self) -> bool {
+        matches!(
+            self,
+            Browser::Chrome
+                | Browser::Edge
+                | Browser::Brave
+                | Browser::Chromium
+                | Browser::Opera
+                | Browser::Vivaldi
+        )
+    }
+
+    /// Folder names of a Firefox fork's data directory: the one under the
+    /// platform config dir (Windows, macOS) and the dot-folder in home (Linux).
+    fn fork_folder(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Browser::Floorp => Some(("Floorp", ".floorp")),
+            Browser::Zen => Some(("zen", ".zen")),
+            Browser::LibreWolf => Some(("librewolf", ".librewolf")),
+            Browser::Waterfox => Some(("Waterfox", ".waterfox")),
+            _ => None,
+        }
+    }
+
+    /// Where a Firefox fork keeps its profiles, if it is installed.
+    fn profile_root(self) -> Option<PathBuf> {
+        let (config_name, home_name) = self.fork_folder()?;
+        let root = if cfg!(any(target_os = "windows", target_os = "macos")) {
+            dirs::config_dir()?.join(config_name)
+        } else {
+            dirs::home_dir()?.join(home_name)
+        };
+        root.is_dir().then_some(root)
+    }
+
+    /// The `--cookies-from-browser` value. yt-dlp searches a profile path for
+    /// `cookies.sqlite`, including under `Profiles/*`, and takes the newest.
+    pub(crate) fn cookie_source(self) -> Result<OsString, Error> {
+        if self.fork_folder().is_none() {
+            return Ok(self.as_str().into());
+        }
+        let root = self.profile_root().ok_or_else(|| {
+            Error::Server(format!("No {} profile folder was found", self.title()))
+        })?;
+        let mut source = OsString::from("firefox:");
+        source.push(root.as_os_str());
+        Ok(source)
     }
 }
 
@@ -398,7 +472,7 @@ impl Tool {
         let scratch = self.scratch("cookies", NETSCAPE_HEADER.as_bytes())?;
         let args: Vec<OsString> = vec![
             "--cookies-from-browser".into(),
-            browser.as_str().into(),
+            browser.cookie_source()?,
             "--cookies".into(),
             scratch.path().into(),
             "--skip-download".into(),
