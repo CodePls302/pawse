@@ -5,7 +5,7 @@ use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use audio_common::{ChannelCount, StreamParams};
-use audio_engine::{AudioEngine, EngineEvent, EngineManager, TrackResolver};
+use audio_engine::{AudioEngine, CrossfadeTrack, EngineEvent, EngineManager, TrackResolver};
 use gpui::{
     App, AppContext, BorrowAppContext, Global, ParentElement, SharedString, Styled, Subscription,
     div, px,
@@ -233,6 +233,30 @@ impl Player {
                 after != AfterLoad::Stay,
             ),
         }
+    }
+
+    /// The crossfade arm for `track`: on this computer only, and only for a
+    /// track that opens at once (`PlaybackOpener::crossfade_track`). AirPlay
+    /// and renderers keep the gapless hand-over.
+    pub fn crossfade_track(&self, track: &Track, fade: Duration) -> Option<CrossfadeTrack> {
+        match &*self.target.borrow() {
+            Target::Local => self
+                .local_opener
+                .crossfade_track(&TrackRequest::from(track), fade),
+            Target::AirPlay(_) | Target::Renderer(_) => None,
+        }
+    }
+
+    pub fn arm_crossfade(&self, track: Option<CrossfadeTrack>) {
+        if let Target::Local = &*self.target.borrow() {
+            self.local_opener.arm_crossfade(track);
+        }
+    }
+
+    /// The local engine started the armed track itself: it plays, like a
+    /// gapless start (`plays_after_load`).
+    pub fn crossfade_started(&self) {
+        self.plays_after_load.set(true);
     }
 
     pub fn stop(&self) {

@@ -941,6 +941,8 @@ pub struct UserSettings {
     #[serde(default)]
     pub equalizer: EqualizerSettings,
     #[serde(default)]
+    pub crossfade: CrossfadeSettings,
+    #[serde(default)]
     window: RefCell<Option<WindowPlacement>>,
     #[serde(default)]
     mini_window: RefCell<Option<WindowPlacement>>,
@@ -1046,9 +1048,48 @@ impl Default for UserSettings {
             network_cache_gb: default_network_cache_gb(),
             sleep_timer: SleepTimerSettings::default(),
             equalizer: EqualizerSettings::default(),
+            crossfade: CrossfadeSettings::default(),
             window: RefCell::new(None),
             mini_window: RefCell::new(None),
         }
+    }
+}
+
+pub const CROSSFADE_MAX_SECS: f32 = 12.;
+pub const CROSSFADE_STEP_SECS: f32 = 0.5;
+
+/// Crossfade between tracks (`crossfade.rs`). `secs` 0 is off, the default, so
+/// the hand-over stays gapless until the user opts in.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CrossfadeSettings {
+    pub secs: f32,
+    pub keep_albums_gapless: bool,
+}
+
+impl Default for CrossfadeSettings {
+    fn default() -> Self {
+        Self {
+            secs: 0.,
+            keep_albums_gapless: true,
+        }
+    }
+}
+
+impl CrossfadeSettings {
+    /// On a slider step inside the range; anything unreadable is off.
+    fn sanitized(mut self) -> Self {
+        self.secs = if self.secs.is_finite() {
+            let steps = (self.secs / CROSSFADE_STEP_SECS).round();
+            (steps * CROSSFADE_STEP_SECS).clamp(0., CROSSFADE_MAX_SECS)
+        } else {
+            0.
+        };
+        self
+    }
+
+    pub fn fade(&self) -> std::time::Duration {
+        std::time::Duration::from_secs_f32(self.secs.max(0.))
     }
 }
 
@@ -1907,6 +1948,15 @@ impl SettingsStore {
 
     pub fn set_equalizer(&mut self, equalizer: EqualizerSettings) -> anyhow::Result<()> {
         self.settings.equalizer = equalizer;
+        self.save()
+    }
+
+    pub fn crossfade(&self) -> CrossfadeSettings {
+        self.settings.crossfade.sanitized()
+    }
+
+    pub fn set_crossfade(&mut self, settings: CrossfadeSettings) -> anyhow::Result<()> {
+        self.settings.crossfade = settings.sanitized();
         self.save()
     }
 
@@ -3026,6 +3076,10 @@ mod tests {
                 source: Some("Sennheiser HD 600".into()),
                 profile: Some("HD 600 warm".into()),
             },
+            crossfade: CrossfadeSettings {
+                secs: 6.5,
+                keep_albums_gapless: false,
+            },
             window: RefCell::new(Some(WindowPlacement {
                 display: None,
                 x: -1600.,
@@ -3102,6 +3156,24 @@ mod tests {
         assert!(UserSettings::default().similar_autoplay);
         assert!(!UserSettings::default().similar_tracks_enabled);
         assert!(!settings.sound_genres_shown);
+    }
+
+    #[test]
+    fn crossfade_is_off_by_default_and_snaps_to_a_step() {
+        let settings: UserSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.crossfade, CrossfadeSettings::default());
+        assert_eq!(settings.crossfade.secs, 0.);
+        assert!(settings.crossfade.keep_albums_gapless);
+        let settings: UserSettings = serde_json::from_str(r#"{"crossfade":{"secs":4.3}}"#).unwrap();
+        assert!(settings.crossfade.keep_albums_gapless);
+        assert_eq!(settings.crossfade.sanitized().secs, 4.5);
+        for (stored, expected) in [(-3., 0.), (99., CROSSFADE_MAX_SECS), (f32::NAN, 0.)] {
+            let settings = CrossfadeSettings {
+                secs: stored,
+                keep_albums_gapless: true,
+            };
+            assert_eq!(settings.sanitized().secs, expected);
+        }
     }
 
     #[test]

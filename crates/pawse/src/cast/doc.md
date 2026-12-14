@@ -30,7 +30,9 @@ is an atomic, and a target's events are forwarded only while it is the active on
 target being torn down (the local engine's `Stopped`, a closing session) never reaches the UI.
 
 - **Local** — the app's engine and its `PlaybackOpener` (`Player::local`, also used for the
-  launch-time restore).
+  launch-time restore). The only target that crossfades: `Player::crossfade_track` is `None`
+  and `arm_crossfade` does nothing on the others, so AirPlay and renderers keep their
+  hand-over (`pawse/src/doc.md`, "Crossfade").
 - **AirPlay** — a second `AudioEngine` on `cast::AirPlayOutput` with its own
   `PlaybackOpener`, on the same equalizer `Control` and normalization `Switch` as the local
   one (renderers get the original file, so neither applies there). Positions are shifted back by what the speaker has not played yet

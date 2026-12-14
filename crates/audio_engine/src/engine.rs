@@ -5,8 +5,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::crossfade::{self, Armed, Mixing, Outgoing, Ramp};
 use crate::stream::{Poll, Source};
-use crate::{Command, EngineEvent, StreamTrack, TrackLoudness};
+use crate::{Command, CrossfadeTrack, EngineEvent, StreamTrack, TrackLoudness};
 use audio_common::AudioBatch;
 use audio_decoder::Decoder;
 use audio_output::{EngineOutput, FadeEvent};
@@ -107,7 +108,10 @@ impl AudioEngine {
             ended_naturally: false,
             equalizer: Processor::new(equalizer),
             equalized: false,
-            normalizer: GainStage::new(normalization),
+            normalizer: GainStage::new(normalization.clone()),
+            normalization,
+            armed: None,
+            mixing: None,
         }
         .run();
 
@@ -205,6 +209,9 @@ struct AudioEngineLoop {
     equalizer: Processor,
     equalized: bool,
     normalizer: GainStage,
+    normalization: Arc<Switch>,
+    armed: Option<Armed>,
+    mixing: Option<Mixing>,
 }
 
 impl AudioEngineLoop {
@@ -309,18 +316,22 @@ impl AudioEngineLoop {
 
             let mut batch_to_write = match current_audio_batch {
                 Some(batch) => batch,
-                None => match self.decode_next_batch() {
-                    Some(mut batch) => {
-                        if self.trim_to_track_end(&mut batch) {
-                            self.end_track();
-                            continue;
+                None => {
+                    self.maybe_begin_crossfade();
+                    match self.decode_next_batch() {
+                        Some(mut batch) => {
+                            if self.trim_to_track_end(&mut batch) {
+                                self.end_track();
+                                continue;
+                            }
+                            self.normalize(&mut batch);
+                            self.mix_crossfade(&mut batch);
+                            self.equalize(&mut batch);
+                            batch
                         }
-                        self.normalize(&mut batch);
-                        self.equalize(&mut batch);
-                        batch
+                        None => continue,
                     }
-                    None => continue,
-                },
+                }
             };
 
             let written = self.output.write(&batch_to_write);
@@ -338,22 +349,134 @@ impl AudioEngineLoop {
         self.ended_naturally = matches!(self.fade_intent, FadeIntent::None);
         self.set_state(AudioEngineState::TrackNotSet);
         self.source = None;
+        self.drop_crossfade();
         self.fade_intent = FadeIntent::None;
         self.arm_release();
         _ = self.event_sender.send(EngineEvent::TrackEnded);
     }
 
     fn trim_to_track_end(&self, batch: &mut AudioBatch) -> bool {
-        let Some(track_end) = self.track_end else {
-            return false;
+        crossfade::trim_to(self.track_end, self.current_position, batch)
+    }
+
+    fn drop_crossfade(&mut self) {
+        self.armed = None;
+        self.mixing = None;
+    }
+
+    /// Where the current track ends in its file, if known.
+    fn track_end_in_file(&self) -> Option<Duration> {
+        self.track_end
+            .or_else(|| self.source.as_ref()?.duration())
+            .filter(|end| !end.is_zero())
+    }
+
+    fn handle_arm(&mut self, track: Option<CrossfadeTrack>) {
+        self.armed = None;
+        let Some(track) = track else {
+            return;
         };
-        let frames = frames_until(track_end, self.current_position, batch.metadata.sample_rate);
-        if frames == 0 {
-            return true;
+        let (Some(current), Some(end)) = (self.source.as_ref(), self.track_end_in_file()) else {
+            log::debug!("audio engine: crossfade not armed, no current track");
+            return;
+        };
+        let current = current.params();
+        let source = match (self.resolver)(&track.path)
+            .and_then(|resolved| Decoder::open(resolved.as_path()).map_err(|e| e.to_string()))
+        {
+            Ok(decoder) => Source::File(decoder),
+            Err(err) => {
+                log::warn!(
+                    "audio engine: crossfade not armed, {}: {err}",
+                    track.path.display()
+                );
+                return;
+            }
+        };
+        if !crossfade::can_mix(&current, &source.params()) {
+            log::debug!("audio engine: crossfade not armed, the next track has another format");
+            return;
         }
-        let channels = batch.metadata.channels.to_u8() as usize;
-        batch.data.truncate(frames * channels);
-        false
+        let incoming = track
+            .track_duration
+            .or_else(|| {
+                let file = source.duration()?;
+                Some(file.saturating_sub(track.start_offset.unwrap_or_default()))
+            })
+            .unwrap_or_default();
+        let outgoing = end.saturating_sub(self.track_start);
+        let Some(fade) = crossfade::fade_length(track.fade, outgoing, incoming) else {
+            log::debug!("audio engine: crossfade not armed, a track is too short");
+            return;
+        };
+        self.armed = Some(Armed {
+            source,
+            start_offset: track.start_offset,
+            track_duration: track.track_duration,
+            loudness: track.loudness,
+            fade,
+        });
+    }
+
+    /// Starts the armed track under the current one once the current one is
+    /// within the fade of its end. Not during a pause or seek fade-out: it
+    /// starts on the next batch after.
+    fn maybe_begin_crossfade(&mut self) {
+        if self.mixing.is_some()
+            || self.state != AudioEngineState::Playing
+            || matches!(
+                self.fade_intent,
+                FadeIntent::PauseOut | FadeIntent::SeekOut(_)
+            )
+        {
+            return;
+        }
+        let Some(fade) = self.armed.as_ref().map(|armed| armed.fade) else {
+            return;
+        };
+        let Some(end) = self.track_end_in_file() else {
+            return;
+        };
+        let remaining = end.saturating_sub(self.current_position);
+        if remaining > fade {
+            return;
+        }
+        if remaining < crossfade::MIN_FADE {
+            // Armed too late (or seeked past the start): end gapless.
+            self.armed = None;
+            return;
+        }
+        let (Some(armed), Some(source)) = (self.armed.take(), self.source.take()) else {
+            return;
+        };
+        let sample_rate = source.params().sample_rate;
+        let normalizer = std::mem::replace(
+            &mut self.normalizer,
+            GainStage::new(self.normalization.clone()),
+        );
+        let outgoing = Outgoing::new(source, normalizer, self.current_position, self.track_end);
+        _ = self.event_sender.send(EngineEvent::CrossfadeStarted);
+        self.reset_track_state();
+        self.install(
+            armed.source,
+            armed.start_offset,
+            armed.track_duration,
+            armed.loudness,
+            false,
+        );
+        self.mixing = Some(Mixing {
+            outgoing,
+            ramp: Ramp::new(remaining.min(fade), sample_rate),
+        });
+        _ = self.event_sender.send(EngineEvent::Playing);
+    }
+
+    fn mix_crossfade(&mut self, batch: &mut AudioBatch) {
+        if let Some(mixing) = self.mixing.as_mut()
+            && mixing.mix(batch)
+        {
+            self.mixing = None;
+        }
     }
 
     fn normalize(&mut self, batch: &mut AudioBatch) {
@@ -431,6 +554,7 @@ impl AudioEngineLoop {
             Poll::Failed(err) => {
                 self.set_state(AudioEngineState::TrackNotSet);
                 self.source = None;
+                self.drop_crossfade();
                 self.fade_intent = FadeIntent::None;
                 self.arm_release();
                 _ = self.event_sender.send(EngineEvent::Error(err));
@@ -500,6 +624,12 @@ impl AudioEngineLoop {
     }
 
     fn handle_command(&mut self, command: Command) {
+        // Arming does not touch the track, so it must not use up a natural end
+        // that the gapless `SetLocalTrack` behind it is waiting for.
+        if let Command::ArmCrossfade(track) = command {
+            self.handle_arm(track);
+            return;
+        }
         let after_natural_end = std::mem::take(&mut self.ended_naturally);
         match command {
             Command::Play { fade_in } => self.handle_play(fade_in),
@@ -528,10 +658,12 @@ impl AudioEngineLoop {
             Command::Fail(message) => {
                 self.pause_output();
                 self.source = None;
+                self.drop_crossfade();
                 self.clear_preparation();
                 self.set_state(AudioEngineState::TrackNotSet);
                 _ = self.event_sender.send(EngineEvent::Error(message));
             }
+            Command::ArmCrossfade(_) => {}
             Command::Shutdown => self.handle_shutdown(),
         }
     }
@@ -548,6 +680,7 @@ impl AudioEngineLoop {
         self.fade_intent = FadeIntent::None;
         self.needs_flush = true;
         self.source = None;
+        self.drop_crossfade();
         self.clear_preparation();
         self.last_position_update = Duration::ZERO;
         self.current_position = Duration::ZERO;
@@ -570,6 +703,7 @@ impl AudioEngineLoop {
     fn reset_track_state(&mut self) {
         self.fade_intent = FadeIntent::None;
         self.source = None;
+        self.drop_crossfade();
         self.starved_since = None;
         self.last_position_update = Duration::ZERO;
         self.current_position = Duration::ZERO;
@@ -786,6 +920,8 @@ impl AudioEngineLoop {
     fn do_seek(&mut self, position: f32) {
         self.output.clear();
         self.needs_flush = true;
+        // A seek lands in the incoming track; the outgoing one is not heard again.
+        self.mixing = None;
 
         let Some(new_position) = self.seek_target(position) else {
             return;
@@ -917,11 +1053,6 @@ impl AudioEngineLoop {
     }
 }
 
-fn frames_until(track_end: Duration, position: Duration, sample_rate: u32) -> usize {
-    let remaining = track_end.saturating_sub(position);
-    (remaining.as_secs_f64() * sample_rate as f64).round() as usize
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -988,6 +1119,7 @@ mod tests {
         events: flume::Receiver<EngineEvent>,
         received: Vec<f32>,
         positions: Vec<(Duration, usize)>,
+        lifecycle: Vec<EngineEvent>,
         paused: bool,
         ended: bool,
         pops: usize,
@@ -1037,6 +1169,7 @@ mod tests {
                 events,
                 received: Vec::new(),
                 positions: Vec::new(),
+                lifecycle: Vec::new(),
                 paused: false,
                 ended: false,
                 pops: 0,
@@ -1049,8 +1182,8 @@ mod tests {
             while !done(self) {
                 assert!(Instant::now() < deadline, "engine stalled");
                 while let Ok(event) = self.events.try_recv() {
-                    match event {
-                        EngineEvent::PositionChanged(position) => {
+                    match &event {
+                        &EngineEvent::PositionChanged(position) => {
                             let written = self.received.len() + self.output.buffer.len();
                             self.positions.push((position, written));
                         }
@@ -1058,6 +1191,9 @@ mod tests {
                         EngineEvent::TrackEnded => self.ended = true,
                         EngineEvent::Error(err) => panic!("{err}"),
                         _ => {}
+                    }
+                    if !matches!(event, EngineEvent::PositionChanged(_)) {
+                        self.lifecycle.push(event);
                     }
                 }
                 let room = limit
@@ -1231,15 +1367,223 @@ mod tests {
         assert_same_samples(&harness.received, &expected.samples);
     }
 
+    const RATE: u32 = 8_000;
+    const OLD: f32 = 0.5;
+    const NEW: f32 = 0.25;
+
+    /// A 16-bit stereo WAV holding one constant level, so every mixed sample
+    /// can be told apart from either track. Generated: `fixtures/` is not in git.
+    fn constant_wav(name: &str, rate: u32, seconds: f32, level: f32) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("pawse-crossfade-{}-{name}.wav", std::process::id()));
+        let channels = 2u16;
+        let frames = (seconds * rate as f32) as u32;
+        let data_len = frames * u32::from(channels) * 2;
+        let mut bytes = Vec::with_capacity(44 + data_len as usize);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&channels.to_le_bytes());
+        bytes.extend_from_slice(&rate.to_le_bytes());
+        bytes.extend_from_slice(&(rate * u32::from(channels) * 2).to_le_bytes());
+        bytes.extend_from_slice(&(channels * 2).to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        let sample = ((level * 32768.0) as i16).to_le_bytes();
+        for _ in 0..frames * u32::from(channels) {
+            bytes.extend_from_slice(&sample);
+        }
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn arm(harness: &Harness, path: &Path, fade_secs: f32) {
+        harness
+            .engine
+            .send_command(Command::ArmCrossfade(Some(CrossfadeTrack {
+                path: path.to_path_buf(),
+                start_offset: None,
+                track_duration: None,
+                loudness: TrackLoudness::default(),
+                fade: Duration::from_secs_f32(fade_secs),
+            })));
+    }
+
+    fn samples(seconds: f32) -> usize {
+        (seconds * RATE as f32) as usize * 2
+    }
+
+    fn crossfaded(lifecycle: &[EngineEvent]) -> bool {
+        lifecycle.contains(&EngineEvent::CrossfadeStarted)
+    }
+
+    fn ended_count(lifecycle: &[EngineEvent]) -> usize {
+        lifecycle
+            .iter()
+            .filter(|e| **e == EngineEvent::TrackEnded)
+            .count()
+    }
+
     #[test]
-    fn frames_until_counts_whole_frames_to_the_end() {
-        let end = Duration::from_secs(10);
-        assert_eq!(frames_until(end, Duration::from_secs(9), 44100), 44100);
-        assert_eq!(frames_until(end, end, 44100), 0);
-        assert_eq!(frames_until(end, Duration::from_secs(11), 44100), 0);
+    fn a_crossfade_overlaps_the_tail_with_the_next_track() {
+        let old = constant_wav("overlap-old", RATE, 3.0, OLD);
+        let new = constant_wav("overlap-new", RATE, 3.0, NEW);
+        let mut harness = Harness::start(&old);
+        arm(&harness, &new, 1.0);
+        harness.play_to_end();
+
+        let events = &harness.lifecycle;
+        let started = events
+            .iter()
+            .position(|e| *e == EngineEvent::CrossfadeStarted)
+            .expect("crossfade started");
+        assert!(matches!(events[started + 1], EngineEvent::Loaded { .. }));
+        assert_eq!(events[started + 2], EngineEvent::Playing);
         assert_eq!(
-            frames_until(end, end - Duration::from_nanos(5_000), 44100),
-            0
+            ended_count(events),
+            1,
+            "only the new track ends: {events:?}"
         );
+
+        let received = &harness.received;
+        let whole = samples(3.0) * 2;
+        let overlap = whole - received.len();
+        assert!(
+            overlap <= samples(1.0) && overlap > samples(0.9),
+            "overlap {overlap}"
+        );
+        let mix_start = samples(3.0) - overlap;
+        assert!(received[..mix_start].iter().all(|&s| s == OLD));
+        assert!(received[mix_start + overlap..].iter().all(|&s| s == NEW));
+        let middle = received[mix_start + overlap / 2];
+        assert!(
+            middle > OLD && middle < OLD + NEW,
+            "both tracks are heard mid-fade, without a dip: {middle}"
+        );
+        let first = received[mix_start];
+        assert!((first - OLD).abs() < 1e-3, "no jump at the start: {first}");
+    }
+
+    #[test]
+    fn each_track_keeps_its_own_normalization_gain_through_the_fade() {
+        let old = constant_wav("gain-old", RATE, 3.0, OLD);
+        let new = constant_wav("gain-new", RATE, 3.0, NEW);
+        let loud = TrackLoudness {
+            tags: false,
+            known: known(-6.0),
+        };
+        let quiet = TrackLoudness {
+            tags: false,
+            known: known(3.0),
+        };
+        let mut harness = Harness::start_full(
+            &old,
+            Arc::new(Control::new(None)),
+            Arc::new(Switch::new(true)),
+            loud,
+        );
+        harness
+            .engine
+            .send_command(Command::ArmCrossfade(Some(CrossfadeTrack {
+                path: new,
+                start_offset: None,
+                track_duration: None,
+                loudness: quiet,
+                fade: Duration::from_secs(1),
+            })));
+        harness.play_to_end();
+
+        assert!(crossfaded(&harness.lifecycle));
+        let (old_gain, new_gain) = (loudness::factor(loud.known), loudness::factor(quiet.known));
+        let received = &harness.received;
+        assert!(
+            received[..samples(1.5)]
+                .iter()
+                .all(|&s| s == OLD * old_gain)
+        );
+        let tail = &received[received.len() - samples(1.5)..];
+        assert!(tail.iter().all(|&s| s == NEW * new_gain));
+    }
+
+    #[test]
+    fn a_disarmed_or_mismatched_next_track_ends_the_old_one_as_before() {
+        let old = constant_wav("refuse-old", RATE, 2.0, OLD);
+        let new = constant_wav("refuse-new", RATE, 2.0, NEW);
+        let other_rate = constant_wav("refuse-rate", RATE * 2, 2.0, NEW);
+
+        let mut harness = Harness::start(&old);
+        arm(&harness, &new, 0.5);
+        harness.engine.send_command(Command::ArmCrossfade(None));
+        harness.play_to_end();
+        assert!(!crossfaded(&harness.lifecycle));
+        assert_eq!(harness.received.len(), samples(2.0));
+
+        let mut harness = Harness::start(&old);
+        arm(&harness, &other_rate, 0.5);
+        harness.play_to_end();
+        assert!(!crossfaded(&harness.lifecycle));
+        assert_eq!(harness.received.len(), samples(2.0));
+    }
+
+    fn crossfade_until_started(name: &str) -> Harness {
+        let old = constant_wav(&format!("{name}-old"), RATE, 3.0, OLD);
+        let new = constant_wav(&format!("{name}-new"), RATE, 3.0, NEW);
+        let mut harness = Harness::start(&old);
+        arm(&harness, &new, 1.0);
+        harness.pump(usize::MAX, |h| crossfaded(&h.lifecycle));
+        harness
+    }
+
+    #[test]
+    fn a_seek_during_the_fade_drops_the_old_track() {
+        let mut harness = crossfade_until_started("seek");
+        harness.engine.seek(0.1);
+        harness.play_to_end();
+
+        let tail = samples(2.7) - samples(0.05);
+        let received = &harness.received;
+        assert!(
+            received[received.len() - tail..].iter().all(|&s| s == NEW),
+            "only the new track after the seek"
+        );
+        assert_eq!(ended_count(&harness.lifecycle), 1);
+    }
+
+    #[test]
+    fn a_new_track_during_the_fade_cuts_the_old_one() {
+        let next = constant_wav("skip-next", RATE, 1.0, 0.125);
+        let mut harness = crossfade_until_started("skip");
+        harness.engine.set_track(next);
+        harness.engine.play();
+        harness.play_to_end();
+
+        let received = &harness.received;
+        let tail = samples(1.0);
+        assert!(
+            received[received.len() - tail..]
+                .iter()
+                .all(|&s| s == 0.125)
+        );
+        assert_eq!(ended_count(&harness.lifecycle), 1);
+    }
+
+    #[test]
+    fn a_pause_during_the_fade_resumes_the_same_mix() {
+        let old = constant_wav("pause-ref-old", RATE, 3.0, OLD);
+        let new = constant_wav("pause-ref-new", RATE, 3.0, NEW);
+        let mut reference = Harness::start(&old);
+        arm(&reference, &new, 1.0);
+        reference.play_to_end();
+
+        let mut harness = crossfade_until_started("pause");
+        harness.engine.pause();
+        harness.pump(usize::MAX, |h| h.paused);
+        harness.engine.play();
+        harness.play_to_end();
+
+        assert_same_samples(&harness.received, &reference.received);
     }
 }

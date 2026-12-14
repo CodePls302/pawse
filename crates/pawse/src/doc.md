@@ -43,6 +43,9 @@ Playback and now playing:
   block, shuffle, repeat, source, `custom`, session-only mix state. Pure, UI thread
   (`Rc<Track>`).
 - `playback_status.rs` — `PlaybackStatus`: current track id, phase, duration.
+- `crossfade.rs` — whether the next track is mixed into the end of the current one
+  (`next_to_arm`, `continues_album`), `Arming` (what the local engine holds), and the
+  engine-event glue. `crossfade_settings.rs` — its group in Settings → General.
 - `queue_view.rs` — the queue panel (rows from `track_list`, plus "Next in queue" /
   "Next from: …" separators while a user-queued block is pending); the mini player hosts
   one too (`for_mini_player`: no Save / Clear, a queue button that closes it, no artist
@@ -345,7 +348,56 @@ Integrations:
   timer is asked first either way, so its one-shot stop is used up.
 - Play with nothing loaded (`current_duration_ms == 0`: an uncached server track after
   launch, `Stopped`, `Error`) starts the track instead of resuming.
-- Queue edits end with `queue_mutated` (`QueueChanged`, save, remote publish).
+- Queue edits end with `queue_mutated` (`QueueChanged`, save, remote publish, and a
+  crossfade re-decision: `crossfade::refresh`).
+
+## Crossfade (`crossfade.rs`, `crossfade_settings.rs`)
+
+The end of a track fades out while the next fades in; the mix is the engine's
+(`audio_engine/src/doc.md`, "Crossfade"). Off by default (`CrossfadeSettings::secs` 0), so
+nothing changes until the user picks a length.
+
+- Settings → General, group Crossfade: a length slider, 0–12 s in 0.5 s steps (0 reads Off),
+  and "Keep albums gapless" (on by default; greyed out while off). The slider entity lives in
+  a global made on first draw (`LengthSlider`), because the pages are rebuilt on every
+  settings change. `CrossfadeSettings::sanitized` snaps a stored length to a step.
+- `next_to_arm` decides from a `Situation`. No crossfade: length 0; casting (AirPlay and
+  renderers keep their hand-over — `Player::crossfade_track` is `None` off this computer);
+  exclusive mode (bit-perfect output is never mixed); repeat one or stop after track; the
+  sleep timer stopping at the end of the track (peeked, not used up); no next track; more
+  than `fade + ARM_LEAD` (5 s) before the end; or, with "Keep albums gapless", a next track
+  that `continues_album`: same album id and the next number on the disc (or the first of the
+  next disc), unknown numbers counting as following; a cue image (one path) is one album, in
+  offset order. Anything else is mixed, a shuffled pair from one album included. The engine
+  shortens the fade for short tracks and refuses a different format (both stay gapless).
+- Only a track that opens at once is armed (`PlaybackOpener::crossfade_track`: a local file
+  or a cached copy, same loudness rule as a start). A stream is never armed; a server track
+  is armed once the prefetch has cached it.
+- `Arming` keeps the engine's arm in step. Decisions run on every `PositionChanged`, on
+  `queue_mutated`, on repeat / shuffle changes (`playback_mode_changed`) and on a settings
+  change (`refresh`, with the last position). They wait for `Loaded` of the queue's current
+  track (`loaded`), so positions of a track the user just left never arm the new one; after
+  `Loaded` the engine's arm is unknown and the first decision is always sent, even a disarm
+  — which also clears an arm sent for the previous track while its last events were on the
+  way. An unchanged decision is not resent. `Preparing`, `TrackEnded`, `Stopped` and
+  `Error` stop decisions until the next `Loaded`.
+- The next track is current from the start of the fade. `run_engine_events_bus` handles
+  `CrossfadeStarted` (`crossfade::advance`): the queue moves to the armed track without
+  starting anything (`next_track`, save), `Player::crossfade_started` sets
+  `plays_after_load`, and the event is re-emitted as `TrackEnded`. Subscribers see exactly
+  the gapless hand-over — `TrackEnded`, `Loaded`, `PositionChanged(0)`, `Playing` — so now
+  playing, the progress slider, the queue highlight, lyrics, Discord, the OS media controls
+  and the web remote need nothing of their own, and the spectrum shows the mix. If the queue
+  no longer has the armed track next (an edit in the last moments before the fade) or a stop
+  is due, it falls back to `advance_on_track_end`, which replaces the engine's track.
+- Scrobbling: the old track is committed on that `TrackEnded` with what was heard, at least
+  the track minus the fade; the fade is never more than a third of a track, so a track
+  played through always passes `should_scrobble`'s half. The new track starts counting on
+  `Playing`.
+- During the fade: pause and resume pause both tracks and resume the same mix; a seek
+  applies to the new track and drops the old one; next, previous, a click or a queue removal
+  start a track as usual, which cuts the old one at once (previous goes back to the track
+  that was fading out); stop stops both.
 
 ## Opening a track (`playback_opener.rs`)
 
@@ -457,6 +509,8 @@ Integrations:
 - Views rebuilt without a track reload (a macOS Dock reopen or the tray's Show builds a
   new `MainView`) take initial state from these atomics, not events; the DSD rate is an
   atomic only for that.
+- `CrossfadeStarted` is handled like `TrackEnded` but advances the queue without starting a
+  track, and goes out to subscribers as `TrackEnded` ("Crossfade").
 - `Stopped` and `Error` zero the duration, which is what makes the next Play reload;
   `Preparing` sets the catalog duration, zeroes the position and clears the DSD rate.
 - Prefetch runs once per loaded track (re-armed on `Loaded`, needs a known duration):
