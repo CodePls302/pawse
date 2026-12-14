@@ -40,6 +40,12 @@ This is a personal fork of [popovpsk/pawse](https://github.com/popovpsk/pawse) w
 - **New spectrum styles:** Monstercat (flat-topped bars smoothed into hills), SoundCloud (thin bars with a reflection) and Dubstep Gutter (a mirrored ring around a disc that pulses with the kick).
 - **Spectrum quick menu in Cover view:** a small translucent panel (gear button on the left) to change style, colour (including Rainbow), height, smoothing and font live while music plays.
 - **Font picker:** in Settings → Appearance and in the quick menu, with each option drawn in its own font. Fonts are looked up by family name, so they need to be installed on the system (for example Figtree, JetBrains Mono, Share Tech Mono, VT323, Orbitron, Space Mono, IBM Plex Mono, Rajdhani, Major Mono Display).
+- **Spectrum backdrop:** the live spectrum glows, blurred, behind the whole app (library, playlists, settings, side panels). On by default; blur and intensity are in Settings → Appearance → Spectrum, and it can be toggled from the quick menu.
+- **Playlist header:** playlist pages get a cover mosaic, track count, total time and top artists, with a live mini spectrum filling the rest of the header while music plays.
+- **Right-click track menu:** Play, Add to queue, Add to playlist, Like, Go to artist/album, Details, Edit tags, Show in Finder/Explorer and Remove, on every track list and in the queue. Artist and album columns get more room.
+- **Spotify-style queue:** "Add to queue" puts tracks right after the current one and anything queued before, ahead of the rest of the playlist; the queue panel shows "Next in queue" / "Next from" sections.
+- **Crossfade:** Settings → General → Crossfade, 0–12 s with an equal-power curve; albums stay gapless by default. It falls back to gapless when casting, in exclusive mode, or when the next track's format differs.
+- **Easier-to-read settings:** dashed leader lines join each setting's name to its control, and rows highlight on hover.
 
 Build it the same way as upstream (see [Building from source](#building-from-source)). Turn off auto-update in Settings, or the updater will replace this build with the official release.
 
