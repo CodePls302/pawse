@@ -118,6 +118,7 @@ impl PlaybackOpener {
     pub fn crossfade_track(&self, track: &TrackRequest, fade: Duration) -> Option<CrossfadeTrack> {
         let path = PathBuf::from(&track.path);
         self.is_ready(&path).then(|| CrossfadeTrack {
+            id: track.id,
             path,
             start_offset: offset(track.start_offset_ms),
             track_duration: track.duration,

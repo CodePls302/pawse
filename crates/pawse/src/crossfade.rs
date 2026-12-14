@@ -136,15 +136,12 @@ impl Arming {
         }
     }
 
-    /// The engine started the armed track. Returns its id, if the app armed
-    /// one; the track is no longer the loaded one.
+    /// The engine started an armed track. Returns the track that was loaded
+    /// when it did; neither is current any more.
     pub fn started(&mut self) -> Option<i64> {
-        let armed = match self.sent {
-            Some(Sent::Track { id, .. }) => Some(id),
-            _ => None,
-        };
+        let loaded = self.loaded;
         self.unloaded();
-        armed
+        loaded
     }
 }
 
@@ -208,28 +205,74 @@ pub fn on_position(cx: &mut App, position: Duration, duration: Option<Duration>)
     }
 }
 
-/// `CrossfadeStarted`: the engine plays the armed track. The queue moves to it
-/// without starting anything; if the queue no longer has it next (an edit
-/// raced the fade) or the track should stop, it advances as after a natural
-/// end, which replaces the engine's track.
-pub fn advance(cx: &mut App) {
-    let armed = arming(cx).started();
+/// What `CrossfadeStarted` does to the queue.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Advance {
+    /// The engine started the queue's next track: move the queue to it.
+    Follow,
+    /// The user already moved to another track; their own load is on its way
+    /// to the engine and replaces the one that started.
+    Ignore,
+    /// The queue's next track is not the one that started (an edit raced the
+    /// fade) or playback should stop: advance as after a natural end.
+    Fallback,
+}
+
+/// `started`: the id the engine echoed; `loaded`: the track the engine was
+/// playing as far as the app knew; `current`/`next`: the queue now.
+pub fn advance_kind(
+    started: i64,
+    loaded: Option<i64>,
+    current: Option<i64>,
+    next: Option<i64>,
+    stop: bool,
+) -> Advance {
+    if loaded.is_some() && current != loaded {
+        Advance::Ignore
+    } else if !stop && next == Some(started) {
+        Advance::Follow
+    } else {
+        Advance::Fallback
+    }
+}
+
+/// `CrossfadeStarted { id }`: the engine plays the armed track `id`. The queue
+/// moves to it without starting anything. Otherwise see `Advance`.
+pub fn advance(started: i64, cx: &mut App) {
+    let loaded = arming(cx).started();
     let stop = crate::sleep_timer::stops_at_track_end(cx);
     let services = cx.global::<Services>().clone();
-    let moved = {
-        let mut queue = services.playback_queue.borrow_mut();
-        let follows = armed.is_some()
-            && !stop
-            && queue.repeat() != RepeatMode::StopAfterTrack
-            && queue.peek_next().map(|track| track.id) == armed;
-        follows && queue.next_track().is_some()
+    let kind = {
+        let queue = services.playback_queue.borrow();
+        let stop = stop || queue.repeat() == RepeatMode::StopAfterTrack;
+        advance_kind(
+            started,
+            loaded,
+            queue.current_track().map(|track| track.id),
+            queue.peek_next().map(|track| track.id),
+            stop,
+        )
     };
-    if moved {
-        services.player.crossfade_started();
-        crate::services::save_playback(cx);
-    } else {
-        log::info!("crossfade: the queue changed under the fade, advancing as usual");
-        crate::services::advance_on_track_end(cx);
+    match kind {
+        Advance::Follow => {
+            if services.playback_queue.borrow_mut().next_track().is_some() {
+                services.player.crossfade_started();
+                crate::services::save_playback(cx);
+            }
+        }
+        Advance::Ignore => {
+            log::info!("crossfade: the user moved on during the fade start");
+        }
+        Advance::Fallback => {
+            log::info!("crossfade: the queue changed under the fade, advancing as usual");
+            // The engine is playing the started track, not ended: pause it so
+            // a stop-at-end really stops (a load without play keeps a playing
+            // engine playing).
+            if stop || services.playback_queue.borrow().repeat() == RepeatMode::StopAfterTrack {
+                services.player.pause();
+            }
+            crate::services::advance_on_track_end(cx);
+        }
     }
 }
 
@@ -427,22 +470,39 @@ mod tests {
     }
 
     #[test]
-    fn a_started_crossfade_reports_the_armed_track_and_waits_for_the_next_load() {
+    fn a_started_crossfade_reports_the_loaded_track_and_waits_for_the_next_load() {
         let fade = Duration::from_secs(6);
         let mut arming = Arming::default();
         arming.loaded(Some(1));
         assert_eq!(arming.decide(Some(1), Some((2, fade))), Action::Arm);
-        assert_eq!(arming.started(), Some(2));
+        assert_eq!(arming.started(), Some(1));
         assert_eq!(arming.decide(Some(2), Some((3, fade))), Action::Keep);
         arming.loaded(Some(2));
         assert_eq!(arming.decide(Some(2), None), Action::Disarm);
+    }
 
-        arming.loaded(Some(2));
-        assert_eq!(arming.decide(Some(2), None), Action::Disarm);
+    #[test]
+    fn the_queue_follows_only_the_track_the_engine_really_started() {
+        // Armed 2 after 1; the engine started 2 and the queue still has 2 next.
         assert_eq!(
-            arming.started(),
-            None,
-            "nothing armed: the engine started nothing of ours"
+            advance_kind(2, Some(1), Some(1), Some(2), false),
+            Advance::Follow
+        );
+        // A late re-arm to 3 was sent, but the engine started 2: the queue now
+        // has 3 next, so it must not claim 3 is playing.
+        assert_eq!(
+            advance_kind(2, Some(1), Some(1), Some(3), false),
+            Advance::Fallback
+        );
+        // The user clicked track 9 just as the fade started: leave the queue.
+        assert_eq!(
+            advance_kind(2, Some(1), Some(9), Some(10), false),
+            Advance::Ignore
+        );
+        // A stop is due at the end of the track.
+        assert_eq!(
+            advance_kind(2, Some(1), Some(1), Some(2), true),
+            Advance::Fallback
         );
     }
 }

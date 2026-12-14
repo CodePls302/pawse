@@ -387,9 +387,12 @@ nothing changes until the user picks a length.
   `plays_after_load`, and the event is re-emitted as `TrackEnded`. Subscribers see exactly
   the gapless hand-over — `TrackEnded`, `Loaded`, `PositionChanged(0)`, `Playing` — so now
   playing, the progress slider, the queue highlight, lyrics, Discord, the OS media controls
-  and the web remote need nothing of their own, and the spectrum shows the mix. If the queue
-  no longer has the armed track next (an edit in the last moments before the fade) or a stop
-  is due, it falls back to `advance_on_track_end`, which replaces the engine's track.
+  and the web remote need nothing of their own, and the spectrum shows the mix. The queue
+  follows the id the engine echoes (`crossfade::advance_kind`), never the last arm sent: if
+  the user already moved to another track it does nothing (their load replaces the engine's
+  track); if the queue no longer has that track next (an edit in the last moments before the
+  fade) or a stop is due, it falls back to `advance_on_track_end`, pausing the engine first
+  for a stop. Arming or cancelling an end-of-track sleep timer re-decides the arm at once.
 - Scrobbling: the old track is committed on that `TrackEnded` with what was heard, at least
   the track minus the fade; the fade is never more than a third of a track, so a track
   played through always passes `should_scrobble`'s half. The new track starts counting on

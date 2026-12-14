@@ -38,6 +38,9 @@ pub struct StreamTrack {
 /// (`Command::ArmCrossfade`). Local files only: a stream is not armed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CrossfadeTrack {
+    /// The caller's id for the track, echoed back in
+    /// `EngineEvent::CrossfadeStarted` so the caller knows which arm started.
+    pub id: i64,
     pub path: PathBuf,
     pub start_offset: Option<Duration>,
     pub track_duration: Option<Duration>,
@@ -90,8 +93,10 @@ pub enum EngineEvent {
     TrackEnded,
     /// The armed track started under the fading current one. `Loaded`,
     /// `PositionChanged` and `Playing` of the new track follow; the old one
-    /// gets no `TrackEnded`.
-    CrossfadeStarted,
+    /// gets no `TrackEnded`. `id` is the armed `CrossfadeTrack::id`.
+    CrossfadeStarted {
+        id: i64,
+    },
     Buffering(bool),
     Error(String),
 }

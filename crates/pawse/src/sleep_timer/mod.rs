@@ -133,6 +133,8 @@ impl SleepTimer {
         self.tick = None;
         self.restore_volume(cx);
         self.relabel();
+        // A crossfade armed into the next track must not start now.
+        cx.defer(crate::crossfade::refresh);
         cx.notify();
     }
 
@@ -156,6 +158,7 @@ impl SleepTimer {
         self.tick = None;
         self.restore_volume(cx);
         self.relabel();
+        cx.defer(crate::crossfade::refresh);
         cx.notify();
     }
 

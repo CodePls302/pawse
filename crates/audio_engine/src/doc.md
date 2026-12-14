@@ -214,7 +214,8 @@ what (`pawse/src/crossfade.rs`); the engine only mixes what it was armed with.
   source and its `GainStage` become the `Outgoing`; the armed source is installed like any
   track (fresh `GainStage`, cue seek, `track_end`), and the ramp is `min(fade, remaining)`,
   so the outgoing track is used up exactly when the ramp ends.
-- Events: `CrossfadeStarted`, then the new track's `Loaded`, `PositionChanged(0)` and
+- Events: `CrossfadeStarted { id }` (the armed `CrossfadeTrack::id`, so the app knows which
+  arm really started even if a later `ArmCrossfade` was already on its way), then the new track's `Loaded`, `PositionChanged(0)` and
   `Playing`. The old track gets no `TrackEnded`; positions from then on are the new track's.
 - Chain per batch: the incoming batch is trimmed and normalized with its own gain, the
   outgoing is decoded, trimmed at its own cue end and normalized with its own gain

@@ -410,6 +410,7 @@ impl AudioEngineLoop {
             return;
         };
         self.armed = Some(Armed {
+            id: track.id,
             source,
             start_offset: track.start_offset,
             track_duration: track.track_duration,
@@ -455,7 +456,9 @@ impl AudioEngineLoop {
             GainStage::new(self.normalization.clone()),
         );
         let outgoing = Outgoing::new(source, normalizer, self.current_position, self.track_end);
-        _ = self.event_sender.send(EngineEvent::CrossfadeStarted);
+        _ = self
+            .event_sender
+            .send(EngineEvent::CrossfadeStarted { id: armed.id });
         self.reset_track_state();
         self.install(
             armed.source,
@@ -1404,6 +1407,7 @@ mod tests {
         harness
             .engine
             .send_command(Command::ArmCrossfade(Some(CrossfadeTrack {
+                id: 7,
                 path: path.to_path_buf(),
                 start_offset: None,
                 track_duration: None,
@@ -1417,7 +1421,9 @@ mod tests {
     }
 
     fn crossfaded(lifecycle: &[EngineEvent]) -> bool {
-        lifecycle.contains(&EngineEvent::CrossfadeStarted)
+        lifecycle
+            .iter()
+            .any(|e| matches!(e, EngineEvent::CrossfadeStarted { .. }))
     }
 
     fn ended_count(lifecycle: &[EngineEvent]) -> usize {
@@ -1438,7 +1444,7 @@ mod tests {
         let events = &harness.lifecycle;
         let started = events
             .iter()
-            .position(|e| *e == EngineEvent::CrossfadeStarted)
+            .position(|e| *e == EngineEvent::CrossfadeStarted { id: 7 })
             .expect("crossfade started");
         assert!(matches!(events[started + 1], EngineEvent::Loaded { .. }));
         assert_eq!(events[started + 2], EngineEvent::Playing);
@@ -1488,6 +1494,7 @@ mod tests {
         harness
             .engine
             .send_command(Command::ArmCrossfade(Some(CrossfadeTrack {
+                id: 7,
                 path: new,
                 start_offset: None,
                 track_duration: None,

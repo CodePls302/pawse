@@ -100,6 +100,7 @@ impl Ramp {
 
 /// The next track, opened and checked ahead of the fade (`Command::ArmCrossfade`).
 pub(crate) struct Armed {
+    pub id: i64,
     pub source: Source,
     pub start_offset: Option<Duration>,
     pub track_duration: Option<Duration>,

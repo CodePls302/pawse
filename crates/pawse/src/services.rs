@@ -1023,9 +1023,10 @@ pub async fn run_engine_events_bus(
                 });
                 publish_now_playing(cx);
             }
-            EngineEvent::CrossfadeStarted => {
+            EngineEvent::CrossfadeStarted { id } => {
+                let id = *id;
                 is_playing.store(false, Ordering::Relaxed);
-                cx.update(crate::crossfade::advance);
+                cx.update(|cx| crate::crossfade::advance(id, cx));
                 publish_now_playing(cx);
             }
             EngineEvent::Stopped => {
@@ -1069,7 +1070,7 @@ pub async fn run_engine_events_bus(
         // Subscribers see a crossfade as the gapless hand-over it replaces:
         // `TrackEnded`, then `Loaded` and `Playing` of the next track.
         let event = match event {
-            EngineEvent::CrossfadeStarted => EngineEvent::TrackEnded,
+            EngineEvent::CrossfadeStarted { .. } => EngineEvent::TrackEnded,
             event => event,
         };
         cx.update(|cx| engine_event_bus.update(cx, |_, cx| cx.emit(event)));

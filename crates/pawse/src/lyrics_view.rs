@@ -238,7 +238,7 @@ impl LyricsView {
                     EngineEvent::Playing => this.set_playing(true, cx),
                     EngineEvent::Paused
                     | EngineEvent::TrackEnded
-                    | EngineEvent::CrossfadeStarted
+                    | EngineEvent::CrossfadeStarted { .. }
                     | EngineEvent::Error(_) => this.set_playing(false, cx),
                     EngineEvent::Stopped => {
                         this.set_playing(false, cx);
