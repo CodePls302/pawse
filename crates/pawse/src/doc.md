@@ -81,6 +81,10 @@ Library and sources:
 - `cache_settings.rs` — the network-cache group; `cache_fill.rs` — saving server tracks
   into the cache; `album_export.rs` — moving an album into a music folder.
 - `tag_editor_view.rs` — the track and album tag modal.
+- `track_details.rs` — the track details dialog of the track menu: library facts at once,
+  codec / sample rate / bit depth / size read from a local file on the background
+  executor; a server track's size comes from the sync and its source is the server kind.
+  Bit depth only for lossless codecs (a lossy decoder reports its output depth).
 - `cover_art_cache.rs` — small/large cover caches, `TileLru`, `drop_atlas_tile`.
 - `artist_card.rs`, `artist_photos.rs` — artist info indexing, card, photo stores.
 

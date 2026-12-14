@@ -739,8 +739,7 @@ impl PlaybackQueue {
     }
 
     fn mix_anchor_start(&self) -> usize {
-        self.current_index
-            .map_or(0, |cur| cur + self.user_queued)
+        self.current_index.map_or(0, |cur| cur + self.user_queued)
     }
 
     fn first_mix_drop(&self) -> usize {
@@ -1986,7 +1985,11 @@ mod tests {
             let mut q = PlaybackQueue::new();
             q.set_tracks_and_play_at(sample_tracks(15), 4, QueueSource::Unknown);
             q.append_tracks(
-                vec![track(100, "/q/100"), track(101, "/q/101"), track(102, "/q/102")],
+                vec![
+                    track(100, "/q/100"),
+                    track(101, "/q/101"),
+                    track(102, "/q/102"),
+                ],
                 false,
             );
 

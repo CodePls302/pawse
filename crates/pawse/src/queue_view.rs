@@ -5,7 +5,7 @@ use std::sync::Arc;
 use audio_engine::EngineEvent;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AppContext, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, Image,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, Image,
     InteractiveElement, IntoElement, ObjectFit, ParentElement, Pixels, Render, SharedString, Size,
     StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, img, point, px,
     rems,
@@ -19,8 +19,8 @@ use gpui_component::{
 use crate::cover_art_cache::CoverArtCache;
 use crate::theme_colors::Colors;
 use crate::track_list::{
-    LIKE_ROW_GROUP, RowButtonColors, TrackRowBase, add_to_playlist_button, like_button,
-    track_duration,
+    LIKE_ROW_GROUP, MenuPlace, RowButtonColors, TrackMenu, TrackRowBase, add_to_playlist_button,
+    like_button, track_context_menu, track_duration, view_action,
 };
 use ui_components::cover_placeholder::cover_placeholder;
 
@@ -36,6 +36,7 @@ use crate::playlist_popup::OpenAddToPlaylist;
 use crate::services::Services;
 use crate::settings_store::SettingsStore;
 use crate::similar_tracks::{self, OnApplied};
+use ui_resources::i18n::track_menu_strings;
 
 const MINI_ARTIST_ROWS: f32 = 5.;
 
@@ -143,6 +144,8 @@ impl Track {
 
 pub struct QueueView {
     tracks: Vec<Track>,
+    /// The queue's own tracks, index for index with `tracks`: what the track menu acts on.
+    queue_tracks: Vec<Rc<music_library::Track>>,
     current_index: Option<usize>,
     user_queued: usize,
     next_up_label: SharedString,
@@ -228,8 +231,7 @@ impl QueueView {
                             cx.notify();
                         }
                     }
-                    LibraryEvent::PlaylistTracksChanged { .. }
-                    | LibraryEvent::PlaylistsChanged => {
+                    LibraryEvent::PlaylistTracksChanged { .. } | LibraryEvent::PlaylistsChanged => {
                         // Services has already synced the queue if it was
                         // backed by this playlist; refresh our snapshot.
                         this.refresh_tracks(cx);
@@ -259,9 +261,10 @@ impl QueueView {
 
         let mut result = Self {
             tracks: Vec::new(),
+            queue_tracks: Vec::new(),
             current_index: None,
             user_queued: 0,
-            next_up_label: SharedString::new_static("Next up"),
+            next_up_label: track_menu_strings().next_up.clone(),
             list_items: Vec::new(),
             cached_heights: (0., 0.),
             is_playing,
@@ -330,6 +333,46 @@ impl QueueView {
         }
     }
 
+    /// The row's "x": takes the track at `track_ix` out of the queue. The track menu's Remove
+    /// from queue calls it too.
+    fn remove_at(&mut self, track_ix: usize, cx: &mut Context<Self>) {
+        let services = cx.global::<Services>();
+        let outcome = services
+            .playback_queue
+            .borrow_mut()
+            .remove_track_at(track_ix);
+        match outcome {
+            RemoveOutcome::PlayNext(next) => {
+                if self.is_playing {
+                    services.play_track(&next);
+                } else {
+                    services.load_track(&next);
+                }
+            }
+            RemoveOutcome::Stopped => {
+                services
+                    .current_position_ms
+                    .store(0, std::sync::atomic::Ordering::Relaxed);
+                services.stop_playback();
+            }
+            RemoveOutcome::Unaffected => {}
+        }
+        self.refresh_tracks(cx);
+        crate::services::queue_mutated(cx);
+    }
+
+    /// The row's click: plays the queue from `track_ix`. The track menu's Play calls it too.
+    fn play_at(track_ix: usize, cx: &mut App) {
+        let services = cx.global::<Services>();
+        let mut queue = services.playback_queue.borrow_mut();
+        let track = queue.play_track_at(track_ix).cloned();
+        drop(queue);
+        if let Some(track) = track {
+            services.play_track(&track);
+            crate::services::save_playback(cx);
+        }
+    }
+
     pub fn refresh_tracks(&mut self, cx: &mut Context<Self>) {
         self.load_tracks(false, cx);
     }
@@ -376,21 +419,30 @@ impl QueueView {
                     .playlists()
                     .iter()
                     .find(|p| p.id == id)
-                    .map(|p| SharedString::from(format!("Next from: {}", p.name)))
-                    .unwrap_or_else(|| SharedString::new_static("Next up")),
-                QueueSource::AllTracks => {
-                    SharedString::from(format!("Next from: {}", tr().all_tracks))
-                }
-                QueueSource::Unknown => SharedString::new_static("Next up"),
+                    .map(|p| {
+                        SharedString::from(format!(
+                            "{}: {}",
+                            track_menu_strings().next_from,
+                            p.name
+                        ))
+                    })
+                    .unwrap_or_else(|| track_menu_strings().next_up.clone()),
+                QueueSource::AllTracks => SharedString::from(format!(
+                    "{}: {}",
+                    track_menu_strings().next_from,
+                    tr().all_tracks
+                )),
+                QueueSource::Unknown => track_menu_strings().next_up.clone(),
             }
         } else {
-            SharedString::new_static("Next up")
+            track_menu_strings().next_up.clone()
         };
         let new_list_items = build_list_items(self.tracks.len(), new_index, new_user_queued);
         if new_list_items != self.list_items {
             self.list_items = new_list_items;
             self.item_sizes = Rc::new(Vec::new());
         }
+        self.queue_tracks = new_tracks;
         self.current_index = new_index;
         self.user_queued = new_user_queued;
         self.next_up_label = next_up_label;
@@ -467,7 +519,7 @@ impl Render for QueueView {
                                             .into_any_element()
                                     }
                                     QueueListItem::NextInQueue => queue_section_row(
-                                        SharedString::new_static("Next in queue"),
+                                        track_menu_strings().next_in_queue.clone(),
                                         &params,
                                     )
                                     .into_any_element(),
@@ -533,6 +585,30 @@ fn queue_section_row(label: SharedString, params: &QueueRowParams) -> Div {
 }
 
 fn queue_visible_range_row(
+    cx: &mut Context<QueueView>,
+    view: &mut QueueView,
+    params: &QueueRowParams,
+    track_ix: usize,
+) -> AnyElement {
+    let menu = view.queue_tracks.get(track_ix).map(|track| TrackMenu {
+        track: track.clone(),
+        liked: view.tracks[track_ix].base.liked,
+        place: MenuPlace::Queue {
+            navigable: view.mini_close.is_none(),
+        },
+        play: Rc::new(move |_, cx| QueueView::play_at(track_ix, cx)),
+        remove_from_queue: Some(view_action(cx.weak_entity(), move |this, _, cx| {
+            this.remove_at(track_ix, cx)
+        })),
+    });
+    let row = queue_row(cx, view, params, track_ix);
+    match menu {
+        Some(menu) => track_context_menu(row, menu).into_any_element(),
+        None => row.into_any_element(),
+    }
+}
+
+fn queue_row(
     cx: &mut Context<QueueView>,
     view: &mut QueueView,
     params: &QueueRowParams,
@@ -658,29 +734,7 @@ fn queue_visible_range_row(
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    let services = cx.global::<Services>();
-                    let outcome = services
-                        .playback_queue
-                        .borrow_mut()
-                        .remove_track_at(track_ix);
-                    match outcome {
-                        RemoveOutcome::PlayNext(next) => {
-                            if this.is_playing {
-                                services.play_track(&next);
-                            } else {
-                                services.load_track(&next);
-                            }
-                        }
-                        RemoveOutcome::Stopped => {
-                            services
-                                .current_position_ms
-                                .store(0, std::sync::atomic::Ordering::Relaxed);
-                            services.stop_playback();
-                        }
-                        RemoveOutcome::Unaffected => {}
-                    }
-                    this.refresh_tracks(cx);
-                    crate::services::queue_mutated(cx);
+                    this.remove_at(track_ix, cx);
                 }))
                 .child(
                     gpui::svg()
@@ -689,16 +743,7 @@ fn queue_visible_range_row(
                         .text_color(params.muted_fg),
                 ),
         )
-        .on_click(cx.listener(move |_this, _, _, cx| {
-            let services = cx.global::<Services>();
-            let mut queue = services.playback_queue.borrow_mut();
-            let track = queue.play_track_at(track_ix).cloned();
-            drop(queue);
-            if let Some(track) = track {
-                services.play_track(&track);
-                crate::services::save_playback(cx);
-            }
-        }))
+        .on_click(move |_, _, cx| QueueView::play_at(track_ix, cx))
         .on_drag(
             DraggedQueueTrack {
                 from_ix: track_ix,
@@ -803,7 +848,11 @@ fn queue_header(
                     let anchor = point(click_pos.x - px(260.), click_pos.y + px(8.));
                     let bus = cx.global::<Services>().playlist_popup_bus.clone();
                     bus.update(cx, |_, cx| {
-                        cx.emit(OpenAddToPlaylist { track_ids, anchor });
+                        cx.emit(OpenAddToPlaylist {
+                            track_ids,
+                            anchor,
+                            create: false,
+                        });
                     });
                 })),
             )

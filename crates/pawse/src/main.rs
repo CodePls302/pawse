@@ -86,6 +86,7 @@ pub mod tag_editor_view;
 pub mod theme_colors;
 pub mod tools;
 pub mod torrent_settings;
+pub mod track_details;
 pub mod track_list;
 pub mod track_progress_slider;
 #[cfg(not(target_os = "macos"))]
