@@ -656,6 +656,92 @@ impl JellyfinServer {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SpotifyAccount {
+    pub client_id: String,
+    pub user_id: String,
+    pub display_name: String,
+}
+
+impl SpotifyAccount {
+    pub fn source_uri(&self) -> String {
+        self.user_id.clone()
+    }
+
+    pub fn title(&self) -> String {
+        if self.display_name.trim().is_empty() || self.display_name == self.user_id {
+            self.user_id.clone()
+        } else {
+            format!("{} ({})", self.display_name, self.user_id)
+        }
+    }
+
+    pub fn config(&self, youtube: youtube_music::Config) -> crate::servers::SpotifyConfig {
+        crate::servers::SpotifyConfig {
+            api: spotify::Config {
+                client_id: self.client_id.clone(),
+                user_id: self.user_id.clone(),
+                token_file: crate::servers::spotify::token_file(&self.user_id),
+            },
+            youtube,
+            matches: crate::servers::spotify::matches_file(&self.user_id),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct YouTubeMusicAccount {
+    pub name: String,
+    #[serde(default)]
+    pub handle: Option<String>,
+    #[serde(with = "secret_store::serde_string")]
+    pub cookie: String,
+    #[serde(default)]
+    pub browser: Option<String>,
+}
+
+impl std::fmt::Debug for YouTubeMusicAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("YouTubeMusicAccount")
+            .field("name", &self.name)
+            .field("handle", &self.handle)
+            .field("browser", &self.browser)
+            .finish_non_exhaustive()
+    }
+}
+
+fn replace_or_push<T>(list: &mut Vec<T>, item: T, key: impl Fn(&T) -> String) {
+    let wanted = key(&item);
+    match list.iter().position(|existing| key(existing) == wanted) {
+        Some(at) => list[at] = item,
+        None => list.push(item),
+    }
+}
+
+impl YouTubeMusicAccount {
+    pub fn source_uri(&self) -> String {
+        self.handle
+            .clone()
+            .filter(|handle| !handle.trim().is_empty())
+            .unwrap_or_else(|| self.name.clone())
+    }
+
+    pub fn title(&self) -> String {
+        match &self.handle {
+            Some(handle) if !handle.trim().is_empty() && *handle != self.name => {
+                format!("{} ({handle})", self.name)
+            }
+            _ => self.name.clone(),
+        }
+    }
+
+    pub fn config(&self) -> youtube_music::Config {
+        youtube_music::Config {
+            cookie: self.cookie.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DlnaServer {
     pub udn: String,
     pub location: String,
@@ -879,6 +965,10 @@ pub struct UserSettings {
     #[serde(default)]
     pub torrent_sources: Vec<TorrentSource>,
     #[serde(default)]
+    pub spotify_accounts: Vec<SpotifyAccount>,
+    #[serde(default)]
+    pub youtube_music_accounts: Vec<YouTubeMusicAccount>,
+    #[serde(default)]
     pub torrent_upload: TorrentUpload,
     #[serde(default)]
     pub torrents_enabled: bool,
@@ -1000,6 +1090,8 @@ impl Default for UserSettings {
             jellyfin_servers: Vec::new(),
             dlna_servers: Vec::new(),
             torrent_sources: Vec::new(),
+            spotify_accounts: Vec::new(),
+            youtube_music_accounts: Vec::new(),
             torrent_upload: TorrentUpload::default(),
             torrents_enabled: false,
             legacy_lastfm_enabled: None,
@@ -1530,7 +1622,9 @@ impl SettingsStore {
             }
             crate::servers::RemoteConfig::Subsonic(_)
             | crate::servers::RemoteConfig::Jellyfin(_)
-            | crate::servers::RemoteConfig::Torrent(_) => Ok(false),
+            | crate::servers::RemoteConfig::Torrent(_)
+            | crate::servers::RemoteConfig::Spotify(_)
+            | crate::servers::RemoteConfig::YouTubeMusic(_) => Ok(false),
         }
     }
 
@@ -1596,7 +1690,56 @@ impl SettingsStore {
             crate::servers::ServerKind::Jellyfin => self.remove_jellyfin_server(uri),
             crate::servers::ServerKind::Dlna => self.remove_dlna_server(uri),
             crate::servers::ServerKind::Torrent => self.remove_torrent_source(uri),
+            crate::servers::ServerKind::Spotify => self.remove_spotify_account(uri),
+            crate::servers::ServerKind::YouTubeMusic => self.remove_youtube_music_account(uri),
         }
+    }
+
+    pub fn spotify_accounts(&self) -> &[SpotifyAccount] {
+        &self.settings.spotify_accounts
+    }
+
+    pub fn add_spotify_account(&mut self, account: SpotifyAccount) -> anyhow::Result<()> {
+        replace_or_push(&mut self.settings.spotify_accounts, account, |a| {
+            a.source_uri()
+        });
+        self.save()
+    }
+
+    pub fn remove_spotify_account(&mut self, uri: &str) -> anyhow::Result<()> {
+        let before = self.settings.spotify_accounts.len();
+        self.settings
+            .spotify_accounts
+            .retain(|account| account.source_uri() != uri);
+        if self.settings.spotify_accounts.len() == before {
+            return Ok(());
+        }
+        self.save()
+    }
+
+    pub fn youtube_music_accounts(&self) -> &[YouTubeMusicAccount] {
+        &self.settings.youtube_music_accounts
+    }
+
+    pub fn add_youtube_music_account(
+        &mut self,
+        account: YouTubeMusicAccount,
+    ) -> anyhow::Result<()> {
+        replace_or_push(&mut self.settings.youtube_music_accounts, account, |a| {
+            a.source_uri()
+        });
+        self.save()
+    }
+
+    pub fn remove_youtube_music_account(&mut self, uri: &str) -> anyhow::Result<()> {
+        let before = self.settings.youtube_music_accounts.len();
+        self.settings
+            .youtube_music_accounts
+            .retain(|account| account.source_uri() != uri);
+        if self.settings.youtube_music_accounts.len() == before {
+            return Ok(());
+        }
+        self.save()
     }
 
     pub fn playback(&self) -> &PlaybackState {
@@ -2920,6 +3063,8 @@ mod tests {
             jellyfin_servers: Vec::new(),
             dlna_servers: Vec::new(),
             torrent_sources: Vec::new(),
+            spotify_accounts: Vec::new(),
+            youtube_music_accounts: Vec::new(),
             torrent_upload: TorrentUpload::default(),
             torrents_enabled: false,
             legacy_lastfm_enabled: None,

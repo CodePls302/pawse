@@ -76,6 +76,9 @@ Library and sources:
   entry-to-item resolution both use.
 - `subsonic_settings.rs`, `jellyfin_settings.rs`, `dlna_settings.rs`,
   `torrent_settings.rs` — each kind's connect/add flow and group.
+- `streaming_settings.rs` — the Spotify and YouTube Music groups: Spotify's browser sign-in
+  (PKCE on a loopback port, cancellable), YouTube Music's sign-in imported from a browser or
+  pasted, and getting yt-dlp ready (after a connect, and at launch when either is configured).
 - `cache_settings.rs` — the network-cache group; `cache_fill.rs` — saving server tracks
   into the cache; `album_export.rs` — moving an album into a music folder.
 - `tag_editor_view.rs` — the track and album tag modal.

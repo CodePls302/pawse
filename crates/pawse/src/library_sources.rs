@@ -8,7 +8,8 @@ use crate::localization::{LangChanged, tr};
 use crate::servers::{Peers, RemoteError, RemoteServer, ServerKind};
 use crate::services::Services;
 use crate::settings_store::{
-    DlnaServer, JellyfinServer, SettingsStore, SubsonicServer, TorrentSource,
+    DlnaServer, JellyfinServer, SettingsStore, SpotifyAccount, SubsonicServer, TorrentSource,
+    YouTubeMusicAccount,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,6 +169,8 @@ pub struct LibrarySources {
     jellyfin: Vec<JellyfinServer>,
     dlna: Vec<DlnaServer>,
     torrents: Vec<TorrentSource>,
+    spotify: Vec<SpotifyAccount>,
+    youtube_music: Vec<YouTubeMusicAccount>,
     servers: Vec<RemoteServer>,
     dlna_discovery: DlnaDiscovery,
     peers: HashMap<String, Peers>,
@@ -237,6 +240,8 @@ impl LibrarySources {
                 || store.jellyfin_servers() != this.jellyfin.as_slice()
                 || store.dlna_servers() != this.dlna.as_slice()
                 || store.torrent_sources() != this.torrents.as_slice()
+                || store.spotify_accounts() != this.spotify.as_slice()
+                || store.youtube_music_accounts() != this.youtube_music.as_slice()
             {
                 this.load(cx);
             }
@@ -247,6 +252,8 @@ impl LibrarySources {
             jellyfin: Vec::new(),
             dlna: Vec::new(),
             torrents: Vec::new(),
+            spotify: Vec::new(),
+            youtube_music: Vec::new(),
             servers: Vec::new(),
             dlna_discovery: DlnaDiscovery::default(),
             peers: HashMap::new(),
@@ -400,13 +407,22 @@ impl LibrarySources {
         self.jellyfin = cx.global::<SettingsStore>().jellyfin_servers().to_vec();
         self.dlna = cx.global::<SettingsStore>().dlna_servers().to_vec();
         self.torrents = cx.global::<SettingsStore>().torrent_sources().to_vec();
+        self.spotify = cx.global::<SettingsStore>().spotify_accounts().to_vec();
+        self.youtube_music = cx
+            .global::<SettingsStore>()
+            .youtube_music_accounts()
+            .to_vec();
         self.summaries = cx.global::<Services>().library.sources();
         self.syncing = cx.global::<Services>().library.remote_syncing();
         self.servers = crate::remote_settings::configured_servers(
-            &self.subsonic,
-            &self.jellyfin,
-            &self.dlna,
-            &self.torrents,
+            crate::remote_settings::Configured {
+                subsonic: &self.subsonic,
+                jellyfin: &self.jellyfin,
+                dlna: &self.dlna,
+                torrents: &self.torrents,
+                spotify: &self.spotify,
+                youtube_music: &self.youtube_music,
+            },
             &cx.global::<Services>().torrents,
         );
         self.watch_peers(cx);

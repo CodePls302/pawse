@@ -58,6 +58,7 @@ pub struct LibraryPage {
     pub sources: Entity<crate::library_sources::LibrarySources>,
     pub subsonic_inputs: crate::remote_settings::ServerInputs,
     pub jellyfin_inputs: crate::remote_settings::ServerInputs,
+    pub streaming_inputs: crate::streaming_settings::StreamingInputs,
     pub dlna_address: Entity<InputState>,
     pub torrent_magnet: Entity<InputState>,
 }
@@ -113,6 +114,14 @@ pub fn build_settings_pages(
             .group(crate::jellyfin_settings::jellyfin_group(
                 library_page.sources.clone(),
                 library_page.jellyfin_inputs,
+            ))
+            .group(crate::streaming_settings::spotify_group(
+                library_page.sources.clone(),
+                library_page.streaming_inputs.clone(),
+            ))
+            .group(crate::streaming_settings::youtube_music_group(
+                library_page.sources.clone(),
+                library_page.streaming_inputs,
             ))
             .group(crate::dlna_settings::dlna_group(
                 library_page.sources.clone(),

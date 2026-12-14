@@ -17,6 +17,11 @@ the bytes of a track (`remote_media/doc.md`).
   error → `RemoteError`. Jellyfin adds `authenticate` (log in once, keep the token), DLNA
   `describe` (an address typed by the user → `dlna::Device`).
 - `torrent/mod.rs` — `TorrentHost`, the adapter over the `torrent` crate, error mapping.
+- `youtube_music.rs` — adapter over the `youtube_music` crate; `fetch_range` is shared with
+  Spotify (both play through `youtube_music::streams()`).
+- `spotify.rs` — `SpotifyConfig` (Web API config + the YouTube session used for audio + the
+  match file), the adapter, and `MatchStore`.
+- `matching.rs` — scoring YouTube Music search results against a Spotify track.
 - `torrent/index.rs` — a torrent → `RemoteSong`s without downloading it: probe plan, tag
   scan, saved index and covers. `index/tests.rs` covers the plan, the metadata bounds and an
   end-to-end index of a torrent served by a loopback seeder.
@@ -161,6 +166,45 @@ Engine behaviour (patience, leases, probes) is in `torrent/src/doc.md`.
 - `state_lock` serializes what writes or deletes a torrent's files in the state dir:
   `resolve`, `forget`, saving an index (which also checks the `.torrent` still exists, so a
   sync finishing after a removal leaves no orphans).
+
+## Streaming services
+
+Spotify and YouTube Music are kinds like the others: synced into the library, played
+through `HttpMedia` and the cache, liked and imported as playlists through the same rows.
+Both play audio from YouTube Music, because neither service lets other apps decode its
+streams; the protocols are in `youtube_music/src/doc.md` and `spotify/src/doc.md`.
+
+- Stored names are `spotify` and `ytmusic` (a `<kind>-cover://` locator allows only
+  lowercase letters). Both are titled by name: the account's display name or handle.
+- Every song has suffix `m4a`: `youtube_music::streams` resolves AAC in MP4 (itag 141 for
+  Premium sign-ins, else 140) directly via InnerTube `VISIONOS` with yt-dlp as fallback, which
+  the decoder streams and seeks; size is unknown until the first range answers.
+- YouTube Music: `songs` = liked songs ∪ library songs ∪ every library playlist, by video id
+  (fetched concurrently: liked/library/playlist-list in parallel, then playlist items across 4
+  workers in deterministic order); covers are the thumbnail URLs, resized by
+  `youtube_music::cover_url`. Likes are written back (`like/like`, `like/removelike`).
+  `PlaylistScope` is ignored: the library playlist list does not say who made a playlist, and
+  Liked Music / Episodes for later are skipped.
+- Spotify: `songs` = Liked Songs ∪ saved albums ∪ playlists the user owns or collaborates on
+  (fetched concurrently: liked/albums/playlist-list in parallel, then playlist items across 4
+  workers; the Web API refuses the items of anyone else's). `Mine` is the same set, `All` adds
+  the rest and skips what is refused. Likes go to `/me/library`.
+- Spotify audio: a sync writes each track's title, artists, album, length and ISRC to
+  `<data>/pawse/spotify/<user>/matches.json`; the first play searches YouTube Music (songs,
+  then everything, then quoted ISRC as last resort), takes the best `matching::score` at or
+  above 4, and keeps the video id until the track's recording metadata changes (diacritics are
+  folded and version words like `live`/`acoustic`/`remix` are kept in the query). Concurrent
+  requests for the same unmatched track share one search, and match writes flush asynchronously
+  off the playback path. When a kept video is gone (`NotFound`), it is dropped and the track is
+  matched again without it, once per play. A sync only adds or updates entries, so a failed or
+  empty sync loses nothing. A track never synced has no metadata and fails with a hint to sync
+  again. The account folder is the user id with every byte other than `[A-Za-z0-9]` written
+  `_xx`, so ids never share a folder. The YouTube session is the first YouTube Music account
+  (signed out when there is none), so Premium quality follows a connected YouTube account.
+- `forget` (account removed) deletes Spotify's token and match files; a sync still running
+  for that account can no longer write either.
+- Reconnecting an account replaces it in place, so the first YouTube Music account (the one
+  Spotify plays through) stays first.
 
 ## Decisions
 

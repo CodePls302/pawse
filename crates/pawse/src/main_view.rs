@@ -344,6 +344,7 @@ impl MainView {
             sources: library_sources.clone(),
             subsonic_inputs: crate::remote_settings::ServerInputs::new(window, cx),
             jellyfin_inputs: crate::remote_settings::ServerInputs::new(window, cx),
+            streaming_inputs: crate::streaming_settings::StreamingInputs::new(window, cx),
             dlna_address: crate::dlna_settings::address_input(window, cx),
             torrent_magnet: crate::torrent_settings::magnet_input(window, cx),
         };

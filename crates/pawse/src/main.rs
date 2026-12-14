@@ -81,6 +81,7 @@ pub mod similar_tracks;
 pub mod single_instance;
 pub mod sleep_timer;
 pub mod spectrum_view;
+pub mod streaming_settings;
 pub mod subsonic_settings;
 pub mod tag_editor_view;
 pub mod theme_colors;
@@ -330,6 +331,7 @@ fn main() {
         cx.set_global(services);
         crate::library_scan_indicator::setup(cx);
         crate::remote_settings::watch_offline_servers(cx);
+        crate::streaming_settings::prepare_on_start(cx);
 
         {
             let (stored, initial_volume, show_device_picker) = {
