@@ -236,9 +236,10 @@ impl LyricsView {
                 |this, _, event: &EngineEvent, cx| match event {
                     EngineEvent::PositionChanged(pos) => this.update_active(*pos, cx),
                     EngineEvent::Playing => this.set_playing(true, cx),
-                    EngineEvent::Paused | EngineEvent::TrackEnded | EngineEvent::Error(_) => {
-                        this.set_playing(false, cx)
-                    }
+                    EngineEvent::Paused
+                    | EngineEvent::TrackEnded
+                    | EngineEvent::CrossfadeStarted
+                    | EngineEvent::Error(_) => this.set_playing(false, cx),
                     EngineEvent::Stopped => {
                         this.set_playing(false, cx);
                         this.clear(cx)

@@ -396,7 +396,7 @@ fn detach_queue_from_gone_playlist(cx: &mut App) {
     save_playback(cx);
 }
 
-fn advance_on_track_end(cx: &mut App) {
+pub(crate) fn advance_on_track_end(cx: &mut App) {
     let timer_stop = crate::sleep_timer::stop_at_track_end(cx);
     let services = cx.global::<Services>();
     let stop = timer_stop
@@ -876,6 +876,7 @@ pub fn effective_volume(cx: &App) -> f32 {
 fn playback_mode_changed(cx: &mut App) {
     let bus = cx.global::<Services>().library_event_bus.clone();
     bus.update(cx, |_, cx| cx.emit(LibraryEvent::PlaybackModeChanged));
+    crate::crossfade::refresh(cx);
 }
 
 fn repeat_to_remote(mode: crate::playback_queue::RepeatMode) -> pawse_remote::RepeatMode {
@@ -905,6 +906,7 @@ pub fn queue_mutated(cx: &mut App) {
     bus.update(cx, |_, cx| cx.emit(LibraryEvent::QueueChanged));
     save_playback(cx);
     publish_remote_state(cx);
+    crate::crossfade::refresh(cx);
 }
 
 pub fn publish_remote_lyrics_change(cx: &mut App) {
@@ -966,6 +968,7 @@ pub async fn run_engine_events_bus(
     while let Ok(event) = events.recv_async().await {
         match &event {
             EngineEvent::Preparing { duration } => {
+                cx.update(crate::crossfade::on_unloaded);
                 current_duration = None;
                 current_position_ms.store(0, Ordering::Relaxed);
                 current_duration_ms.store(
@@ -984,6 +987,7 @@ pub async fn run_engine_events_bus(
                 cx.update(|cx| {
                     resume_restored_position(cx, duration_ms);
                     loudness.loaded(cx);
+                    crate::crossfade::on_loaded(cx);
                 });
                 publish_now_playing(cx);
             }
@@ -999,6 +1003,8 @@ pub async fn run_engine_events_bus(
                 if loudness.wants_next(*dur, current_duration) {
                     cx.update(|cx| loudness.prepare_next(cx));
                 }
+                let position = *dur;
+                cx.update(|cx| crate::crossfade::on_position(cx, position, current_duration));
             }
             EngineEvent::Playing => {
                 is_playing.store(true, Ordering::Relaxed);
@@ -1010,10 +1016,19 @@ pub async fn run_engine_events_bus(
             }
             EngineEvent::TrackEnded => {
                 is_playing.store(false, Ordering::Relaxed);
-                cx.update(advance_on_track_end);
+                cx.update(|cx| {
+                    crate::crossfade::on_unloaded(cx);
+                    advance_on_track_end(cx);
+                });
+                publish_now_playing(cx);
+            }
+            EngineEvent::CrossfadeStarted => {
+                is_playing.store(false, Ordering::Relaxed);
+                cx.update(crate::crossfade::advance);
                 publish_now_playing(cx);
             }
             EngineEvent::Stopped => {
+                cx.update(crate::crossfade::on_unloaded);
                 is_playing.store(false, Ordering::Relaxed);
                 current_position_ms.store(0, Ordering::Relaxed);
                 current_duration_ms.store(0, Ordering::Relaxed);
@@ -1030,6 +1045,7 @@ pub async fn run_engine_events_bus(
                 publish_now_playing(cx);
             }
             EngineEvent::Error(message) => {
+                cx.update(crate::crossfade::on_unloaded);
                 is_playing.store(false, Ordering::Relaxed);
                 current_duration_ms.store(0, Ordering::Relaxed);
                 let message = message.clone();
@@ -1049,6 +1065,12 @@ pub async fn run_engine_events_bus(
                 publish_now_playing(cx);
             }
         }
+        // Subscribers see a crossfade as the gapless hand-over it replaces:
+        // `TrackEnded`, then `Loaded` and `Playing` of the next track.
+        let event = match event {
+            EngineEvent::CrossfadeStarted => EngineEvent::TrackEnded,
+            event => event,
+        };
         cx.update(|cx| engine_event_bus.update(cx, |_, cx| cx.emit(event)));
     }
 }

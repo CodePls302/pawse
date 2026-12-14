@@ -90,6 +90,7 @@ pub fn build_settings_pages(
     ];
     let general = SettingPage::new(tr().settings_general.clone())
         .group(general_group(remote_port_input))
+        .group(crate::crossfade_settings::settings_group())
         .group(similar_group())
         .group(streaming_group())
         .group(crate::sleep_timer::settings::settings_group(
