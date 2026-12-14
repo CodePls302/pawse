@@ -1,12 +1,19 @@
 //! A small, crisp copy of the spectrum for page headers (the playlist hero):
 //! the same feed as Cover view and the backdrop, painted with the user's style
 //! and colour by `paint`, in a style that reads at a header's height.
+//!
+//! To keep `LibraryView`'s `view_cache` intact at 30 fps, the hero only mounts
+//! a zero-notify [`placeholder`] canvas that records its screen bounds and clip
+//! mask into a shared [`MiniSlot`]. [`MiniSpectrumOverlay`] sits outside
+//! `LibraryView` in `MainView`, observes the spectrum feed and paints into that
+//! slot without ever invalidating the cached track list.
 
-use std::time::{Duration, Instant};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use gpui::{
-    App, Context, Entity, EntityId, IntoElement, ParentElement, Render, Styled, Subscription,
-    Window, canvas, div,
+    App, Bounds, ContentMask, Context, Entity, EntityId, IntoElement, ParentElement, Pixels,
+    Render, Styled, Subscription, Window, canvas, div,
 };
 
 use super::{SpectrumView, effective_style, shared};
@@ -14,11 +21,6 @@ use crate::settings_store::SpectrumStyle;
 
 /// Narrower than this the mini spectrum paints nothing (a squeezed header).
 pub const MIN_WIDTH: f32 = 120.;
-/// A mini spectrum not painted for this long is off screen (scrolled away,
-/// its page under another one): it stops redrawing, and after
-/// `RELEASE_AFTER` gives the feed back until it is rendered again.
-const ON_SCREEN: Duration = Duration::from_millis(500);
-const RELEASE_AFTER: Duration = Duration::from_secs(1);
 
 /// The style the mini spectrum draws for the user's `style`: the ones with
 /// label rows, scales or a cover to sit on become the plain silhouette, the
@@ -46,144 +48,173 @@ pub fn available(cx: &App) -> bool {
             .has_signal_tap()
 }
 
-/// What the mini spectrum does with the feed, from whether its host wants it
-/// live and when it was last painted.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Demand {
-    /// Registered with the feed and redrawn on every feed frame.
-    Draw,
-    /// Registered, but off screen for now: feed frames are not redrawn.
-    Hold,
-    /// Not registered: not live, or off screen long enough to give it back.
-    Release,
+/// Screen bounds and clip mask of the currently visible playlist hero slot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SlotTarget {
+    pub bounds: Bounds<Pixels>,
+    pub mask: ContentMask<Pixels>,
 }
 
-pub(crate) fn demand(live: bool, painted_at: Option<Instant>, now: Instant) -> Demand {
-    if !live {
-        return Demand::Release;
+/// Shared hand-off between `LibraryView` (cached) and [`MiniSpectrumOverlay`]
+/// (uncached sibling). Mutated only during `LibraryView`'s real prepaint: when
+/// `LibraryView` is replayed from cache, the previous target stays valid.
+#[derive(Clone, Default)]
+pub struct MiniSlot(Rc<RefCell<Option<SlotTarget>>>);
+
+impl MiniSlot {
+    pub fn clear(&self) {
+        *self.0.borrow_mut() = None;
     }
-    match painted_at.map(|at| now.saturating_duration_since(at)) {
-        // just made live and not painted yet: the host is about to paint it
-        None => Demand::Draw,
-        Some(age) if age < ON_SCREEN => Demand::Draw,
-        Some(age) if age < RELEASE_AFTER => Demand::Hold,
-        Some(_) => Demand::Release,
+
+    pub fn record(&self, bounds: Bounds<Pixels>, mask: ContentMask<Pixels>) {
+        *self.0.borrow_mut() = Some(SlotTarget { bounds, mask });
+    }
+
+    pub fn get(&self) -> Option<SlotTarget> {
+        *self.0.borrow()
     }
 }
 
-pub struct MiniSpectrum {
+/// Placed as the first child of `LibraryView`: clears the slot whenever
+/// `LibraryView` genuinely repaints, so navigating away or scrolling the hero
+/// off screen drops the slot in the same frame. Skipped when `LibraryView` is
+/// replayed from cache.
+pub fn clear_on_prepaint(slot: MiniSlot) -> impl IntoElement {
+    canvas(
+        move |_, _, _| {
+            slot.clear();
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .size_0()
+}
+
+/// Placed inside the playlist hero's right-hand pane while a track is playing:
+/// records the pane's exact window bounds and scroll clip mask without
+/// notifying or subscribing to the spectrum feed.
+pub fn placeholder(slot: MiniSlot) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            slot.record(bounds, window.content_mask());
+        },
+        |_, (), _, _| {},
+    )
+    .size_full()
+}
+
+/// Whether the recorded slot should keep the feed consumer active.
+pub(crate) fn active_width(host_visible: bool, target: Option<SlotTarget>) -> Option<f32> {
+    if !host_visible {
+        return None;
+    }
+    let width = f32::from(target?.bounds.size.width);
+    (width >= MIN_WIDTH).then_some(width)
+}
+
+/// Sibling overlay owned by `MainView` (outside `LibraryView`'s cache).
+/// Paints the live mini spectrum into the latest [`MiniSlot`] target.
+pub struct MiniSpectrumOverlay {
     id: EntityId,
-    feed: Option<Entity<SpectrumView>>,
-    live: bool,
+    feed: Entity<SpectrumView>,
+    slot: MiniSlot,
+    host_visible: bool,
     registered: bool,
     width: f32,
-    painted_at: Option<Instant>,
-    _observe: Option<Subscription>,
+    _observe: Subscription,
     _release: Subscription,
 }
 
-impl MiniSpectrum {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+impl MiniSpectrumOverlay {
+    pub fn new(feed: Entity<SpectrumView>, slot: MiniSlot, cx: &mut Context<Self>) -> Self {
         let id = cx.entity_id();
+        let observe = cx.observe(&feed, |this: &mut Self, _, cx| this.on_feed_frame(cx));
         let release = cx.on_release(move |this: &mut Self, cx: &mut App| {
-            if let Some(feed) = this.feed.take()
-                && this.registered
-            {
-                feed.update(cx, |feed, cx| feed.set_consumer(id, None, cx));
+            if this.registered {
+                this.feed
+                    .update(cx, |feed, cx| feed.set_consumer(id, None, cx));
             }
         });
         Self {
             id,
-            feed: None,
-            live: false,
+            feed,
+            slot,
+            host_visible: true,
             registered: false,
             width: 0.,
-            painted_at: None,
-            _observe: None,
+            _observe: observe,
             _release: release,
         }
     }
 
-    /// The host says every render whether it shows the mini spectrum (a
-    /// track is playing and `available`); a no-op unless something changed.
-    pub fn set_live(&mut self, live: bool, cx: &mut Context<Self>) {
-        if live && self.feed.is_none() {
-            self.feed = shared(cx);
-            self._observe = self
-                .feed
-                .as_ref()
-                .map(|feed| cx.observe(feed, |this: &mut Self, _, cx| this.on_feed_frame(cx)));
+    /// `MainView` updates this every render (`!cover_mode && !show_settings &&
+    /// !show_tools`). Leaving the library releases the feed at once.
+    pub fn set_host_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.host_visible == visible {
+            return;
         }
-        let live = live && self.feed.is_some();
-        if live && !self.live {
-            // a fresh start counts as a paint: if the host does not lay the
-            // mini out (its header is scrolled away), it lets go in a second
-            self.painted_at = Some(Instant::now());
+        self.host_visible = visible;
+        if !visible {
+            self.sync_consumer(None, cx);
         }
-        self.live = live;
-        self.sync(cx);
     }
 
     fn on_feed_frame(&mut self, cx: &mut Context<Self>) {
-        match demand(self.live, self.painted_at, Instant::now()) {
-            Demand::Draw => cx.notify(),
-            Demand::Hold => {}
-            Demand::Release => self.sync(cx),
+        if active_width(self.host_visible, self.slot.get()).is_some() && self.registered {
+            self.feed.update(cx, |feed, _| feed.note_paint_requested());
+            cx.notify();
         }
     }
 
-    fn sync(&mut self, cx: &mut Context<Self>) {
-        let wanted = demand(self.live, self.painted_at, Instant::now()) != Demand::Release;
-        if wanted == self.registered {
-            return;
+    fn sync_consumer(&mut self, width: Option<f32>, cx: &mut Context<Self>) {
+        match (self.registered, width) {
+            (false, None) => return,
+            (true, Some(w)) if (w - self.width).abs() < 1. => return,
+            _ => {}
         }
-        let Some(feed) = self.feed.clone() else {
-            return;
-        };
-        self.registered = wanted;
-        let (id, width) = (self.id, self.width);
-        feed.update(cx, |feed, cx| {
-            feed.set_consumer(id, wanted.then_some(width), cx);
-        });
-    }
-
-    fn painted(&mut self, width: f32, cx: &mut Context<Self>) {
-        self.painted_at = Some(Instant::now());
-        let resized = (width - self.width).abs() >= 1.;
-        self.width = width;
-        if !self.registered {
-            self.sync(cx);
-        } else if resized && let Some(feed) = self.feed.clone() {
-            let id = self.id;
-            feed.update(cx, |feed, cx| feed.set_consumer(id, Some(width), cx));
-        }
+        self.registered = width.is_some();
+        self.width = width.unwrap_or(0.);
+        let id = self.id;
+        self.feed
+            .update(cx, |feed, cx| feed.set_consumer(id, width, cx));
     }
 }
 
-impl Render for MiniSpectrum {
+impl Render for MiniSpectrumOverlay {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = div().size_full();
-        let (true, Some(feed)) = (self.live, self.feed.clone()) else {
+        let root = div().absolute().inset_0();
+        if !self.host_visible {
             return root;
-        };
-        let style = mini_style(effective_style(feed.read(cx).style(), cx));
+        }
+        let style = mini_style(effective_style(self.feed.read(cx).style(), cx));
+        let slot = self.slot.clone();
+        let slot_paint = self.slot.clone();
         let this = cx.entity();
-        let painter = feed.clone();
+        let feed_prepaint = self.feed.clone();
+        let feed_paint = self.feed.clone();
         root.child(
             canvas(
-                move |bounds, _, cx| {
-                    let width = f32::from(bounds.size.width);
-                    this.update(cx, |this, cx| this.painted(width, cx));
-                    feed.update(cx, |feed, _| feed.mark_painted());
+                move |_, _, cx| {
+                    let target = slot.get();
+                    let width = active_width(true, target);
+                    this.update(cx, |this, cx| this.sync_consumer(width, cx));
+                    if width.is_some() {
+                        feed_prepaint.update(cx, |feed, _| feed.mark_painted());
+                    }
                 },
-                move |bounds, (), window, cx| {
-                    if f32::from(bounds.size.width) < MIN_WIDTH {
+                move |_, (), window, cx| {
+                    let Some(target) = slot_paint.get() else {
+                        return;
+                    };
+                    if f32::from(target.bounds.size.width) < MIN_WIDTH {
                         return;
                     }
-                    painter.update(cx, |feed, cx| {
-                        if feed.is_running() {
-                            feed.paint_into(style, bounds, window, cx);
-                        }
+                    window.with_content_mask(Some(target.mask), |window| {
+                        feed_paint.update(cx, |feed, cx| {
+                            if feed.has_demand() {
+                                feed.paint_into(style, target.bounds, window, cx);
+                            }
+                        });
                     });
                 },
             )
@@ -195,6 +226,15 @@ impl Render for MiniSpectrum {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{point, px, size};
+
+    fn target(width: f32) -> SlotTarget {
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(width), px(84.)));
+        SlotTarget {
+            bounds,
+            mask: ContentMask { bounds },
+        }
+    }
 
     #[test]
     fn styles_with_labels_or_a_cover_become_the_silhouette() {
@@ -217,20 +257,21 @@ mod tests {
     }
 
     #[test]
-    fn a_live_mini_draws_until_it_goes_off_screen_then_gives_the_feed_back() {
-        let now = Instant::now();
-        assert_eq!(demand(true, None, now), Demand::Draw);
-        assert_eq!(demand(true, Some(now), now), Demand::Draw);
-        let held = now + ON_SCREEN + Duration::from_millis(10);
-        assert_eq!(demand(true, Some(now), held), Demand::Hold);
-        let gone = now + RELEASE_AFTER + Duration::from_millis(10);
-        assert_eq!(demand(true, Some(now), gone), Demand::Release);
-    }
+    fn slot_records_clears_and_filters_by_host_and_min_width() {
+        let slot = MiniSlot::default();
+        assert_eq!(slot.get(), None);
+        assert_eq!(active_width(true, slot.get()), None);
 
-    #[test]
-    fn a_mini_that_is_not_live_never_holds_the_feed() {
-        let now = Instant::now();
-        assert_eq!(demand(false, None, now), Demand::Release);
-        assert_eq!(demand(false, Some(now), now), Demand::Release);
+        let narrow = target(MIN_WIDTH - 1.);
+        slot.record(narrow.bounds, narrow.mask);
+        assert_eq!(active_width(true, slot.get()), None);
+
+        let wide = target(240.);
+        slot.record(wide.bounds, wide.mask);
+        assert_eq!(active_width(true, slot.get()), Some(240.));
+        assert_eq!(active_width(false, slot.get()), None);
+
+        slot.clear();
+        assert_eq!(slot.get(), None);
     }
 }

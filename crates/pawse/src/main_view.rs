@@ -46,6 +46,7 @@ use crate::scrobble_settings::{ScrobbleInputs, ScrobbleUiState};
 use crate::settings_store::{BlurBackground, SettingsStore, ui_scale};
 use crate::settings_view::SettingsSliders;
 use crate::spectrum_view::backdrop::SpectrumBackdrop;
+use crate::spectrum_view::mini::{MiniSlot, MiniSpectrumOverlay};
 use crate::theme_colors::Colors;
 use ui_components::cyber;
 
@@ -108,6 +109,7 @@ pub struct MainView {
     os_fullscreen: bool,
     cover_backdrop: Entity<CoverBackdrop>,
     spectrum_backdrop: Entity<SpectrumBackdrop>,
+    mini_overlay: Entity<MiniSpectrumOverlay>,
     cover_volume: Entity<CoverVolume>,
     _cover_skin: Entity<CoverSkin>,
     show_queue: bool,
@@ -177,7 +179,8 @@ pub struct MainView {
 
 impl MainView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let library_view = cx.new(|cx| LibraryView::new(window, cx));
+        let mini_slot = MiniSlot::default();
+        let library_view = cx.new(|cx| LibraryView::new(mini_slot.clone(), window, cx));
         let view_menu_tab = library_view.read(cx).view_menu_tab();
 
         let library_subscription = cx.subscribe_in(
@@ -567,7 +570,8 @@ impl MainView {
         let cover_backdrop = cx.new(CoverBackdrop::new);
         let cover_backdrop_observe = cx.observe(&cover_backdrop, |_, _, cx| cx.notify());
         let spectrum_feed = cover_mode_view.read(cx).spectrum().clone();
-        let spectrum_backdrop = cx.new(|cx| SpectrumBackdrop::new(spectrum_feed, cx));
+        let spectrum_backdrop = cx.new(|cx| SpectrumBackdrop::new(spectrum_feed.clone(), cx));
+        let mini_overlay = cx.new(|cx| MiniSpectrumOverlay::new(spectrum_feed, mini_slot, cx));
         let cover_skin = crate::cover_skin::shared(cx);
 
         let cover_observe_subscription =
@@ -724,6 +728,7 @@ impl MainView {
             os_fullscreen: false,
             cover_backdrop,
             spectrum_backdrop,
+            mini_overlay,
             cover_volume,
             _cover_skin: cover_skin,
             show_queue: false,
@@ -1066,7 +1071,11 @@ impl Render for MainView {
         };
         self.spectrum_backdrop
             .update(cx, |layer, cx| layer.set_shown(spectrum_backdrop, cx));
-        let has_backdrop = backdrop.is_some() || spectrum_backdrop;
+        let show_library = !cover_mode && !show_screen;
+        self.mini_overlay
+            .update(cx, |overlay, cx| overlay.set_host_visible(show_library, cx));
+        let spectrum_presence = self.spectrum_backdrop.read(cx).presence();
+        let has_backdrop = backdrop.is_some() || spectrum_presence > 0.;
         if backdrop.as_ref().is_some_and(|frame| frame.progress < 1.) {
             window.request_animation_frame();
         }
@@ -1074,15 +1083,11 @@ impl Render for MainView {
         let cover_presence = backdrop
             .as_ref()
             .map_or(0., cover_backdrop::Backdrop::presence);
-        cover_backdrop::set_active(
-            if spectrum_backdrop {
-                1.
-            } else {
-                cover_presence
-            },
-            cx,
-        );
-        let veil = cover_backdrop::veil_factor(cx);
+        // Only the blurred cover-art backdrop publishes to the global popover
+        // veil, so popups and dropdowns stay crisp and opaque over the spectrum
+        // backdrop.
+        cover_backdrop::set_active(cover_presence, cx);
+        let veil = cover_backdrop::veil_for(cover_presence.max(spectrum_presence), cx);
         let stage = stage::Stage::new(
             cover_mode,
             self.cover_mode_view.read(cx),
@@ -1253,7 +1258,7 @@ impl Render for MainView {
                     .when(!cover_mode && !self.show_queue && !self.show_lyrics, |d| {
                         d.mr_4()
                     })
-                    .when(cover_mode, |d| d.relative())
+                    .when(cover_mode || show_library, |d| d.relative())
                     .when_some(area_strip, |d, strip| d.child(strip.layer()))
                     .child(if cover_mode {
                         self.cover_mode_view.clone().into_any_element()
@@ -1264,6 +1269,7 @@ impl Render for MainView {
                     } else {
                         crate::view_cache::full(&self.library_view)
                     })
+                    .when(show_library, |d| d.child(self.mini_overlay.clone()))
                     .when(
                         cover_mode
                             && (chrome_visible || controls_t > 0. || self.spectrum_menu_open),

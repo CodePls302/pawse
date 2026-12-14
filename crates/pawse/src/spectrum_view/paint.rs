@@ -1194,42 +1194,59 @@ pub(super) fn bar_range(style: SpectrumStyle, gain_db: f32) -> (f32, f32) {
 /// Fold a spectrum (`freqs` / `values` in dB) across `BAR_BAND` into `count`
 /// bars, each 0..=1 of `(top_db, bottom_db)`: the loudest point in a bar wins,
 /// and a bar no point lands in takes the blend of its neighbours.
-pub(super) fn fold_bars(
+/// Fold `freqs`/`values` into `count` bars across `BAR_BAND` into `out`
+/// (reusing its allocation), each 0..=1 of `(top_db, bottom_db)`.
+pub(super) fn fold_bars_into(
     freqs: &[f32],
     values: &[f32],
     (top_db, bottom_db): (f32, f32),
     count: usize,
-) -> Vec<f32> {
+    out: &mut Vec<f32>,
+) {
+    out.clear();
     if count == 0 {
-        return Vec::new();
+        return;
     }
+    out.resize(count, f32::NAN);
     let (lo, hi) = (position(BAR_BAND.0), position(BAR_BAND.1));
-    let mut bars = vec![f32::NAN; count];
+    let inv_pos = 1. / (hi - lo);
+    let inv_db = 1. / (top_db - bottom_db);
+    let count_f = count as f32;
     for (&hz, &db) in freqs.iter().zip(values) {
-        let t = (position(hz) - lo) / (hi - lo);
+        let t = (position(hz) - lo) * inv_pos;
         if !(0. ..1.).contains(&t) {
             continue;
         }
-        let i = ((t * count as f32) as usize).min(count - 1);
-        let v = ((db - bottom_db) / (top_db - bottom_db)).clamp(0., 1.);
-        bars[i] = if bars[i].is_nan() { v } else { bars[i].max(v) };
+        let i = ((t * count_f) as usize).min(count - 1);
+        let v = ((db - bottom_db) * inv_db).clamp(0., 1.);
+        out[i] = if out[i].is_nan() { v } else { out[i].max(v) };
     }
     // a bar no point landed in takes the average of its neighbours
     for i in 0..count {
-        if bars[i].is_nan() {
-            let prev = (0..i).rev().find(|&j| !bars[j].is_nan());
-            let next = (i + 1..count).find(|&j| !bars[j].is_nan());
-            bars[i] = match (prev, next) {
+        if out[i].is_nan() {
+            let prev = (0..i).rev().find(|&j| !out[j].is_nan());
+            let next = (i + 1..count).find(|&j| !out[j].is_nan());
+            out[i] = match (prev, next) {
                 (Some(a), Some(b)) => {
                     let t = (i - a) as f32 / (b - a) as f32;
-                    bars[a] * (1. - t) + bars[b] * t
+                    out[a] * (1. - t) + out[b] * t
                 }
-                (Some(a), None) => bars[a],
-                (None, Some(b)) => bars[b],
+                (Some(a), None) => out[a],
+                (None, Some(b)) => out[b],
                 (None, None) => 0.,
             };
         }
     }
+}
+
+pub(super) fn fold_bars(
+    freqs: &[f32],
+    values: &[f32],
+    range: (f32, f32),
+    count: usize,
+) -> Vec<f32> {
+    let mut bars = Vec::with_capacity(count);
+    fold_bars_into(freqs, values, range, count, &mut bars);
     bars
 }
 

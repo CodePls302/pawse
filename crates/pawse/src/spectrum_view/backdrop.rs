@@ -1,6 +1,6 @@
-//! The spectrum behind the whole window: the feed's curve folded into a few
-//! dozen bars, each painted as one gpui drop shadow (an analytic Gaussian, so
-//! the blur costs no render pass and no texture), dimmed, under every surface.
+//! The spectrum behind the whole window: the feed's curve folded into soft
+//! bars, each painted as one gpui drop shadow (an analytic Gaussian, so the
+//! blur costs no render pass and no texture), dimmed, under every surface.
 
 use std::f32::consts::PI;
 use std::time::{Duration, Instant};
@@ -17,13 +17,20 @@ use crate::settings_store::{SettingsStore, SpectrumColor, SpectrumStyle};
 const FADE: Duration = Duration::from_millis(280);
 /// Below this a bar is not painted (a settled or paused spectrum is invisible).
 const MIN_LEVEL: f32 = 0.02;
+/// Smallest per-bar change worth triggering a window redraw for (~1/400th scale).
+const BAR_EPSILON: f32 = 0.0025;
 /// How far up the window a full-scale bar reaches.
 const RISE_REACH: f32 = 0.58;
 const MIRROR_REACH: f32 = 0.5;
 const SLOT_PX: f32 = 56.;
-const MIN_BARS: usize = 10;
-const MAX_BARS: usize = 36;
-const RADIAL_BARS: usize = 18;
+/// Blur-relative spacing factor: a Gaussian with sigma = `blur` merges bars
+/// closer than ~1.45*sigma anyway, so spacing bars out with blur cuts GPU
+/// shadow overdraw dramatically with no visible loss of detail.
+const BLUR_SLOT_FACTOR: f32 = 1.45;
+const MIN_BARS: usize = 8;
+const MAX_BARS: usize = 28;
+const RADIAL_MIN_BARS: usize = 8;
+const RADIAL_MAX_BARS: usize = 14;
 
 /// How the bars of a style are laid out behind the window.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -49,13 +56,42 @@ pub(crate) fn shape(style: SpectrumStyle) -> Shape {
     }
 }
 
-pub(crate) fn bar_count(shape: Shape, width: f32) -> usize {
+/// Adaptive bar count: keeps crisp spacing at low blur and widens the pitch
+/// with blur sigma (Nyquist limit) so large blurs do not stack dozens of
+/// redundant drop-shadow quads over the same pixels.
+pub(crate) fn bar_count(shape: Shape, width: f32, blur: f32) -> usize {
     match shape {
-        Shape::Radial => RADIAL_BARS,
+        Shape::Radial => {
+            let t = ((blur - 24.) / 72.).clamp(0., 1.);
+            (RADIAL_MAX_BARS as f32 - t * (RADIAL_MAX_BARS - RADIAL_MIN_BARS) as f32).round()
+                as usize
+        }
         Shape::Rise | Shape::Mirror => {
-            ((width / SLOT_PX).round() as usize).clamp(MIN_BARS, MAX_BARS)
+            let slot = SLOT_PX.max(blur * BLUR_SLOT_FACTOR);
+            ((width / slot).round() as usize).clamp(MIN_BARS, MAX_BARS)
         }
     }
+}
+
+/// Whether `next` differs visibly enough from `prev` to justify a redraw.
+/// Two all-silent frames (`< min_level`) never differ visibly.
+pub(crate) fn bars_visibly_changed(
+    prev: &[f32],
+    next: &[f32],
+    min_level: f32,
+    epsilon: f32,
+) -> bool {
+    let prev_any = prev.iter().any(|&v| v >= min_level);
+    let next_any = next.iter().any(|&v| v >= min_level);
+    if !prev_any && !next_any {
+        return false;
+    }
+    if prev_any != next_any || prev.len() != next.len() {
+        return true;
+    }
+    prev.iter()
+        .zip(next)
+        .any(|(&a, &b)| (a - b).abs() >= epsilon)
 }
 
 /// One soft shape: a rounded box (`x`, `y`, `w`, `h` in px from the window's
@@ -71,55 +107,62 @@ pub(crate) struct Glow {
     pub level: f32,
 }
 
-/// Lay `bars` (0..=1) out as glows over a `width` × `height` window. `reach`
-/// is the blur, which the rising bars extend past the bottom edge by, so
-/// their feet stay solid instead of fading at the window edge.
-pub(crate) fn glows(shape: Shape, bars: &[f32], width: f32, height: f32, reach: f32) -> Vec<Glow> {
+/// Lay `bars` (0..=1) out as glows over a `width` × `height` window into `out`
+/// (reusing its allocation). `reach` is the blur, which the rising bars extend
+/// past the bottom edge by, so their feet stay solid instead of fading at the
+/// window edge.
+pub(crate) fn glows_into(
+    shape: Shape,
+    bars: &[f32],
+    width: f32,
+    height: f32,
+    reach: f32,
+    out: &mut Vec<Glow>,
+) {
+    out.clear();
     let count = bars.len();
     if count == 0 || width < 1. || height < 1. {
-        return Vec::new();
+        return;
     }
-    let t_of = |i: usize| {
-        if count > 1 {
-            i as f32 / (count - 1) as f32
-        } else {
-            0.
-        }
+    let inv_last = if count > 1 {
+        1. / (count - 1) as f32
+    } else {
+        0.
     };
     match shape {
         Shape::Rise | Shape::Mirror => {
             let slot = width / count as f32;
             let w = slot * 0.86;
+            let inset = (slot - w) / 2.;
             let cy = height * 0.56;
-            bars.iter()
-                .enumerate()
-                .filter(|(_, v)| **v >= MIN_LEVEL)
-                .map(|(i, &v)| {
-                    let x = i as f32 * slot + (slot - w) / 2.;
-                    let lift = v.powf(1.2);
-                    let (y, h) = if shape == Shape::Rise {
-                        let h = lift * height * RISE_REACH;
-                        (height - h, h + reach)
-                    } else {
-                        let h = lift * height * MIRROR_REACH;
-                        (cy - h / 2., h)
-                    };
-                    Glow {
-                        x,
-                        y,
-                        w,
-                        h,
-                        t: t_of(i),
-                        level: v,
-                    }
-                })
-                .collect()
+            for (i, &v) in bars.iter().enumerate() {
+                if v < MIN_LEVEL {
+                    continue;
+                }
+                let x = i as f32 * slot + inset;
+                let lift = v.powf(1.2);
+                let (y, h) = if shape == Shape::Rise {
+                    let h = lift * height * RISE_REACH;
+                    (height - h, h + reach)
+                } else {
+                    let h = lift * height * MIRROR_REACH;
+                    (cy - h / 2., h)
+                };
+                out.push(Glow {
+                    x,
+                    y,
+                    w,
+                    h,
+                    t: i as f32 * inv_last,
+                    level: v,
+                });
+            }
         }
         Shape::Radial => {
             let side = width.min(height);
             let (cx, cy) = (width / 2., height / 2.);
             let ring = side * 0.2;
-            let mut out = Vec::with_capacity(count * 2 + 1);
+            let density_boost = (RADIAL_MAX_BARS as f32 / count as f32).sqrt();
             let bass = bars[..count.div_ceil(6)].iter().copied().fold(0., f32::max);
             if bass >= MIN_LEVEL {
                 let d = ring * (1.4 + 0.3 * bass);
@@ -139,22 +182,31 @@ pub(crate) fn glows(shape: Shape, bars: &[f32], width: f32, height: f32, reach: 
                 // bass at the top, highs at the bottom, both sides
                 let angle = PI * (i as f32 + 0.5) / count as f32;
                 let r = ring + v * side * 0.26;
-                let d = side * (0.04 + 0.07 * v);
+                let d = side * (0.045 + 0.07 * v) * density_boost;
+                let (sin_a, cos_a) = angle.sin_cos();
+                let dy = cy - r * cos_a;
+                let t = i as f32 * inv_last;
                 for sign in [-1., 1.] {
-                    let (gx, gy) = (cx + sign * r * angle.sin(), cy - r * angle.cos());
+                    let gx = cx + sign * r * sin_a;
                     out.push(Glow {
                         x: gx - d / 2.,
-                        y: gy - d / 2.,
+                        y: dy - d / 2.,
                         w: d,
                         h: d,
-                        t: t_of(i),
+                        t,
                         level: v,
                     });
                 }
             }
-            out
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn glows(shape: Shape, bars: &[f32], width: f32, height: f32, reach: f32) -> Vec<Glow> {
+    let mut out = Vec::new();
+    glows_into(shape, bars, width, height, reach, &mut out);
+    out
 }
 
 /// A fade between hidden (0) and shown (1) along `ease_in_out`, as a pure
@@ -217,25 +269,43 @@ impl Fade {
 pub struct SpectrumBackdrop {
     spectrum: Entity<SpectrumView>,
     fade: Fade,
-    /// The last bars read from the feed; kept while fading out, when the feed
-    /// may already have stopped for this consumer.
+    /// The last bars painted; kept while fading out, when the feed may already
+    /// have stopped for this consumer.
     bars: Vec<f32>,
+    /// Scratch buffer reused each feed frame to fold and diff bars without
+    /// allocating.
+    scratch: Vec<f32>,
+    /// Reused glow buffer during paint (zero heap allocations per frame).
+    glows: Vec<Glow>,
+    /// Last measured viewport width (0 until first render).
+    last_width: f32,
+    last_blur: f32,
+    last_style: SpectrumStyle,
     _observe: Subscription,
 }
 
 impl SpectrumBackdrop {
     pub fn new(spectrum: Entity<SpectrumView>, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&spectrum, |this: &mut Self, _, cx| {
-            if this.fade.target() {
-                cx.notify();
-            }
+            this.on_feed_frame(cx);
         });
         Self {
             spectrum,
             fade: Fade::new(false, Instant::now(), FADE),
             bars: Vec::new(),
+            scratch: Vec::new(),
+            glows: Vec::new(),
+            last_width: 0.,
+            last_blur: 0.,
+            last_style: SpectrumStyle::default(),
             _observe: observe,
         }
+    }
+
+    /// Current visibility weight 0..=1 along the show/hide fade, used by
+    /// `MainView` to ease the chrome veil smoothly in lockstep with the layer.
+    pub fn presence(&self) -> f32 {
+        self.fade.level(Instant::now())
     }
 
     /// `MainView` asks every render; a no-op unless the answer changed. The
@@ -254,20 +324,53 @@ impl SpectrumBackdrop {
         cx.notify();
     }
 
-    fn refresh_bars(&mut self, width: f32, cx: &App) {
-        let spectrum = self.spectrum.read(cx);
-        if !spectrum.is_running() {
+    fn on_feed_frame(&mut self, cx: &mut Context<Self>) {
+        if !self.fade.target() {
             return;
+        }
+        let width = self.last_width;
+        if width < 1. {
+            cx.notify();
+            return;
+        }
+        let blur = cx.global::<SettingsStore>().spectrum_backdrop_blur();
+        if !self.fold_into_scratch(width, blur, cx) {
+            return;
+        }
+        if !bars_visibly_changed(&self.bars, &self.scratch, MIN_LEVEL, BAR_EPSILON) {
+            // Keep `bars` updated if all-silent length changed, without redrawing.
+            if self.bars.len() != self.scratch.len() {
+                std::mem::swap(&mut self.bars, &mut self.scratch);
+            }
+            return;
+        }
+        std::mem::swap(&mut self.bars, &mut self.scratch);
+        self.spectrum
+            .update(cx, |feed, _| feed.note_paint_requested());
+        cx.notify();
+    }
+
+    fn fold_into_scratch(&mut self, width: f32, blur: f32, cx: &App) -> bool {
+        let spectrum = self.spectrum.read(cx);
+        if !spectrum.has_demand() {
+            return false;
         }
         let style = effective_style(spectrum.style(), cx);
         let analyzer = spectrum.analyzer();
-        let count = bar_count(shape(style), width);
+        let sh = shape(style);
+        let count = bar_count(sh, width, blur);
         let range = paint::bar_range(style, spectrum.gain().db());
-        let mut bars = paint::fold_bars(analyzer.frequencies(), analyzer.levels(), range, count);
-        if shape(style) != Shape::Radial {
-            paint::monstercat_filter(&mut bars, 1.5);
+        paint::fold_bars_into(
+            analyzer.frequencies(),
+            analyzer.levels(),
+            range,
+            count,
+            &mut self.scratch,
+        );
+        if sh != Shape::Radial {
+            paint::monstercat_filter(&mut self.scratch, 1.5);
         }
-        self.bars = bars;
+        true
     }
 }
 
@@ -282,21 +385,31 @@ impl Render for SpectrumBackdrop {
             window.request_animation_frame();
         }
         let width = f32::from(window.viewport_size().width);
-        if self.fade.target() {
-            self.refresh_bars(width, cx);
-        }
-        let presence = self.fade.level(now);
         let store = cx.global::<SettingsStore>();
         let blur = store.spectrum_backdrop_blur();
+        let presence = self.fade.level(now);
         let strength = store.spectrum_backdrop_opacity() / 100. * presence;
         let spectrum = self.spectrum.read(cx);
         let style = effective_style(spectrum.style(), cx);
         let color = spectrum.color();
+        let sh = shape(style);
+        let width_changed = (width - self.last_width).abs() >= 1.;
+        let params_changed =
+            width_changed || (blur - self.last_blur).abs() >= 0.5 || style != self.last_style;
+        self.last_width = width;
+        self.last_blur = blur;
+        self.last_style = style;
+        if self.fade.target()
+            && (params_changed || self.bars.is_empty())
+            && self.fold_into_scratch(width, blur, cx)
+        {
+            std::mem::swap(&mut self.bars, &mut self.scratch);
+        }
         let palette = super::palette(color, cx);
-        let shape = shape(style);
-        let bars = self.bars.clone();
+        let shape = sh;
         let feed = self.spectrum.clone();
         let painting = self.fade.target();
+        let entity = cx.entity();
         layer.child(
             canvas(
                 move |_, _, cx| {
@@ -304,28 +417,32 @@ impl Render for SpectrumBackdrop {
                         feed.update(cx, |feed, _| feed.mark_painted());
                     }
                 },
-                move |bounds, (), window, _| {
+                move |bounds, (), window, cx| {
                     let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
                     let origin = bounds.origin;
-                    for glow in glows(shape, &bars, w, h, blur) {
-                        let tint = glow_color(style, color, palette.accent, palette.signal, glow);
-                        let alpha = strength * (0.4 + 0.6 * glow.level);
-                        let rect = gpui::Bounds::new(
-                            point(origin.x + px(glow.x), origin.y + px(glow.y)),
-                            size(px(glow.w), px(glow.h)),
-                        );
-                        window.paint_drop_shadows(
-                            rect,
-                            Corners::all(px(glow.w.min(glow.h) / 2.)),
-                            &[BoxShadow {
-                                color: tint.opacity(alpha),
-                                offset: point(px(0.), px(0.)),
-                                blur_radius: px(blur),
-                                spread_radius: px(0.),
-                                inset: false,
-                            }],
-                        );
-                    }
+                    entity.update(cx, |this, _| {
+                        glows_into(shape, &this.bars, w, h, blur, &mut this.glows);
+                        for &glow in &this.glows {
+                            let tint =
+                                glow_color(style, color, palette.accent, palette.signal, glow);
+                            let alpha = strength * (0.4 + 0.6 * glow.level);
+                            let rect = gpui::Bounds::new(
+                                point(origin.x + px(glow.x), origin.y + px(glow.y)),
+                                size(px(glow.w), px(glow.h)),
+                            );
+                            window.paint_drop_shadows(
+                                rect,
+                                Corners::all(px(glow.w.min(glow.h) / 2.)),
+                                &[BoxShadow {
+                                    color: tint.opacity(alpha),
+                                    offset: point(px(0.), px(0.)),
+                                    blur_radius: px(blur),
+                                    spread_radius: px(0.),
+                                    inset: false,
+                                }],
+                            );
+                        }
+                    });
                 },
             )
             .size_full(),
@@ -362,11 +479,57 @@ mod tests {
     }
 
     #[test]
-    fn bar_count_follows_the_width_within_bounds() {
-        assert_eq!(bar_count(Shape::Rise, 100.), MIN_BARS);
-        assert_eq!(bar_count(Shape::Rise, 1_120.), 20);
-        assert_eq!(bar_count(Shape::Mirror, 10_000.), MAX_BARS);
-        assert_eq!(bar_count(Shape::Radial, 400.), RADIAL_BARS);
+    fn bar_count_follows_width_and_thins_out_at_high_blur() {
+        assert_eq!(bar_count(Shape::Rise, 100., 36.), MIN_BARS);
+        assert_eq!(bar_count(Shape::Rise, 1_120., 36.), 20);
+        assert_eq!(bar_count(Shape::Mirror, 10_000., 36.), MAX_BARS);
+        // At maximum blur, Nyquist spacing thins bars to avoid heavy overdraw.
+        assert!(bar_count(Shape::Rise, 1_400., 96.) < bar_count(Shape::Rise, 1_400., 36.));
+        assert_eq!(bar_count(Shape::Radial, 400., 24.), RADIAL_MAX_BARS);
+        assert_eq!(bar_count(Shape::Radial, 400., 96.), RADIAL_MIN_BARS);
+    }
+
+    #[test]
+    fn silent_and_tiny_changes_skip_redraws() {
+        let quiet_a = vec![0.0, 0.01, 0.015];
+        let quiet_b = vec![0.019, 0.0, 0.005];
+        assert!(!bars_visibly_changed(
+            &quiet_a,
+            &quiet_b,
+            MIN_LEVEL,
+            BAR_EPSILON
+        ));
+
+        let live_a = vec![0.4, 0.5, 0.2];
+        let live_near = vec![0.401, 0.501, 0.201];
+        assert!(!bars_visibly_changed(
+            &live_a,
+            &live_near,
+            MIN_LEVEL,
+            BAR_EPSILON
+        ));
+
+        let live_moved = vec![0.4, 0.52, 0.2];
+        assert!(bars_visibly_changed(
+            &live_a,
+            &live_moved,
+            MIN_LEVEL,
+            BAR_EPSILON
+        ));
+
+        // Transitioning between silent and visible always triggers a redraw.
+        assert!(bars_visibly_changed(
+            &quiet_a,
+            &live_a,
+            MIN_LEVEL,
+            BAR_EPSILON
+        ));
+        assert!(bars_visibly_changed(
+            &live_a,
+            &quiet_a,
+            MIN_LEVEL,
+            BAR_EPSILON
+        ));
     }
 
     #[test]
@@ -399,7 +562,7 @@ mod tests {
 
     #[test]
     fn radial_glows_mirror_left_and_right() {
-        let mut bars = vec![0.; RADIAL_BARS];
+        let mut bars = vec![0.; RADIAL_MAX_BARS];
         bars[4] = 0.8;
         let out = glows(Shape::Radial, &bars, 800., 600., 20.);
         assert_eq!(out.len(), 2, "one bar, both sides, no bass disc");

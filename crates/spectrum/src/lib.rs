@@ -156,8 +156,12 @@ fn resample(values: &[f32], count: usize, empty: f32) -> Vec<f32> {
         .collect()
 }
 
-fn approach(current: f64, target: f64, dt: f32, seconds: f32) -> f64 {
-    current + (target - current) * f64::from(1.0 - (-dt / seconds).exp())
+fn approach_alpha(dt: f32, seconds: f32) -> f64 {
+    f64::from(1.0 - (-dt / seconds).exp())
+}
+
+fn approach_with(current: f64, target: f64, alpha: f64) -> f64 {
+    current + (target - current) * alpha
 }
 
 pub struct Analyzer {
@@ -263,6 +267,12 @@ impl Analyzer {
                     && self.zones.iter().all(|&z| z < SETTLED_ZONE_POWER)))
     }
 
+    /// True once every frequency point has decayed below `floor_db` (e.g. a
+    /// backdrop's own visible floor, well above `SETTLED_DB`).
+    pub fn is_settled_below(&self, floor_db: f32) -> bool {
+        self.levels.iter().all(|&l| l < floor_db)
+    }
+
     pub fn reset(&mut self) {
         self.levels.fill(SILENCE_DB);
         self.peaks.fill(SILENCE_DB);
@@ -271,36 +281,57 @@ impl Analyzer {
     }
 
     pub fn update(&mut self, sample_rate: Option<u32>, dt: f32) {
+        self.update_with(sample_rate, dt, true, true);
+    }
+
+    /// Run one frame of analysis. Callers that do not render zone meters or
+    /// peak-hold lines can skip those passes (`compute_zones`, `compute_peaks`).
+    pub fn update_with(
+        &mut self,
+        sample_rate: Option<u32>,
+        dt: f32,
+        compute_zones: bool,
+        compute_peaks: bool,
+    ) {
         let dt = dt.clamp(0.0, MAX_STEP_SECONDS);
         let heard = sample_rate.filter(|&rate| rate > 0 && self.transform(rate));
         let calibration = self.transform.as_ref().map_or(0.0, |t| t.calibration_db);
         let window_power = self.transform.as_ref().map_or(1.0, |t| t.window_power);
+        let inv_bin_hz = 1.0 / self.bin_hz;
 
-        for (z, zone) in ZONES.iter().enumerate() {
-            let power = if heard.is_some() {
-                let high = zone.high.min(self.nyquist);
-                if high > zone.low {
-                    let sum = self.integral(f64::from(high) / self.bin_hz)
-                        - self.integral(f64::from(zone.low) / self.bin_hz);
-                    4.0 * sum.max(0.0) / window_power
+        if compute_zones {
+            let zone_alpha = approach_alpha(dt, ZONE_SECONDS);
+            for (z, zone) in ZONES.iter().enumerate() {
+                let power = if heard.is_some() {
+                    let high = zone.high.min(self.nyquist);
+                    if high > zone.low {
+                        let sum = self.integral(f64::from(high) * inv_bin_hz)
+                            - self.integral(f64::from(zone.low) * inv_bin_hz);
+                        4.0 * sum.max(0.0) / window_power
+                    } else {
+                        0.0
+                    }
                 } else {
                     0.0
-                }
-            } else {
-                0.0
-            };
-            self.zones[z] = approach(self.zones[z], power, dt, ZONE_SECONDS);
+                };
+                self.zones[z] = approach_with(self.zones[z], power, zone_alpha);
+            }
         }
 
         let half = 2f64.powf(f64::from(self.settings.smoothing_octaves) / 2.0);
+        let low_scale = inv_bin_hz / half;
+        let high_scale = inv_bin_hz * half;
         let release = self.settings.release_seconds.max(0.001);
+        let attack_alpha = approach_alpha(dt, ATTACK_SECONDS);
+        let release_alpha = approach_alpha(dt, release);
         for i in 0..self.frequencies.len() {
             let hz = self.frequencies[i];
             let target = if heard.is_some() && hz <= self.nyquist {
-                let low = f64::from(hz) / half / self.bin_hz;
-                let high = f64::from(hz) * half / self.bin_hz;
+                let hz64 = f64::from(hz);
+                let low = hz64 * low_scale;
+                let high = hz64 * high_scale;
                 let power = if high - low < 1.5 {
-                    self.power_at(f64::from(hz) / self.bin_hz)
+                    self.power_at(hz64 * inv_bin_hz)
                 } else {
                     (self.integral(high) - self.integral(low)) / (high - low)
                 };
@@ -309,20 +340,22 @@ impl Analyzer {
                 SILENCE_DB
             };
             let current = self.levels[i];
-            let seconds = if target > current {
-                ATTACK_SECONDS
+            let alpha = if target > current {
+                attack_alpha
             } else {
-                release
+                release_alpha
             };
-            let level = approach(f64::from(current), f64::from(target), dt, seconds) as f32;
+            let level = approach_with(f64::from(current), f64::from(target), alpha) as f32;
             self.levels[i] = level;
-            if level >= self.peaks[i] {
-                self.peaks[i] = level;
-                self.holds[i] = PEAK_HOLD_SECONDS;
-            } else if self.holds[i] > 0.0 {
-                self.holds[i] -= dt;
-            } else {
-                self.peaks[i] = (self.peaks[i] - PEAK_FALL_DB_PER_SECOND * dt).max(level);
+            if compute_peaks {
+                if level >= self.peaks[i] {
+                    self.peaks[i] = level;
+                    self.holds[i] = PEAK_HOLD_SECONDS;
+                } else if self.holds[i] > 0.0 {
+                    self.holds[i] -= dt;
+                } else {
+                    self.peaks[i] = (self.peaks[i] - PEAK_FALL_DB_PER_SECOND * dt).max(level);
+                }
             }
         }
     }

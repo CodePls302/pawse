@@ -89,7 +89,7 @@ static EN: SpectrumStrings = SpectrumStrings {
     ),
     backdrop: SharedString::new_static("Backdrop"),
     backdrop_desc: SharedString::new_static(
-        "A soft, blurred spectrum behind the whole app while music plays. It is hidden where Cover view already shows the spectrum, and with reduced motion.",
+        "A soft, blurred spectrum behind the whole app while music plays (up to 30 fps; slows when unfocused and sleeps when paused or hidden). Turn off to save battery. Hidden where Cover view already shows the spectrum, and with reduced motion.",
     ),
     backdrop_blur: SharedString::new_static("Backdrop blur"),
     backdrop_blur_desc: SharedString::new_static("How soft the backdrop's glow is."),
@@ -129,7 +129,7 @@ static RU: SpectrumStrings = SpectrumStrings {
     ),
     backdrop: SharedString::new_static("Фон"),
     backdrop_desc: SharedString::new_static(
-        "Мягкий размытый спектр за всем приложением, пока играет музыка. Скрыт там, где режим обложки уже показывает спектр, и при уменьшении движения.",
+        "Мягкий размытый спектр за всем приложением, пока играет музыка (до 30 кадров/с; замедляется в фоне и засыпает на паузе). Отключите для экономии заряда. Скрыт при активном спектре на экране обложки и при уменьшении движения.",
     ),
     backdrop_blur: SharedString::new_static("Размытие фона"),
     backdrop_blur_desc: SharedString::new_static("Насколько мягким будет свечение фона."),
@@ -169,7 +169,7 @@ static UK: SpectrumStrings = SpectrumStrings {
     ),
     backdrop: SharedString::new_static("Тло"),
     backdrop_desc: SharedString::new_static(
-        "М’який розмитий спектр за всім застосунком, поки грає музика. Прихований там, де режим обкладинки вже показує спектр, і при зменшенні руху.",
+        "М’який розмитий спектр за всім застосунком, поки грає музика (до 30 кадрів/с; уповільнюється у фоні й засинає на паузі). Вимкніть для економії заряду. Прихований, коли режим обкладинки вже показує спектр, і при зменшенні руху.",
     ),
     backdrop_blur: SharedString::new_static("Розмиття тла"),
     backdrop_blur_desc: SharedString::new_static("Наскільки м’яким буде світіння тла."),
@@ -211,7 +211,7 @@ static DE: SpectrumStrings = SpectrumStrings {
     ),
     backdrop: SharedString::new_static("Hintergrund"),
     backdrop_desc: SharedString::new_static(
-        "Ein weiches, unscharfes Spektrum hinter der ganzen App, während Musik läuft. Ausgeblendet, wo die Cover-Ansicht das Spektrum schon zeigt, und bei reduzierter Bewegung.",
+        "Ein weiches, unscharfes Spektrum hinter der ganzen App bei Wiedergabe (bis 30 fps; langsamer im Hintergrund, schläft bei Pause). Zum Akkusparen ausschalten. Ausgeblendet, wo die Cover-Ansicht das Spektrum zeigt, und bei reduzierter Bewegung.",
     ),
     backdrop_blur: SharedString::new_static("Hintergrund-Unschärfe"),
     backdrop_blur_desc: SharedString::new_static("Wie weich das Leuchten des Hintergrunds ist."),
@@ -253,7 +253,7 @@ static FR: SpectrumStrings = SpectrumStrings {
     ),
     backdrop: SharedString::new_static("Arrière-plan"),
     backdrop_desc: SharedString::new_static(
-        "Un spectre doux et flou derrière toute l’app pendant la lecture. Masqué là où la vue Pochette montre déjà le spectre, et avec la réduction des animations.",
+        "Un spectre doux et flou derrière toute l’app pendant la lecture (jusqu’à 30 ips ; ralenti en arrière-plan, en veille en pause). Désactivez pour économiser la batterie. Masqué quand la vue Pochette montre le spectre et avec les animations réduites.",
     ),
     backdrop_blur: SharedString::new_static("Flou de l’arrière-plan"),
     backdrop_blur_desc: SharedString::new_static("Douceur de la lueur de l’arrière-plan."),
@@ -295,7 +295,7 @@ static ES: SpectrumStrings = SpectrumStrings {
     ),
     backdrop: SharedString::new_static("Fondo"),
     backdrop_desc: SharedString::new_static(
-        "Un espectro suave y desenfocado detrás de toda la app mientras suena música. Se oculta donde la vista de portada ya muestra el espectro y con movimiento reducido.",
+        "Un espectro suave y desenfocado detrás de toda la app mientras suena música (hasta 30 fps; más lento en segundo plano, inactivo en pausa). Desactívalo para ahorrar batería. Se oculta donde la vista de portada ya lo muestra y con movimiento reducido.",
     ),
     backdrop_blur: SharedString::new_static("Desenfoque del fondo"),
     backdrop_blur_desc: SharedString::new_static("Qué tan suave es el brillo del fondo."),
@@ -337,7 +337,7 @@ static PT: SpectrumStrings = SpectrumStrings {
     ),
     backdrop: SharedString::new_static("Fundo"),
     backdrop_desc: SharedString::new_static(
-        "Um espectro suave e desfocado atrás de todo o app enquanto a música toca. Fica oculto onde a vista de capa já mostra o espectro e com movimento reduzido.",
+        "Um espectro suave e desfocado atrás de todo o app enquanto a música toca (até 30 fps; desacelera em segundo plano e dorme em pausa). Desative para economizar bateria. Oculto onde a vista de capa já mostra o espectro e com movimento reduzido.",
     ),
     backdrop_blur: SharedString::new_static("Desfoque do fundo"),
     backdrop_blur_desc: SharedString::new_static("Quão suave é o brilho do fundo."),
@@ -379,7 +379,7 @@ static IT: SpectrumStrings = SpectrumStrings {
     ),
     backdrop: SharedString::new_static("Sfondo"),
     backdrop_desc: SharedString::new_static(
-        "Uno spettro morbido e sfocato dietro tutta l’app mentre suona la musica. Nascosto dove la vista copertina mostra già lo spettro e con il movimento ridotto.",
+        "Uno spettro morbido e sfocato dietro tutta l’app durante la riproduzione (fino a 30 fps; rallenta in background e si ferma in pausa). Disattiva per risparmiare batteria. Nascosto dove la vista copertina mostra già lo spettro e con movimento ridotto.",
     ),
     backdrop_blur: SharedString::new_static("Sfocatura dello sfondo"),
     backdrop_blur_desc: SharedString::new_static("Quanto è morbido il bagliore dello sfondo."),
@@ -421,7 +421,7 @@ static NL: SpectrumStrings = SpectrumStrings {
     ),
     backdrop: SharedString::new_static("Achtergrond"),
     backdrop_desc: SharedString::new_static(
-        "Een zacht, wazig spectrum achter de hele app terwijl er muziek speelt. Verborgen waar de hoesweergave het spectrum al toont, en bij beperkte beweging.",
+        "Een zacht, wazig spectrum achter de hele app tijdens het afspelen (tot 30 fps; trager op de achtergrond en slaapt bij pauze). Zet uit om batterij te besparen. Verborgen waar de hoesweergave het spectrum toont en bij beperkte beweging.",
     ),
     backdrop_blur: SharedString::new_static("Achtergrondvervaging"),
     backdrop_blur_desc: SharedString::new_static("Hoe zacht de gloed van de achtergrond is."),
@@ -463,7 +463,7 @@ static SV: SpectrumStrings = SpectrumStrings {
     ),
     backdrop: SharedString::new_static("Bakgrund"),
     backdrop_desc: SharedString::new_static(
-        "Ett mjukt, suddigt spektrum bakom hela appen medan musik spelas. Dolt där omslagsvyn redan visar spektrumet, och med reducerad rörelse.",
+        "Ett mjukt, suddigt spektrum bakom hela appen under uppspelning (upp till 30 fps; saktar ner i bakgrunden och vilar vid paus). Stäng av för att spara batteri. Dolt där omslagsvyn redan visar spektrumet och vid reducerad rörelse.",
     ),
     backdrop_blur: SharedString::new_static("Bakgrundsoskärpa"),
     backdrop_blur_desc: SharedString::new_static("Hur mjukt bakgrundens sken är."),
@@ -505,7 +505,7 @@ static PL: SpectrumStrings = SpectrumStrings {
     ),
     backdrop: SharedString::new_static("Tło"),
     backdrop_desc: SharedString::new_static(
-        "Miękkie, rozmyte spektrum za całą aplikacją podczas odtwarzania. Ukryte tam, gdzie widok okładki już pokazuje spektrum, i przy ograniczonym ruchu.",
+        "Miękkie, rozmyte spektrum za całą aplikacją podczas odtwarzania (do 30 kl./s; zwalnia w tle i usypia po pauzie). Wyłącz, aby oszczędzać baterię. Ukryte tam, gdzie widok okładki pokazuje spektrum, i przy ograniczonym ruchu.",
     ),
     backdrop_blur: SharedString::new_static("Rozmycie tła"),
     backdrop_blur_desc: SharedString::new_static("Jak miękka jest poświata tła."),
@@ -545,7 +545,7 @@ static CS: SpectrumStrings = SpectrumStrings {
     ),
     backdrop: SharedString::new_static("Pozadí"),
     backdrop_desc: SharedString::new_static(
-        "Měkké rozmazané spektrum za celou aplikací, když hraje hudba. Skryté tam, kde zobrazení obalu už spektrum ukazuje, a při omezení pohybu.",
+        "Měkké rozmazané spektrum za celou aplikací při přehrávání (až 30 sn./s; na pozadí zpomaluje a při pauze usíná). Vypnutím ušetříte baterii. Skryté tam, kde obal už spektrum ukazuje, a při omezení pohybu.",
     ),
     backdrop_blur: SharedString::new_static("Rozmazání pozadí"),
     backdrop_blur_desc: SharedString::new_static("Jak měkká je záře pozadí."),
@@ -585,7 +585,7 @@ static TR: SpectrumStrings = SpectrumStrings {
     ),
     backdrop: SharedString::new_static("Arka plan"),
     backdrop_desc: SharedString::new_static(
-        "Müzik çalarken tüm uygulamanın arkasında yumuşak, bulanık bir spektrum. Kapak görünümünün zaten spektrumu gösterdiği yerde ve azaltılmış harekette gizlenir.",
+        "Müzik çalarken tüm uygulamanın arkasında yumuşak, bulanık bir spektrum (en fazla 30 fps; arka planda yavaşlar, duraklatınca uyur). Pil tasarrufu için kapatabilirsiniz. Kapak görünümünde spektrum varken ve azaltılmış harekette gizlenir.",
     ),
     backdrop_blur: SharedString::new_static("Arka plan bulanıklığı"),
     backdrop_blur_desc: SharedString::new_static("Arka plan parıltısının ne kadar yumuşak olduğu."),
@@ -625,7 +625,7 @@ static ZH: SpectrumStrings = SpectrumStrings {
     ),
     backdrop: SharedString::new_static("背景"),
     backdrop_desc: SharedString::new_static(
-        "播放音乐时，在整个应用后面显示柔和的模糊频谱。在封面视图已显示频谱的地方以及减少动态效果时隐藏。",
+        "播放音乐时在应用背后显示柔和的模糊频谱（最高 30 fps；后台降频，暂停或隐藏时休眠）。关闭可省电。封面视图已显示频谱时或开启减少动态效果时隐藏。",
     ),
     backdrop_blur: SharedString::new_static("背景模糊"),
     backdrop_blur_desc: SharedString::new_static("背景光晕的柔和程度。"),
@@ -663,7 +663,7 @@ static JA: SpectrumStrings = SpectrumStrings {
     ),
     backdrop: SharedString::new_static("背景"),
     backdrop_desc: SharedString::new_static(
-        "音楽の再生中、アプリ全体の後ろにぼかした柔らかなスペクトラムを表示します。カバー表示ですでにスペクトラムがある場所と、視差効果を減らす設定では非表示になります。",
+        "再生中にアプリ全体の後ろへぼかしたスペクトラムを表示します（最大30fps、非アクティブ時は減速、一時停止や非表示時は停止）。バッテリー節約のためオフにできます。カバー表示で表示中や視差効果を減らす設定では非表示です。",
     ),
     backdrop_blur: SharedString::new_static("背景のぼかし"),
     backdrop_blur_desc: SharedString::new_static("背景の光のやわらかさ。"),
@@ -703,7 +703,7 @@ static KO: SpectrumStrings = SpectrumStrings {
     ),
     backdrop: SharedString::new_static("배경"),
     backdrop_desc: SharedString::new_static(
-        "음악이 재생되는 동안 앱 전체 뒤에 부드럽게 흐린 스펙트럼을 표시합니다. 커버 보기에서 이미 스펙트럼이 보이는 곳과 동작 줄이기 상태에서는 숨겨집니다.",
+        "재생 중 앱 전체 뒤에 부드럽게 흐린 스펙트럼을 표시합니다(최대 30fps, 비활성 시 감속, 일시정지·숨김 시 절전). 배터리를 아끼려면 끌 수 있습니다. 커버 보기에 스펙트럼이 보이거나 동작 줄이기 상태에서는 숨겨집니다.",
     ),
     backdrop_blur: SharedString::new_static("배경 흐림"),
     backdrop_blur_desc: SharedString::new_static("배경 빛의 부드러운 정도."),
@@ -743,7 +743,7 @@ static VI: SpectrumStrings = SpectrumStrings {
     ),
     backdrop: SharedString::new_static("Nền"),
     backdrop_desc: SharedString::new_static(
-        "Phổ âm mờ, dịu phía sau toàn bộ ứng dụng khi đang phát nhạc. Ẩn ở nơi chế độ ảnh bìa đã hiện phổ âm và khi giảm chuyển động.",
+        "Phổ âm mờ, dịu phía sau toàn bộ ứng dụng khi phát nhạc (tối đa 30 fps; chậm lại khi ở nền và nghỉ khi tạm dừng hoặc ẩn). Tắt để tiết kiệm pin. Ẩn khi ảnh bìa đã hiện phổ âm hoặc khi giảm chuyển động.",
     ),
     backdrop_blur: SharedString::new_static("Độ mờ nền"),
     backdrop_blur_desc: SharedString::new_static("Độ dịu của ánh sáng nền."),
@@ -783,7 +783,7 @@ static ID: SpectrumStrings = SpectrumStrings {
     ),
     backdrop: SharedString::new_static("Latar"),
     backdrop_desc: SharedString::new_static(
-        "Spektrum lembut dan buram di belakang seluruh aplikasi saat musik diputar. Disembunyikan di tempat tampilan sampul sudah menampilkan spektrum, dan saat gerakan dikurangi.",
+        "Spektrum lembut dan buram di belakang seluruh aplikasi saat musik diputar (hingga 30 fps; melambat di latar dan tidur saat jeda atau tersembunyi). Matikan untuk menghemat baterai. Disembunyikan saat tampilan sampul menampilkan spektrum dan saat gerakan dikurangi.",
     ),
     backdrop_blur: SharedString::new_static("Keburaman latar"),
     backdrop_blur_desc: SharedString::new_static("Seberapa lembut cahaya latar."),
@@ -823,7 +823,7 @@ static TH: SpectrumStrings = SpectrumStrings {
     ),
     backdrop: SharedString::new_static("พื้นหลัง"),
     backdrop_desc: SharedString::new_static(
-        "สเปกตรัมนุ่มเบลอด้านหลังทั้งแอปขณะเล่นเพลง ซ่อนในที่ที่มุมมองปกแสดงสเปกตรัมอยู่แล้ว และเมื่อลดการเคลื่อนไหว",
+        "สเปกตรัมนุ่มเบลอด้านหลังทั้งแอปขณะเล่นเพลง (สูงสุด 30 fps ช้าลงเมื่ออยู่เบื้องหลังและหยุดเมื่อพักหรือซ่อน) ปิดเพื่อประหยัดแบตเตอรี่ ซ่อนเมื่อมุมมองปกแสดงสเปกตรัมอยู่แล้วและเมื่อลดการเคลื่อนไหว",
     ),
     backdrop_blur: SharedString::new_static("ความเบลอของพื้นหลัง"),
     backdrop_blur_desc: SharedString::new_static("ความนุ่มของแสงพื้นหลัง"),
@@ -861,7 +861,7 @@ static HI: SpectrumStrings = SpectrumStrings {
     ),
     backdrop: SharedString::new_static("बैकड्रॉप"),
     backdrop_desc: SharedString::new_static(
-        "संगीत चलते समय पूरे ऐप के पीछे एक नरम, धुंधला स्पेक्ट्रम। जहाँ कवर व्यू पहले से स्पेक्ट्रम दिखाता है और कम मोशन में यह छिपा रहता है।",
+        "संगीत चलते समय पूरे ऐप के पीछे नरम, धुंधला स्पेक्ट्रम (अधिकतम 30 fps; बैकग्राउंड में धीमा और पॉज़ या छिपने पर बंद)। बैटरी बचाने के लिए बंद करें। जहाँ कवर व्यू स्पेक्ट्रम दिखाता है और कम मोशन में यह छिपा रहता है।",
     ),
     backdrop_blur: SharedString::new_static("बैकड्रॉप धुंधलापन"),
     backdrop_blur_desc: SharedString::new_static("बैकड्रॉप की चमक कितनी नरम हो।"),

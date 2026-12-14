@@ -3,9 +3,9 @@ use std::rc::Rc;
 use audio_engine::EngineEvent;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AppContext, Context, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, SharedString, Size, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, px, rems, size, svg,
+    AppContext, Context, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Render, SharedString, Size, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, px, rems, size, svg,
 };
 use gpui_component::{
     VirtualListScrollHandle, h_flex,
@@ -33,7 +33,7 @@ use crate::localization::{LangChanged, tr};
 use crate::playback_queue::QueueSource;
 use crate::services::Services;
 use crate::settings_store::SettingsStore;
-use crate::spectrum_view::mini::{self, MiniSpectrum};
+use crate::spectrum_view::mini::{self, MiniSlot};
 
 const TOP_PADDING: f32 = 12.;
 const TRACK_ROW_HEIGHT: f32 = 44.;
@@ -76,7 +76,7 @@ pub struct PlaylistTracksView {
     row_data: Vec<CoverTrackRow>,
     names: TrackNames,
     hero: Hero,
-    mini: Entity<MiniSpectrum>,
+    mini_slot: MiniSlot,
     haystacks: Vec<String>,
     prefs: TrackListPrefs,
     unavailable: Option<SharedString>,
@@ -99,6 +99,7 @@ impl PlaylistTracksView {
         name: SharedString,
         source: QueueSource,
         editable: bool,
+        mini_slot: MiniSlot,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -222,7 +223,7 @@ impl PlaylistTracksView {
             row_data: Vec::new(),
             names,
             hero,
-            mini: cx.new(MiniSpectrum::new),
+            mini_slot,
             haystacks,
             prefs,
             items: Vec::new(),
@@ -263,7 +264,7 @@ impl PlaylistTracksView {
             self.name.clone(),
             self.unavailable.clone(),
             &self.hero,
-            live.then(|| self.mini.clone()),
+            live.then(|| self.mini_slot.clone()),
             colors,
         )
     }
@@ -347,7 +348,6 @@ impl Render for PlaylistTracksView {
         let liked_enabled = cx.global::<SettingsStore>().liked_enabled();
         let playlists_enabled = cx.global::<SettingsStore>().playlists_enabled();
         let live = self.is_playing && self.current_track_id.is_some() && mini::available(cx);
-        self.mini.update(cx, |mini, cx| mini.set_live(live, cx));
         let hero_colors = HeroColors {
             foreground,
             muted_fg,

@@ -481,7 +481,7 @@ impl CoverModeView {
                 cx.notify();
             }
         });
-        let spectrum = cx.new(SpectrumView::new);
+        let spectrum = cx.new(|cx| SpectrumView::new(window, cx));
 
         let is_playing = cx
             .global::<Services>()

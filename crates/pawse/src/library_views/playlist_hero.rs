@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Entity, FontWeight, Hsla, Image, IntoElement, ParentElement, SharedString, Styled,
-    div, px, rems,
+    AnyElement, FontWeight, Hsla, Image, IntoElement, ParentElement, SharedString, Styled, div, px,
+    rems,
 };
 use gpui_component::{h_flex, v_flex};
 use ui_components::cover_thumb::cover_thumb;
@@ -17,7 +17,7 @@ use ui_components::cover_thumb::cover_thumb;
 use crate::cover_art_cache::CoverArtCache;
 use crate::library_service::LibraryService;
 use crate::localization::tr;
-use crate::spectrum_view::mini::MiniSpectrum;
+use crate::spectrum_view::mini::{self, MiniSlot};
 
 /// The list item's height (the hero plus its padding).
 pub(crate) const HEIGHT: f32 = 148.;
@@ -164,7 +164,7 @@ pub(crate) fn render(
     name: SharedString,
     unavailable: Option<SharedString>,
     hero: &Hero,
-    mini: Option<Entity<MiniSpectrum>>,
+    mini: Option<MiniSlot>,
     colors: HeroColors,
 ) -> AnyElement {
     let mut stats = tr().n_tracks(hero.tracks as i64);
@@ -212,7 +212,7 @@ pub(crate) fn render(
         .h(px(PANE_HEIGHT))
         .overflow_hidden()
         .child(match mini {
-            Some(mini) => mini.into_any_element(),
+            Some(slot) => mini::placeholder(slot).into_any_element(),
             None => shelf(&hero.covers, colors),
         });
     h_flex()
