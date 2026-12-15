@@ -1,7 +1,7 @@
 use super::{RowButtonColors, RowIconStyle, row_icon_button};
 use crate::localization::tr;
 use crate::services::Services;
-use gpui::{ElementId, IntoElement, StatefulInteractiveElement};
+use gpui::{App, ElementId, IntoElement, StatefulInteractiveElement};
 use gpui_component::tooltip::Tooltip;
 
 /// Group name used by track rows so the like-button can reveal itself on row hover.
@@ -39,7 +39,11 @@ pub fn like_button(track_id: i64, liked: bool, colors: &RowButtonColors) -> impl
     .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
     .on_click(move |_, _, cx| {
         cx.stop_propagation();
-        let services = cx.global::<Services>();
-        services.library.set_liked(track_id, !liked);
+        toggle_liked(track_id, liked, cx);
     })
+}
+
+/// What the heart does: flips the track's like. The track menu's Like / Unlike calls it too.
+pub fn toggle_liked(track_id: i64, liked: bool, cx: &App) {
+    cx.global::<Services>().library.set_liked(track_id, !liked);
 }

@@ -1,5 +1,5 @@
 //! Quick spectrum menu for Cover view: a small translucent panel that changes
-//! the spectrum's style, colour, height and smoothing live, without opening
+//! the spectrum's style, colour, height, smoothing and backdrop live, without opening
 //! Settings. Every choice is saved like the Settings page saves it, so the
 //! spectrum (which observes the settings) redraws at once.
 
@@ -234,6 +234,24 @@ pub fn panel(max_h: f32, _window: &mut Window, cx: &mut App) -> Div {
             save(cx, |s| s.set_spectrum_visible(false))
         }));
 
+    let backdrop_on = cx.global::<SettingsStore>().spectrum_backdrop();
+    let backdrop = h_flex()
+        .gap_1()
+        .child(chip(
+            "qm-backdrop-on",
+            "On".into(),
+            backdrop_on,
+            colors,
+            |cx| save(cx, |s| s.set_spectrum_backdrop(true)),
+        ))
+        .child(chip(
+            "qm-backdrop-off",
+            "Off".into(),
+            !backdrop_on,
+            colors,
+            |cx| save(cx, |s| s.set_spectrum_backdrop(false)),
+        ));
+
     let font_picker = crate::font_picker::picker(
         "qm-font",
         crate::font_picker::ChipStyle {
@@ -328,7 +346,13 @@ pub fn panel(max_h: f32, _window: &mut Window, cx: &mut App) -> Div {
                     .child(
                         v_flex()
                             .gap_1p5()
-                            .child(cyber_heading("// 05", "FONT", mono_family, c))
+                            .child(cyber_heading("// 05", "BACKDROP", mono_family.clone(), c))
+                            .child(backdrop),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1p5()
+                            .child(cyber_heading("// 06", "FONT", mono_family, c))
                             .child(font_picker),
                     ),
             );
@@ -360,6 +384,12 @@ pub fn panel(max_h: f32, _window: &mut Window, cx: &mut App) -> Div {
         .child(v_flex().gap_1p5().child(heading("COLOUR")).child(swatches))
         .child(v_flex().gap_1p5().child(heading("HEIGHT")).child(heights))
         .child(v_flex().gap_1p5().child(heading("SMOOTHING")).child(smooth))
+        .child(
+            v_flex()
+                .gap_1p5()
+                .child(heading("BACKDROP"))
+                .child(backdrop),
+        )
         .child(v_flex().gap_1p5().child(heading("FONT")).child(font_picker))
 }
 

@@ -15,27 +15,29 @@ use gpui_component::{
 
 use crate::theme_colors::Colors;
 use crate::track_list::{
-    LIKE_ROW_GROUP, RowButtonColors, add_to_playlist_button, add_to_queue_button, like_button,
-    remove_from_playlist_button, track_duration,
+    LIKE_ROW_GROUP, MenuPlace, RowButtonColors, TrackMenu, add_to_playlist_button,
+    add_to_queue_button, like_button, remove_from_playlist_button, track_context_menu,
+    track_duration, view_action,
 };
 use nucleo_matcher::{Config, Matcher};
 use ui_components::cover_thumb::cover_thumb;
 
 use crate::fuzzy::fuzzy_sorted;
 use crate::library_service::{LibraryEvent, LibraryService};
+use crate::library_views::playlist_hero::{self, Hero, HeroColors};
 use crate::library_views::track_row::{
-    CoverTrackRow, TITLE_MIN_WIDTH, TrackListPrefs, TrackNames, build_haystacks, track_columns,
-    unavailable_label,
+    CoverTrackRow, TITLE_MIN_WIDTH, TITLE_SHARE, TrackListPrefs, TrackNames, build_haystacks,
+    track_columns, unavailable_label,
 };
 use crate::localization::{LangChanged, tr};
 use crate::playback_queue::QueueSource;
 use crate::services::Services;
 use crate::settings_store::SettingsStore;
+use crate::spectrum_view::mini::{self, MiniSlot};
 
 const TOP_PADDING: f32 = 12.;
 const TRACK_ROW_HEIGHT: f32 = 44.;
 const COVER_SIZE: f32 = 32.;
-const HEADER_HEIGHT: f32 = 56.;
 
 #[derive(Clone)]
 struct DraggedPlaylistTrack {
@@ -73,6 +75,8 @@ pub struct PlaylistTracksView {
     tracks_all: Vec<Rc<music_library::Track>>,
     row_data: Vec<CoverTrackRow>,
     names: TrackNames,
+    hero: Hero,
+    mini_slot: MiniSlot,
     haystacks: Vec<String>,
     prefs: TrackListPrefs,
     unavailable: Option<SharedString>,
@@ -95,6 +99,7 @@ impl PlaylistTracksView {
         name: SharedString,
         source: QueueSource,
         editable: bool,
+        mini_slot: MiniSlot,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -107,6 +112,12 @@ impl PlaylistTracksView {
         let names = TrackNames::load(&library, &tracks_all);
         let haystacks = build_haystacks(&tracks_all, &names.artists);
         let prefs = TrackListPrefs::read(cx.global::<SettingsStore>());
+        let hero = Hero::load(
+            &tracks_all,
+            &names.artists,
+            &mut services.cover_art_cache.borrow_mut(),
+            &library,
+        );
 
         let current_track_id = services
             .playback_queue
@@ -211,6 +222,8 @@ impl PlaylistTracksView {
             tracks_all,
             row_data: Vec::new(),
             names,
+            hero,
+            mini_slot,
             haystacks,
             prefs,
             items: Vec::new(),
@@ -235,16 +248,32 @@ impl PlaylistTracksView {
         self.tracks_all = load_tracks(self.source, &library);
         self.names = TrackNames::load(&library, &self.tracks_all);
         self.haystacks = build_haystacks(&self.tracks_all, &self.names.artists);
+        self.hero = Hero::load(
+            &self.tracks_all,
+            &self.names.artists,
+            &mut cx.global::<Services>().cover_art_cache.borrow_mut(),
+            &library,
+        );
         self.unavailable = unavailable_label(&self.tracks_all, self.prefs.unavailable);
         self.recompute_visible(cx);
         cx.notify();
+    }
+
+    fn hero(&self, live: bool, colors: HeroColors) -> gpui::AnyElement {
+        playlist_hero::render(
+            self.name.clone(),
+            self.unavailable.clone(),
+            &self.hero,
+            live.then(|| self.mini_slot.clone()),
+            colors,
+        )
     }
 
     fn build_items(count: usize) -> (Vec<Item>, Vec<Size<Pixels>>) {
         let mut items = vec![Item::TopPadding, Item::Header];
         let mut sizes = vec![
             size(px(300.), px(TOP_PADDING)),
-            size(px(300.), px(HEADER_HEIGHT + 1.)),
+            size(px(300.), px(playlist_hero::HEIGHT)),
         ];
         for ix in 0..count {
             items.push(Item::Track(ix));
@@ -318,13 +347,13 @@ impl Render for PlaylistTracksView {
         let foreground = Colors::foreground(cx);
         let liked_enabled = cx.global::<SettingsStore>().liked_enabled();
         let playlists_enabled = cx.global::<SettingsStore>().playlists_enabled();
-
-        let header = div().px_4().pt_3().pb_2().child(
-            div()
-                .text_xl()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(self.name.clone()),
-        );
+        let live = self.is_playing && self.current_track_id.is_some() && mini::available(cx);
+        let hero_colors = HeroColors {
+            foreground,
+            muted_fg,
+            placeholder_bg: Colors::secondary(cx),
+            placeholder_fg: muted_fg,
+        };
 
         if self.row_data.is_empty() {
             let message = if self.tracks_all.is_empty() {
@@ -338,8 +367,9 @@ impl Render for PlaylistTracksView {
             };
             return v_flex()
                 .size_full()
-                .child(header)
-                .child(div().px_4().text_color(muted_fg).child(message));
+                .pt(px(TOP_PADDING))
+                .child(self.hero(live, hero_colors))
+                .child(div().px_4().pt_2().text_color(muted_fg).child(message));
         }
 
         let p = PlaylistTrackRowParams {
@@ -370,23 +400,7 @@ impl Render for PlaylistTracksView {
                                 Item::TopPadding => {
                                     div().w_full().h(px(TOP_PADDING)).into_any_element()
                                 }
-                                Item::Header => div()
-                                    .w_full()
-                                    .h(px(HEADER_HEIGHT))
-                                    .px_4()
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .text_xl()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(view.name.clone()),
-                                    )
-                                    .children(view.unavailable.clone().map(|label| {
-                                        div().text_sm().text_color(muted_fg).child(label)
-                                    }))
-                                    .into_any_element(),
+                                Item::Header => view.hero(live, hero_colors),
                                 Item::Track(track_ix) => playlist_track_row(view, track_ix, &p, cx),
                             })
                             .collect::<Vec<_>>()
@@ -441,6 +455,27 @@ fn playlist_track_row(
     };
     let can_reorder = remove_playlist_id.is_some() && view.filter.is_empty();
     let drag_title = row.base.title.clone();
+    let menu = TrackMenu {
+        track: track_for_queue.clone(),
+        liked: row.base.liked,
+        place: remove_playlist_id.map_or(
+            MenuPlace::Library {
+                album_page: false,
+                page_artist: None,
+            },
+            MenuPlace::Playlist,
+        ),
+        play: view_action(cx.weak_entity(), move |this, window, cx| {
+            crate::track_list::play_replacing_queue(
+                this.tracks_all.clone(),
+                track_all_ix,
+                this.source,
+                window,
+                cx,
+            );
+        }),
+        remove_from_queue: None,
+    };
 
     let cover_el = cover_thumb(row.cover.as_ref(), COVER_SIZE, 3., p.muted, p.muted_fg);
 
@@ -483,6 +518,7 @@ fn playlist_track_row(
         .child(
             div()
                 .flex_1()
+                .flex_grow(TITLE_SHARE)
                 .min_w(rems(TITLE_MIN_WIDTH))
                 .overflow_hidden()
                 .text_ellipsis()
@@ -491,7 +527,7 @@ fn playlist_track_row(
                 .when_some(current_title_color, |d, color| d.text_color(color))
                 .child(row.base.title.clone()),
         );
-    track_columns(row_el, row, p.prefs, p.muted_fg)
+    let row_el = track_columns(row_el, row, p.prefs, p.muted_fg)
         .when(p.playlists_enabled, |el| {
             el.child(add_to_playlist_button(track_id, &p.buttons))
         })
@@ -547,6 +583,6 @@ fn playlist_track_row(
                     );
                 }),
             )
-        })
-        .into_any_element()
+        });
+    track_context_menu(row_el, menu).into_any_element()
 }

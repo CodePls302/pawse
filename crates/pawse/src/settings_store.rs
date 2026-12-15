@@ -162,6 +162,22 @@ fn default_blur_interface_opacity() -> f32 {
     BLUR_INTERFACE_OPACITY_DEFAULT
 }
 
+pub const SPECTRUM_BACKDROP_BLUR_MIN: f32 = 12.;
+pub const SPECTRUM_BACKDROP_BLUR_MAX: f32 = 96.;
+pub const SPECTRUM_BACKDROP_BLUR_DEFAULT: f32 = 36.;
+
+fn default_spectrum_backdrop_blur() -> f32 {
+    SPECTRUM_BACKDROP_BLUR_DEFAULT
+}
+
+pub const SPECTRUM_BACKDROP_OPACITY_MIN: f32 = 10.;
+pub const SPECTRUM_BACKDROP_OPACITY_MAX: f32 = 100.;
+pub const SPECTRUM_BACKDROP_OPACITY_DEFAULT: f32 = 50.;
+
+fn default_spectrum_backdrop_opacity() -> f32 {
+    SPECTRUM_BACKDROP_OPACITY_DEFAULT
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum RepeatModePersist {
@@ -577,6 +593,8 @@ pub struct PlaybackState {
     #[serde(default)]
     pub current_index: Option<usize>,
     #[serde(default)]
+    pub user_queued: usize,
+    #[serde(default)]
     pub position_ms: u64,
     #[serde(default)]
     pub shuffle: bool,
@@ -651,6 +669,106 @@ impl JellyfinServer {
             user_id: self.user_id.clone(),
             token: self.token.clone(),
             device_id: self.device_id.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SpotifyAccount {
+    pub client_id: String,
+    pub user_id: String,
+    pub display_name: String,
+}
+
+impl SpotifyAccount {
+    pub fn source_uri(&self) -> String {
+        self.user_id.clone()
+    }
+
+    pub fn title(&self) -> String {
+        if self.display_name.trim().is_empty() || self.display_name == self.user_id {
+            self.user_id.clone()
+        } else {
+            format!("{} ({})", self.display_name, self.user_id)
+        }
+    }
+
+    pub fn config(&self, youtube: youtube_music::Config) -> crate::servers::SpotifyConfig {
+        crate::servers::SpotifyConfig {
+            api: spotify::Config {
+                client_id: self.client_id.clone(),
+                user_id: self.user_id.clone(),
+                token_file: crate::servers::spotify::token_file(&self.user_id),
+            },
+            youtube,
+            matches: crate::servers::spotify::matches_file(&self.user_id),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct YouTubeMusicAccount {
+    pub name: String,
+    #[serde(default)]
+    pub handle: Option<String>,
+    #[serde(with = "secret_store::serde_string")]
+    pub cookie: String,
+    #[serde(default)]
+    pub browser: Option<String>,
+    #[serde(default)]
+    pub auth_user: u32,
+    #[serde(default)]
+    pub page_id: Option<String>,
+}
+
+impl std::fmt::Debug for YouTubeMusicAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("YouTubeMusicAccount")
+            .field("name", &self.name)
+            .field("handle", &self.handle)
+            .field("browser", &self.browser)
+            .field("auth_user", &self.auth_user)
+            .field("has_page_id", &self.page_id.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+fn replace_or_push<T>(list: &mut Vec<T>, item: T, key: impl Fn(&T) -> String) {
+    let wanted = key(&item);
+    match list.iter().position(|existing| key(existing) == wanted) {
+        Some(at) => list[at] = item,
+        None => list.push(item),
+    }
+}
+
+impl YouTubeMusicAccount {
+    pub fn source_uri(&self) -> String {
+        if let Some(handle) = self.handle.as_deref().filter(|h| !h.trim().is_empty()) {
+            return handle.to_string();
+        }
+        if let Some(page_id) = self.page_id.as_deref().filter(|p| !p.trim().is_empty()) {
+            return format!("{}#{page_id}", self.name);
+        }
+        if self.auth_user > 0 {
+            return format!("{}#{}", self.name, self.auth_user);
+        }
+        self.name.clone()
+    }
+
+    pub fn title(&self) -> String {
+        match &self.handle {
+            Some(handle) if !handle.trim().is_empty() && *handle != self.name => {
+                format!("{} ({handle})", self.name)
+            }
+            _ => self.name.clone(),
+        }
+    }
+
+    pub fn config(&self) -> youtube_music::Config {
+        youtube_music::Config {
+            cookie: self.cookie.clone(),
+            auth_user: self.auth_user,
+            page_id: self.page_id.clone(),
         }
     }
 }
@@ -805,6 +923,12 @@ pub struct UserSettings {
     #[serde(default)]
     pub spectrum_frame_rate: SpectrumFrameRate,
     #[serde(default = "default_true")]
+    pub spectrum_backdrop: bool,
+    #[serde(default = "default_spectrum_backdrop_blur")]
+    pub spectrum_backdrop_blur: f32,
+    #[serde(default = "default_spectrum_backdrop_opacity")]
+    pub spectrum_backdrop_opacity: f32,
+    #[serde(default = "default_true")]
     pub header_in_title_bar: bool,
     #[serde(default)]
     pub blur_background: BlurBackground,
@@ -879,6 +1003,10 @@ pub struct UserSettings {
     #[serde(default)]
     pub torrent_sources: Vec<TorrentSource>,
     #[serde(default)]
+    pub spotify_accounts: Vec<SpotifyAccount>,
+    #[serde(default)]
+    pub youtube_music_accounts: Vec<YouTubeMusicAccount>,
+    #[serde(default)]
     pub torrent_upload: TorrentUpload,
     #[serde(default)]
     pub torrents_enabled: bool,
@@ -916,6 +1044,8 @@ pub struct UserSettings {
     pub sleep_timer: SleepTimerSettings,
     #[serde(default)]
     pub equalizer: EqualizerSettings,
+    #[serde(default)]
+    pub crossfade: CrossfadeSettings,
     #[serde(default)]
     window: RefCell<Option<WindowPlacement>>,
     #[serde(default)]
@@ -963,6 +1093,9 @@ impl Default for UserSettings {
             spectrum_tilt: SpectrumTilt::default(),
             spectrum_smoothing: SpectrumSmoothing::default(),
             spectrum_frame_rate: SpectrumFrameRate::default(),
+            spectrum_backdrop: true,
+            spectrum_backdrop_blur: SPECTRUM_BACKDROP_BLUR_DEFAULT,
+            spectrum_backdrop_opacity: SPECTRUM_BACKDROP_OPACITY_DEFAULT,
             header_in_title_bar: true,
             blur_background: BlurBackground::default(),
             blur_intensity: BLUR_INTENSITY_DEFAULT,
@@ -1000,6 +1133,8 @@ impl Default for UserSettings {
             jellyfin_servers: Vec::new(),
             dlna_servers: Vec::new(),
             torrent_sources: Vec::new(),
+            spotify_accounts: Vec::new(),
+            youtube_music_accounts: Vec::new(),
             torrent_upload: TorrentUpload::default(),
             torrents_enabled: false,
             legacy_lastfm_enabled: None,
@@ -1019,9 +1154,48 @@ impl Default for UserSettings {
             network_cache_gb: default_network_cache_gb(),
             sleep_timer: SleepTimerSettings::default(),
             equalizer: EqualizerSettings::default(),
+            crossfade: CrossfadeSettings::default(),
             window: RefCell::new(None),
             mini_window: RefCell::new(None),
         }
+    }
+}
+
+pub const CROSSFADE_MAX_SECS: f32 = 12.;
+pub const CROSSFADE_STEP_SECS: f32 = 0.5;
+
+/// Crossfade between tracks (`crossfade.rs`). `secs` 0 is off, the default, so
+/// the hand-over stays gapless until the user opts in.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CrossfadeSettings {
+    pub secs: f32,
+    pub keep_albums_gapless: bool,
+}
+
+impl Default for CrossfadeSettings {
+    fn default() -> Self {
+        Self {
+            secs: 0.,
+            keep_albums_gapless: true,
+        }
+    }
+}
+
+impl CrossfadeSettings {
+    /// On a slider step inside the range; anything unreadable is off.
+    fn sanitized(mut self) -> Self {
+        self.secs = if self.secs.is_finite() {
+            let steps = (self.secs / CROSSFADE_STEP_SECS).round();
+            (steps * CROSSFADE_STEP_SECS).clamp(0., CROSSFADE_MAX_SECS)
+        } else {
+            0.
+        };
+        self
+    }
+
+    pub fn fade(&self) -> std::time::Duration {
+        std::time::Duration::from_secs_f32(self.secs.max(0.))
     }
 }
 
@@ -1530,7 +1704,9 @@ impl SettingsStore {
             }
             crate::servers::RemoteConfig::Subsonic(_)
             | crate::servers::RemoteConfig::Jellyfin(_)
-            | crate::servers::RemoteConfig::Torrent(_) => Ok(false),
+            | crate::servers::RemoteConfig::Torrent(_)
+            | crate::servers::RemoteConfig::Spotify(_)
+            | crate::servers::RemoteConfig::YouTubeMusic(_) => Ok(false),
         }
     }
 
@@ -1596,7 +1772,56 @@ impl SettingsStore {
             crate::servers::ServerKind::Jellyfin => self.remove_jellyfin_server(uri),
             crate::servers::ServerKind::Dlna => self.remove_dlna_server(uri),
             crate::servers::ServerKind::Torrent => self.remove_torrent_source(uri),
+            crate::servers::ServerKind::Spotify => self.remove_spotify_account(uri),
+            crate::servers::ServerKind::YouTubeMusic => self.remove_youtube_music_account(uri),
         }
+    }
+
+    pub fn spotify_accounts(&self) -> &[SpotifyAccount] {
+        &self.settings.spotify_accounts
+    }
+
+    pub fn add_spotify_account(&mut self, account: SpotifyAccount) -> anyhow::Result<()> {
+        replace_or_push(&mut self.settings.spotify_accounts, account, |a| {
+            a.source_uri()
+        });
+        self.save()
+    }
+
+    pub fn remove_spotify_account(&mut self, uri: &str) -> anyhow::Result<()> {
+        let before = self.settings.spotify_accounts.len();
+        self.settings
+            .spotify_accounts
+            .retain(|account| account.source_uri() != uri);
+        if self.settings.spotify_accounts.len() == before {
+            return Ok(());
+        }
+        self.save()
+    }
+
+    pub fn youtube_music_accounts(&self) -> &[YouTubeMusicAccount] {
+        &self.settings.youtube_music_accounts
+    }
+
+    pub fn add_youtube_music_account(
+        &mut self,
+        account: YouTubeMusicAccount,
+    ) -> anyhow::Result<()> {
+        replace_or_push(&mut self.settings.youtube_music_accounts, account, |a| {
+            a.source_uri()
+        });
+        self.save()
+    }
+
+    pub fn remove_youtube_music_account(&mut self, uri: &str) -> anyhow::Result<()> {
+        let before = self.settings.youtube_music_accounts.len();
+        self.settings
+            .youtube_music_accounts
+            .retain(|account| account.source_uri() != uri);
+        if self.settings.youtube_music_accounts.len() == before {
+            return Ok(());
+        }
+        self.save()
     }
 
     pub fn playback(&self) -> &PlaybackState {
@@ -1883,6 +2108,15 @@ impl SettingsStore {
         self.save()
     }
 
+    pub fn crossfade(&self) -> CrossfadeSettings {
+        self.settings.crossfade.sanitized()
+    }
+
+    pub fn set_crossfade(&mut self, settings: CrossfadeSettings) -> anyhow::Result<()> {
+        self.settings.crossfade = settings.sanitized();
+        self.save()
+    }
+
     pub fn set_sleep_timer(&mut self, settings: SleepTimerSettings) -> anyhow::Result<()> {
         self.settings.sleep_timer = settings;
         self.save()
@@ -2038,6 +2272,45 @@ impl SettingsStore {
 
     pub fn set_spectrum_frame_rate(&mut self, rate: SpectrumFrameRate) -> anyhow::Result<()> {
         self.settings.spectrum_frame_rate = rate;
+        self.save()
+    }
+
+    pub fn spectrum_backdrop(&self) -> bool {
+        self.settings.spectrum_backdrop
+    }
+
+    pub fn set_spectrum_backdrop(&mut self, on: bool) -> anyhow::Result<()> {
+        self.settings.spectrum_backdrop = on;
+        self.save()
+    }
+
+    pub fn spectrum_backdrop_blur(&self) -> f32 {
+        let blur = self.settings.spectrum_backdrop_blur;
+        if blur.is_finite() {
+            blur.clamp(SPECTRUM_BACKDROP_BLUR_MIN, SPECTRUM_BACKDROP_BLUR_MAX)
+        } else {
+            SPECTRUM_BACKDROP_BLUR_DEFAULT
+        }
+    }
+
+    pub fn set_spectrum_backdrop_blur(&mut self, value: f32) -> anyhow::Result<()> {
+        self.settings.spectrum_backdrop_blur =
+            value.clamp(SPECTRUM_BACKDROP_BLUR_MIN, SPECTRUM_BACKDROP_BLUR_MAX);
+        self.save()
+    }
+
+    pub fn spectrum_backdrop_opacity(&self) -> f32 {
+        let opacity = self.settings.spectrum_backdrop_opacity;
+        if opacity.is_finite() {
+            opacity.clamp(SPECTRUM_BACKDROP_OPACITY_MIN, SPECTRUM_BACKDROP_OPACITY_MAX)
+        } else {
+            SPECTRUM_BACKDROP_OPACITY_DEFAULT
+        }
+    }
+
+    pub fn set_spectrum_backdrop_opacity(&mut self, value: f32) -> anyhow::Result<()> {
+        self.settings.spectrum_backdrop_opacity =
+            value.clamp(SPECTRUM_BACKDROP_OPACITY_MIN, SPECTRUM_BACKDROP_OPACITY_MAX);
         self.save()
     }
 
@@ -2845,6 +3118,7 @@ mod tests {
                 queue: vec![track.clone()],
                 original_queue: Some(vec![track.clone()]),
                 current_index: Some(0),
+                user_queued: 0,
                 position_ms: 12_345,
                 shuffle: true,
                 repeat: RepeatModePersist::All,
@@ -2883,6 +3157,9 @@ mod tests {
             spectrum_tilt: SpectrumTilt::Gentle,
             spectrum_smoothing: SpectrumSmoothing::Twelfth,
             spectrum_frame_rate: SpectrumFrameRate::Efficient,
+            spectrum_backdrop: false,
+            spectrum_backdrop_blur: 30.,
+            spectrum_backdrop_opacity: 70.,
             header_in_title_bar: true,
             blur_background: BlurBackground::default(),
             blur_intensity: 12.5,
@@ -2920,6 +3197,8 @@ mod tests {
             jellyfin_servers: Vec::new(),
             dlna_servers: Vec::new(),
             torrent_sources: Vec::new(),
+            spotify_accounts: Vec::new(),
+            youtube_music_accounts: Vec::new(),
             torrent_upload: TorrentUpload::default(),
             torrents_enabled: false,
             legacy_lastfm_enabled: None,
@@ -2955,6 +3234,10 @@ mod tests {
                 )],
                 source: Some("Sennheiser HD 600".into()),
                 profile: Some("HD 600 warm".into()),
+            },
+            crossfade: CrossfadeSettings {
+                secs: 6.5,
+                keep_albums_gapless: false,
             },
             window: RefCell::new(Some(WindowPlacement {
                 display: None,
@@ -3035,6 +3318,24 @@ mod tests {
     }
 
     #[test]
+    fn crossfade_is_off_by_default_and_snaps_to_a_step() {
+        let settings: UserSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.crossfade, CrossfadeSettings::default());
+        assert_eq!(settings.crossfade.secs, 0.);
+        assert!(settings.crossfade.keep_albums_gapless);
+        let settings: UserSettings = serde_json::from_str(r#"{"crossfade":{"secs":4.3}}"#).unwrap();
+        assert!(settings.crossfade.keep_albums_gapless);
+        assert_eq!(settings.crossfade.sanitized().secs, 4.5);
+        for (stored, expected) in [(-3., 0.), (99., CROSSFADE_MAX_SECS), (f32::NAN, 0.)] {
+            let settings = CrossfadeSettings {
+                secs: stored,
+                keep_albums_gapless: true,
+            };
+            assert_eq!(settings.sanitized().secs, expected);
+        }
+    }
+
+    #[test]
     fn sleep_timer_defaults_and_partial_json() {
         let settings: UserSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(settings.sleep_timer, SleepTimerSettings::default());
@@ -3103,10 +3404,28 @@ mod tests {
         assert!((settings.volume - 1.0).abs() < f32::EPSILON);
         assert!(settings.playback.queue.is_empty());
         assert_eq!(settings.playback.current_index, None);
+        assert_eq!(settings.playback.user_queued, 0);
         assert_eq!(settings.playback.position_ms, 0);
         assert_eq!(settings.font_scale, FontScale::Small);
         assert!(settings.cast_enabled);
         assert!(settings.cast_device_volume);
+    }
+
+    #[test]
+    fn playback_state_user_queued_defaults_and_roundtrips() {
+        let legacy = r#"{"queue":[],"current_index":0,"position_ms":100}"#;
+        let state: PlaybackState = serde_json::from_str(legacy).unwrap();
+        assert_eq!(state.user_queued, 0);
+
+        let with_queued = PlaybackState {
+            current_index: Some(1),
+            user_queued: 3,
+            ..PlaybackState::default()
+        };
+        let json = serde_json::to_string(&with_queued).unwrap();
+        let back: PlaybackState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.user_queued, 3);
+        assert_eq!(back.current_index, Some(1));
     }
 
     #[test]
@@ -3364,6 +3683,40 @@ mod tests {
             assert!(contrast(primary_fg, primary) >= 4.5);
             assert!(distance(fg, primary) >= 0.2);
         }
+    }
+
+    #[test]
+    fn spectrum_backdrop_defaults_on_for_old_settings_files() {
+        let path = tmp_settings_path();
+        fs::write(&path, r#"{"music_folders": ["/music"]}"#).unwrap();
+        let store = SettingsStore::load_from(path.clone());
+        assert!(store.spectrum_backdrop());
+        assert_eq!(
+            store.spectrum_backdrop_blur(),
+            SPECTRUM_BACKDROP_BLUR_DEFAULT
+        );
+        assert_eq!(
+            store.spectrum_backdrop_opacity(),
+            SPECTRUM_BACKDROP_OPACITY_DEFAULT
+        );
+        cleanup(&path);
+    }
+
+    #[test]
+    fn spectrum_backdrop_values_are_clamped_on_read() {
+        let path = tmp_settings_path();
+        fs::write(
+            &path,
+            r#"{"spectrum_backdrop_blur": 5000, "spectrum_backdrop_opacity": -3}"#,
+        )
+        .unwrap();
+        let store = SettingsStore::load_from(path.clone());
+        assert_eq!(store.spectrum_backdrop_blur(), SPECTRUM_BACKDROP_BLUR_MAX);
+        assert_eq!(
+            store.spectrum_backdrop_opacity(),
+            SPECTRUM_BACKDROP_OPACITY_MIN
+        );
+        cleanup(&path);
     }
 
     #[test]

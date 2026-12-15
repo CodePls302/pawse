@@ -1,0 +1,25 @@
+[package]
+name = "youtube_music"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+log = { workspace = true }
+serde_json = "1"
+ureq = "3"
+thiserror = "2.0"
+sha1 = "0.10"
+sha2 = "0.10"
+dirs = "6.0"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+server_http = { path = "../server_http" }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lib]
+path = "src/lib.rs"
+
+[lints]
+workspace = true

@@ -24,6 +24,8 @@ pub mod cover_backdrop;
 pub mod cover_mode_view;
 pub mod cover_skin;
 pub mod cover_volume;
+pub mod crossfade;
+pub mod crossfade_settings;
 pub mod discord_bridge;
 pub mod dlna_settings;
 pub mod error_bridge;
@@ -81,11 +83,13 @@ pub mod similar_tracks;
 pub mod single_instance;
 pub mod sleep_timer;
 pub mod spectrum_view;
+pub mod streaming_settings;
 pub mod subsonic_settings;
 pub mod tag_editor_view;
 pub mod theme_colors;
 pub mod tools;
 pub mod torrent_settings;
+pub mod track_details;
 pub mod track_list;
 pub mod track_progress_slider;
 #[cfg(not(target_os = "macos"))]
@@ -330,6 +334,7 @@ fn main() {
         cx.set_global(services);
         crate::library_scan_indicator::setup(cx);
         crate::remote_settings::watch_offline_servers(cx);
+        crate::streaming_settings::prepare_on_start(cx);
 
         {
             let (stored, initial_volume, show_device_picker) = {
@@ -351,6 +356,7 @@ fn main() {
                         .original_queue
                         .map(|v| v.into_iter().map(std::rc::Rc::new).collect()),
                     current_index: stored.current_index,
+                    user_queued: stored.user_queued,
                     shuffle: stored.shuffle,
                     repeat: stored.repeat.into(),
                     source: stored.source.into(),

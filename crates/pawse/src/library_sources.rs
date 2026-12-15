@@ -8,7 +8,8 @@ use crate::localization::{LangChanged, tr};
 use crate::servers::{Peers, RemoteError, RemoteServer, ServerKind};
 use crate::services::Services;
 use crate::settings_store::{
-    DlnaServer, JellyfinServer, SettingsStore, SubsonicServer, TorrentSource,
+    DlnaServer, JellyfinServer, SettingsStore, SpotifyAccount, SubsonicServer, TorrentSource,
+    YouTubeMusicAccount,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,14 +163,24 @@ impl FoundDevice {
     }
 }
 
+#[derive(Clone)]
+pub struct YouTubeAccountChoices {
+    pub cookie: String,
+    pub browser: Option<youtube_music::Browser>,
+    pub accounts: Vec<youtube_music::Account>,
+}
+
 pub struct LibrarySources {
     folders: Vec<PathBuf>,
     subsonic: Vec<SubsonicServer>,
     jellyfin: Vec<JellyfinServer>,
     dlna: Vec<DlnaServer>,
     torrents: Vec<TorrentSource>,
+    spotify: Vec<SpotifyAccount>,
+    youtube_music: Vec<YouTubeMusicAccount>,
     servers: Vec<RemoteServer>,
     dlna_discovery: DlnaDiscovery,
+    youtube_choices: Option<YouTubeAccountChoices>,
     peers: HashMap<String, Peers>,
     peers_poll: Option<Task<()>>,
     summaries: Vec<music_library::SourceSummary>,
@@ -237,6 +248,8 @@ impl LibrarySources {
                 || store.jellyfin_servers() != this.jellyfin.as_slice()
                 || store.dlna_servers() != this.dlna.as_slice()
                 || store.torrent_sources() != this.torrents.as_slice()
+                || store.spotify_accounts() != this.spotify.as_slice()
+                || store.youtube_music_accounts() != this.youtube_music.as_slice()
             {
                 this.load(cx);
             }
@@ -247,8 +260,11 @@ impl LibrarySources {
             jellyfin: Vec::new(),
             dlna: Vec::new(),
             torrents: Vec::new(),
+            spotify: Vec::new(),
+            youtube_music: Vec::new(),
             servers: Vec::new(),
             dlna_discovery: DlnaDiscovery::default(),
+            youtube_choices: None,
             peers: HashMap::new(),
             peers_poll: None,
             summaries: Vec::new(),
@@ -385,6 +401,14 @@ impl LibrarySources {
         self.dlna_discovery = discovery;
     }
 
+    pub fn youtube_choices(&self) -> Option<&YouTubeAccountChoices> {
+        self.youtube_choices.as_ref()
+    }
+
+    pub fn set_youtube_choices(&mut self, choices: Option<YouTubeAccountChoices>) {
+        self.youtube_choices = choices;
+    }
+
     pub fn dlna_unadded(&self) -> impl Iterator<Item = &FoundDevice> {
         self.dlna_discovery.found.iter().filter(|found| {
             !self
@@ -400,13 +424,22 @@ impl LibrarySources {
         self.jellyfin = cx.global::<SettingsStore>().jellyfin_servers().to_vec();
         self.dlna = cx.global::<SettingsStore>().dlna_servers().to_vec();
         self.torrents = cx.global::<SettingsStore>().torrent_sources().to_vec();
+        self.spotify = cx.global::<SettingsStore>().spotify_accounts().to_vec();
+        self.youtube_music = cx
+            .global::<SettingsStore>()
+            .youtube_music_accounts()
+            .to_vec();
         self.summaries = cx.global::<Services>().library.sources();
         self.syncing = cx.global::<Services>().library.remote_syncing();
         self.servers = crate::remote_settings::configured_servers(
-            &self.subsonic,
-            &self.jellyfin,
-            &self.dlna,
-            &self.torrents,
+            crate::remote_settings::Configured {
+                subsonic: &self.subsonic,
+                jellyfin: &self.jellyfin,
+                dlna: &self.dlna,
+                torrents: &self.torrents,
+                spotify: &self.spotify,
+                youtube_music: &self.youtube_music,
+            },
             &cx.global::<Services>().torrents,
         );
         self.watch_peers(cx);

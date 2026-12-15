@@ -192,3 +192,24 @@ fn a_sine_is_centered_on_its_frequency(#[case] hz: f32) {
     let center = (hump[0] * hump[hump.len() - 1]).sqrt();
     assert!((center / hz).log2().abs() < 1.0 / 24.0, "{center} vs {hz}");
 }
+
+#[test]
+fn update_with_skips_zones_and_peaks_when_unneeded_and_settles_at_custom_floor() {
+    let mut analyzer = Analyzer::new();
+    analyzer.set_points(64);
+    sine(&mut analyzer, 48_000, 1_000.0, 1.0);
+    for _ in 0..30 {
+        analyzer.update_with(Some(48_000), FRAME, false, false);
+    }
+    assert!(level_near(&analyzer, 1_000.0) > -20.0);
+    // Zones and peaks were skipped.
+    assert_eq!(analyzer.zone_level(3), SILENCE_DB);
+    assert!(analyzer.peaks().iter().all(|&p| p == SILENCE_DB));
+    assert!(!analyzer.is_settled_below(-80.0));
+
+    // Decay to -80 dB happens faster than full -120 dB settle.
+    for _ in 0..24 {
+        analyzer.update_with(None, FRAME, false, false);
+    }
+    assert!(analyzer.is_settled_below(-80.0));
+}

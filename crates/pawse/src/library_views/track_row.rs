@@ -15,8 +15,15 @@ use crate::settings_store::SettingsStore;
 use crate::track_list::TrackRowBase;
 
 pub(crate) const TITLE_MIN_WIDTH: f32 = 8.;
-const ARTIST_COLUMN_WIDTH: f32 = 8.75;
-const ALBUM_COLUMN_WIDTH: f32 = 10.;
+/// A row's free width (after the cover or number, the year, the buttons and the duration) is
+/// shared by flex-grow: title 4, artist 3, album 3, so with both columns on the title gets
+/// 40% and each name 30%. Titles apply it with `.flex_1().flex_grow(TITLE_SHARE)`.
+pub(crate) const TITLE_SHARE: f32 = 4.;
+/// Artist and album columns of Liked, playlists and All tracks.
+pub(crate) const NAME_SHARE: f32 = 3.;
+/// The guest-credit column of album, artist and genre pages: most tracks there have none,
+/// so it takes less than a full artist column.
+pub(crate) const GUEST_SHARE: f32 = 2.;
 const YEAR_COLUMN_WIDTH: f32 = 2.5;
 
 pub(crate) struct CoverTrackRow {
@@ -101,9 +108,8 @@ impl TrackListPrefs {
     }
 }
 
-fn column(width: f32, text: &SharedString, muted_fg: Hsla) -> Div {
+fn cell(text: &SharedString, muted_fg: Hsla) -> Div {
     div()
-        .w(rems(width))
         .min_w(px(0.))
         .overflow_hidden()
         .text_ellipsis()
@@ -112,9 +118,20 @@ fn column(width: f32, text: &SharedString, muted_fg: Hsla) -> Div {
         .child(text.clone())
 }
 
-pub(crate) fn artist_column(track_id: i64, text: &SharedString, muted_fg: Hsla) -> Stateful<Div> {
+/// A name column: no width of its own, a `share` of the free width, down to nothing when the
+/// title is at `TITLE_MIN_WIDTH`.
+fn name_column(share: f32, text: &SharedString, muted_fg: Hsla) -> Div {
+    cell(text, muted_fg).flex_basis(px(0.)).flex_grow(share)
+}
+
+pub(crate) fn artist_column(
+    track_id: i64,
+    text: &SharedString,
+    share: f32,
+    muted_fg: Hsla,
+) -> Stateful<Div> {
     let tip = text.clone();
-    column(ARTIST_COLUMN_WIDTH, text, muted_fg)
+    name_column(share, text, muted_fg)
         .id(ElementId::NamedInteger(
             "artist-column".into(),
             track_id as u64,
@@ -131,14 +148,20 @@ pub(crate) fn track_columns(
     muted_fg: Hsla,
 ) -> Div {
     row.when(prefs.artist, |row| {
-        row.child(artist_column(track.base.id, &track.artist, muted_fg))
+        row.child(artist_column(
+            track.base.id,
+            &track.artist,
+            NAME_SHARE,
+            muted_fg,
+        ))
     })
     .when(prefs.album, |row| {
-        row.child(column(ALBUM_COLUMN_WIDTH, &track.album, muted_fg))
+        row.child(name_column(NAME_SHARE, &track.album, muted_fg))
     })
     .when(prefs.year, |row| {
         row.child(
-            column(YEAR_COLUMN_WIDTH, &track.year, muted_fg)
+            cell(&track.year, muted_fg)
+                .w(rems(YEAR_COLUMN_WIDTH))
                 .flex_shrink_0()
                 .whitespace_nowrap()
                 .text_right(),

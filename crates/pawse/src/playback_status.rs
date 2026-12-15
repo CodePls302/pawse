@@ -85,9 +85,10 @@ fn transition(event: &EngineEvent) -> Option<(Phase, Option<Duration>)> {
             },
             Some(*duration),
         )),
-        EngineEvent::TrackEnded | EngineEvent::Stopped | EngineEvent::Error(_) => {
-            Some((Phase::Idle, None))
-        }
+        EngineEvent::TrackEnded
+        | EngineEvent::CrossfadeStarted { .. }
+        | EngineEvent::Stopped
+        | EngineEvent::Error(_) => Some((Phase::Idle, None)),
         EngineEvent::Playing
         | EngineEvent::Paused
         | EngineEvent::PositionChanged(_)

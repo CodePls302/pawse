@@ -4,11 +4,15 @@ use music_library::RemoteSong;
 
 mod dlna;
 mod jellyfin;
+mod matching;
+pub mod spotify;
 mod subsonic;
 pub mod torrent;
+mod youtube_music;
 
 pub use self::dlna::describe as describe_dlna;
 pub use self::jellyfin::authenticate as authenticate_jellyfin;
+pub use self::spotify::SpotifyConfig;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ServerKind {
@@ -16,14 +20,18 @@ pub enum ServerKind {
     Jellyfin,
     Dlna,
     Torrent,
+    Spotify,
+    YouTubeMusic,
 }
 
 impl ServerKind {
-    pub const ALL: [ServerKind; 4] = [
+    pub const ALL: [ServerKind; 6] = [
         ServerKind::Subsonic,
         ServerKind::Jellyfin,
         ServerKind::Dlna,
         ServerKind::Torrent,
+        ServerKind::Spotify,
+        ServerKind::YouTubeMusic,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -32,6 +40,8 @@ impl ServerKind {
             ServerKind::Jellyfin => "jellyfin",
             ServerKind::Dlna => "dlna",
             ServerKind::Torrent => "torrent",
+            ServerKind::Spotify => "spotify",
+            ServerKind::YouTubeMusic => "ytmusic",
         }
     }
 
@@ -41,26 +51,38 @@ impl ServerKind {
             ServerKind::Jellyfin => "Jellyfin",
             ServerKind::Dlna => "DLNA",
             ServerKind::Torrent => "Torrent",
+            ServerKind::Spotify => "Spotify",
+            ServerKind::YouTubeMusic => "YouTube Music",
         }
     }
 
     pub fn manual_sync(self) -> bool {
         match self {
-            ServerKind::Subsonic | ServerKind::Jellyfin | ServerKind::Dlna => true,
+            ServerKind::Subsonic
+            | ServerKind::Jellyfin
+            | ServerKind::Dlna
+            | ServerKind::Spotify
+            | ServerKind::YouTubeMusic => true,
             ServerKind::Torrent => false,
         }
     }
 
     pub fn imports_favorites(self) -> bool {
         match self {
-            ServerKind::Subsonic | ServerKind::Jellyfin => true,
+            ServerKind::Subsonic
+            | ServerKind::Jellyfin
+            | ServerKind::Spotify
+            | ServerKind::YouTubeMusic => true,
             ServerKind::Dlna | ServerKind::Torrent => false,
         }
     }
 
     pub fn imports_playlists(self) -> bool {
         match self {
-            ServerKind::Subsonic | ServerKind::Jellyfin => true,
+            ServerKind::Subsonic
+            | ServerKind::Jellyfin
+            | ServerKind::Spotify
+            | ServerKind::YouTubeMusic => true,
             ServerKind::Dlna | ServerKind::Torrent => false,
         }
     }
@@ -68,20 +90,31 @@ impl ServerKind {
     pub fn reports_plays(self) -> bool {
         match self {
             ServerKind::Subsonic => true,
-            ServerKind::Jellyfin | ServerKind::Dlna | ServerKind::Torrent => false,
+            ServerKind::Jellyfin
+            | ServerKind::Dlna
+            | ServerKind::Torrent
+            | ServerKind::Spotify
+            | ServerKind::YouTubeMusic => false,
         }
     }
 
     pub fn sends_favorites(self) -> bool {
         match self {
-            ServerKind::Subsonic | ServerKind::Jellyfin => true,
+            ServerKind::Subsonic
+            | ServerKind::Jellyfin
+            | ServerKind::Spotify
+            | ServerKind::YouTubeMusic => true,
             ServerKind::Dlna | ServerKind::Torrent => false,
         }
     }
 
     pub fn syncs_alone(self) -> bool {
         match self {
-            ServerKind::Subsonic | ServerKind::Jellyfin | ServerKind::Dlna => false,
+            ServerKind::Subsonic
+            | ServerKind::Jellyfin
+            | ServerKind::Dlna
+            | ServerKind::Spotify
+            | ServerKind::YouTubeMusic => false,
             ServerKind::Torrent => true,
         }
     }
@@ -89,13 +122,20 @@ impl ServerKind {
     pub fn titled_by_name(self) -> bool {
         match self {
             ServerKind::Subsonic | ServerKind::Jellyfin => false,
-            ServerKind::Dlna | ServerKind::Torrent => true,
+            ServerKind::Dlna
+            | ServerKind::Torrent
+            | ServerKind::Spotify
+            | ServerKind::YouTubeMusic => true,
         }
     }
 
     pub fn has_peers(self) -> bool {
         match self {
-            ServerKind::Subsonic | ServerKind::Jellyfin | ServerKind::Dlna => false,
+            ServerKind::Subsonic
+            | ServerKind::Jellyfin
+            | ServerKind::Dlna
+            | ServerKind::Spotify
+            | ServerKind::YouTubeMusic => false,
             ServerKind::Torrent => true,
         }
     }
@@ -111,6 +151,8 @@ pub enum RemoteConfig {
     Jellyfin(::jellyfin::Config),
     Dlna(::dlna::Config),
     Torrent(torrent::Config),
+    Spotify(SpotifyConfig),
+    YouTubeMusic(::youtube_music::Config),
 }
 
 impl RemoteConfig {
@@ -120,6 +162,8 @@ impl RemoteConfig {
             RemoteConfig::Jellyfin(_) => ServerKind::Jellyfin,
             RemoteConfig::Dlna(_) => ServerKind::Dlna,
             RemoteConfig::Torrent(_) => ServerKind::Torrent,
+            RemoteConfig::Spotify(_) => ServerKind::Spotify,
+            RemoteConfig::YouTubeMusic(_) => ServerKind::YouTubeMusic,
         }
     }
 
@@ -127,6 +171,8 @@ impl RemoteConfig {
         match self {
             RemoteConfig::Subsonic(config) => Some(&config.url),
             RemoteConfig::Jellyfin(config) => Some(&config.url),
+            RemoteConfig::Spotify(_) => Some(self::spotify::WEB_URL),
+            RemoteConfig::YouTubeMusic(_) => Some(::youtube_music::LIBRARY_URL),
             RemoteConfig::Dlna(_) | RemoteConfig::Torrent(_) => None,
         }
     }
@@ -137,6 +183,10 @@ impl RemoteConfig {
             RemoteConfig::Jellyfin(config) => Arc::new(jellyfin::Jellyfin::new(config)),
             RemoteConfig::Dlna(config) => Arc::new(dlna::Dlna::new(config)),
             RemoteConfig::Torrent(config) => Arc::new(torrent::Torrent::new(config)),
+            RemoteConfig::Spotify(config) => Arc::new(spotify::Spotify::new(config)),
+            RemoteConfig::YouTubeMusic(config) => {
+                Arc::new(youtube_music::YouTubeMusic::new(config))
+            }
         }
     }
 }
@@ -310,6 +360,66 @@ fn joined_genres(genres: &[String]) -> Option<String> {
     (!kept.is_empty()).then(|| kept.join(GENRE_JOIN))
 }
 
+pub(super) fn map_bounded<T, R, E>(
+    items: &[T],
+    workers: usize,
+    work: impl Fn(&T) -> Result<R, E> + Sync,
+) -> Result<Vec<R>, E>
+where
+    T: Sync,
+    R: Send,
+    E: Send,
+{
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    if items.len() <= 1 || workers <= 1 {
+        return items.iter().map(work).collect();
+    }
+    let count = items.len();
+    let workers = workers.min(count);
+    let next = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let slots: Mutex<Vec<Option<R>>> = Mutex::new((0..count).map(|_| None).collect());
+    let first_error: Mutex<Option<E>> = Mutex::new(None);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let (next, stop, slots, first_error, work) =
+                (&next, &stop, &slots, &first_error, &work);
+            scope.spawn(move || {
+                while !stop.load(Ordering::Acquire) {
+                    let ix = next.fetch_add(1, Ordering::Relaxed);
+                    if ix >= count {
+                        break;
+                    }
+                    match work(&items[ix]) {
+                        Ok(value) => {
+                            slots.lock().unwrap_or_else(|e| e.into_inner())[ix] = Some(value);
+                        }
+                        Err(error) => {
+                            stop.store(true, Ordering::Release);
+                            let mut slot = first_error.lock().unwrap_or_else(|e| e.into_inner());
+                            if slot.is_none() {
+                                *slot = Some(error);
+                            }
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    if let Some(error) = first_error.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        return Err(error);
+    }
+    Ok(slots
+        .into_inner()
+        .unwrap_or_else(|e| e.into_inner())
+        .into_iter()
+        .flatten()
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,5 +536,15 @@ mod tests {
             None
         );
         assert_eq!(server_lyrics(Vec::new()), None);
+    }
+
+    #[test]
+    fn map_bounded_preserves_order_and_propagates_errors() {
+        let items: Vec<usize> = (0..12).collect();
+        let doubled: Vec<usize> = map_bounded(&items, 4, |&n| Ok::<_, &str>(n * 2)).unwrap();
+        assert_eq!(doubled, items.iter().map(|&n| n * 2).collect::<Vec<_>>());
+
+        let failed = map_bounded(&items, 4, |&n| if n == 5 { Err("boom") } else { Ok(n) });
+        assert_eq!(failed, Err("boom"));
     }
 }

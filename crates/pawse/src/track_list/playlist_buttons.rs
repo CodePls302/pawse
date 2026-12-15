@@ -1,4 +1,4 @@
-use gpui::{ElementId, IntoElement, StatefulInteractiveElement, point, px};
+use gpui::{App, ElementId, IntoElement, Pixels, Point, StatefulInteractiveElement, point, px};
 use gpui_component::tooltip::Tooltip;
 
 use super::{RowButtonColors, RowIconStyle, row_icon_button};
@@ -29,18 +29,28 @@ pub fn add_to_playlist_button(track_id: i64, colors: &RowButtonColors) -> impl I
     .tooltip(|window, cx| Tooltip::new(tr().add_to_playlist.clone()).build(window, cx))
     .on_click(move |event, _, cx| {
         cx.stop_propagation();
-        let click_pos = event.position();
-        // Anchor the popup just below the click point so the popup
-        // appears near the button but doesn't cover the row.
-        let anchor = point(click_pos.x - px(220.), click_pos.y + px(8.));
-        let bus = cx.global::<Services>().playlist_popup_bus.clone();
-        bus.update(cx, |_, cx| {
-            cx.emit(OpenAddToPlaylist {
-                track_ids: vec![track_id],
-                anchor,
-            });
-        });
+        open_playlist_popup(vec![track_id], event.position(), false, cx);
     })
+}
+
+/// Opens the global add-to-playlist popup for `track_ids` near `click_pos`: just below it,
+/// so it doesn't cover the row. `create` opens it on its new-playlist form (the track menu's
+/// "Create new playlist…").
+pub fn open_playlist_popup(
+    track_ids: Vec<i64>,
+    click_pos: Point<Pixels>,
+    create: bool,
+    cx: &mut App,
+) {
+    let anchor = point(click_pos.x - px(220.), click_pos.y + px(8.));
+    let bus = cx.global::<Services>().playlist_popup_bus.clone();
+    bus.update(cx, |_, cx| {
+        cx.emit(OpenAddToPlaylist {
+            track_ids,
+            anchor,
+            create,
+        });
+    });
 }
 
 /// "x" button shown when the row is part of a currently-playing playlist.
@@ -65,52 +75,57 @@ pub fn remove_from_playlist_button(
     .tooltip(|window, cx| Tooltip::new(tr().remove_from_playlist.clone()).build(window, cx))
     .on_click(move |_, _, cx| {
         cx.stop_propagation();
-        let services = cx.global::<Services>();
-
-        // The `PlaylistTracksChanged` event will sync the queue contents
-        // via `sync_queue_with_playlist`. We only need to handle the case
-        // where the playing track itself was the one removed — advance
-        // before the DB mutation so we can pick the *next* track in the
-        // queue order, and only if the playing queue is backed by this
-        // playlist (otherwise we'd skip songs in an unrelated album/etc).
-        let queue_matches = matches!(
-            services.playback_queue.borrow().source(),
-            QueueSource::Playlist(id) if id == playlist_id,
-        );
-        let advance_needed = queue_matches
-            && services
-                .playback_queue
-                .borrow()
-                .current_track()
-                .map(|t| t.id)
-                == Some(track_id);
-
-        if advance_needed {
-            // Advance forward one position regardless of repeat mode —
-            // `next_track()` under `RepeatMode::One` would loop on the
-            // very track we're removing.
-            let next = {
-                let mut queue = services.playback_queue.borrow_mut();
-                let next_ix = queue.current_index().map(|i| i + 1).unwrap_or(0);
-                if next_ix < queue.len() {
-                    queue.play_track_at(next_ix).cloned()
-                } else {
-                    None
-                }
-            };
-            if let Some(next) = next {
-                services.play_track(&next);
-            } else {
-                services.player.pause();
-            }
-        }
-
-        // `save_playback` runs centrally in `sync_queue_with_playlist`
-        // after the PlaylistTracksChanged event is processed; calling it
-        // here would snapshot the stale queue (still holding the removed
-        // track) into settings.json.
-        services
-            .library
-            .remove_track_from_playlist(playlist_id, track_id);
+        remove_track_from_playlist(track_id, playlist_id, cx);
     })
+}
+
+/// What the row's "x" does; the track menu's Remove from playlist calls it too.
+pub fn remove_track_from_playlist(track_id: i64, playlist_id: i64, cx: &App) {
+    let services = cx.global::<Services>();
+
+    // The `PlaylistTracksChanged` event will sync the queue contents
+    // via `sync_queue_with_playlist`. We only need to handle the case
+    // where the playing track itself was the one removed — advance
+    // before the DB mutation so we can pick the *next* track in the
+    // queue order, and only if the playing queue is backed by this
+    // playlist (otherwise we'd skip songs in an unrelated album/etc).
+    let queue_matches = matches!(
+        services.playback_queue.borrow().source(),
+        QueueSource::Playlist(id) if id == playlist_id,
+    );
+    let advance_needed = queue_matches
+        && services
+            .playback_queue
+            .borrow()
+            .current_track()
+            .map(|t| t.id)
+            == Some(track_id);
+
+    if advance_needed {
+        // Advance forward one position regardless of repeat mode —
+        // `next_track()` under `RepeatMode::One` would loop on the
+        // very track we're removing.
+        let next = {
+            let mut queue = services.playback_queue.borrow_mut();
+            let next_ix = queue.current_index().map(|i| i + 1).unwrap_or(0);
+            if next_ix < queue.len() {
+                queue.play_track_at(next_ix).cloned()
+            } else {
+                None
+            }
+        };
+        if let Some(next) = next {
+            services.play_track(&next);
+        } else {
+            services.player.pause();
+        }
+    }
+
+    // `save_playback` runs centrally in `sync_queue_with_playlist`
+    // after the PlaylistTracksChanged event is processed; calling it
+    // here would snapshot the stale queue (still holding the removed
+    // track) into settings.json.
+    services
+        .library
+        .remove_track_from_playlist(playlist_id, track_id);
 }

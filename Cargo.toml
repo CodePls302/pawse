@@ -13,6 +13,8 @@ members = [
     "crates/scrobble",
     "crates/subsonic",
     "crates/jellyfin",
+    "crates/spotify",
+    "crates/youtube_music",
     "crates/dlna",
     "crates/server_http",
     "crates/media_stream",

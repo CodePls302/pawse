@@ -7,7 +7,8 @@ returns it as an `Option`.
 
 Not here: the Timer page (`tools/timer.rs`, `tools/doc.md`); the footer badge (`footer.rs`);
 `SleepTimerSettings` and `SLEEP_TIMER_FADE_STEPS` (`settings_store.rs`);
-`services::advance_on_track_end`, which asks `stop_at_track_end`.
+`services::advance_on_track_end`, which asks `stop_at_track_end`; `crossfade.rs`, which only
+peeks (`stops_at_track_end`, the stop is not used up) so no crossfade runs into a stop.
 
 ## Files
 

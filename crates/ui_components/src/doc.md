@@ -10,7 +10,11 @@ the footer sliders and the cover cache use these widgets (`pawse/src/doc.md`), t
 
 ## Files
 
-- `settings.rs` — `Settings`, `SettingPage`, `SettingGroup`, `SettingItem`, `SettingField`.
+- `settings.rs` — `Settings`, `SettingPage`, `SettingGroup`, `SettingItem`, `SettingField`,
+  plus reusable row readability helpers (`leader_line`, `leader_line_color`, `row_hover_bg`,
+  `row_radius`).
+- `cyber.rs` — Cyberpunk 2077 theme marker (`CyberpunkTheme`), HUD palette (`CyberChrome`),
+  and GPU geometry helpers shared between widgets and app views.
 - `slider.rs` — `Slider` entity, `SliderEvent::Change`.
 - `cover_placeholder.rs` — `cover_placeholder` (notes icon), `artist_placeholder` (person).
 - `cover_thumb.rs` — `cover_thumb` (`Arc<Image>`, placeholder on decode failure), `cover_tile`
@@ -33,8 +37,14 @@ the footer sliders and the cover cache use these widgets (`pawse/src/doc.md`), t
 - Layout only: reading and writing values lives in the `SettingField` closures the caller
   supplies, which run on every render. Deliberately minimal: no search, no sidebar.
 - In a horizontal item the description spans the full row under label and field, so a wide
-  field cannot squeeze it into a column. `SettingItem::unlabeled` is for a group whose title
-  already names its only row.
+  field cannot squeeze it into a column. Labeled horizontal rows draw a subtle dashed
+  `leader_line` between label and field (grid-aligned across rows, painted as quads via
+  `canvas` because gpui's `border_dashed` uses a dense 2:1 ratio with single-edge corner
+  artifacts; hidden automatically when fewer than two dashes fit) and a faint keyed row
+  hover highlight (`row_hover_bg`, rounded in stock themes and square in Cyberpunk, inset
+  inside `SettingGroup`'s `p_2` padding so it clears the Cyberpunk chamfer). Vertical and
+  `SettingItem::unlabeled` rows skip both; `SettingItem::unlabeled` is for a group whose
+  title already names its only row.
 - Active tab and one shared scroll handle live in keyed state under the `Settings` id, so
   each instance needs its own id (`pawse-settings`, `pawse-tools`).
 - `initial_page` / `initial_anchor` are read when that state is created and again whenever

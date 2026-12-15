@@ -69,6 +69,12 @@ pub fn timer(cx: &App) -> Option<Entity<SleepTimer>> {
     cx.try_global::<SleepTimerGlobal>().map(|g| g.0.clone())
 }
 
+/// Whether the timer will stop playback at the end of this track, without
+/// using the stop up (`stop_at_track_end` does).
+pub fn stops_at_track_end(cx: &App) -> bool {
+    timer(cx).is_some_and(|timer| timer.read(cx).armed == Some(Armed::EndOfTrack))
+}
+
 pub fn stop_at_track_end(cx: &mut App) -> bool {
     let Some(timer) = timer(cx) else {
         return false;
@@ -127,6 +133,8 @@ impl SleepTimer {
         self.tick = None;
         self.restore_volume(cx);
         self.relabel();
+        // A crossfade armed into the next track must not start now.
+        cx.defer(crate::crossfade::refresh);
         cx.notify();
     }
 
@@ -150,6 +158,7 @@ impl SleepTimer {
         self.tick = None;
         self.restore_volume(cx);
         self.relabel();
+        cx.defer(crate::crossfade::refresh);
         cx.notify();
     }
 

@@ -39,12 +39,17 @@ Playback and now playing:
 - `playback_opener.rs` — `PlaybackOpener`: `TrackRequest` in, engine `Command`s out via a
   `Sink`; `OpenerBackend` is its seam to library and cache. `playback_opener/tests.rs` —
   fake backend, no GPUI.
-- `playback_queue.rs` — `PlaybackQueue`: order, current index, shuffle, repeat, source,
-  `custom`, session-only mix state. Pure, UI thread (`Rc<Track>`).
+- `playback_queue.rs` — `PlaybackQueue`: order, current index, pending `user_queued`
+  block, shuffle, repeat, source, `custom`, session-only mix state. Pure, UI thread
+  (`Rc<Track>`).
 - `playback_status.rs` — `PlaybackStatus`: current track id, phase, duration.
-- `queue_view.rs` — the queue panel (rows from `track_list`); the mini player hosts one
-  too (`for_mini_player`: no Save / Clear, a queue button that closes it, no artist line
-  in a short window, a locate button while the current track is out of view,
+- `crossfade.rs` — whether the next track is mixed into the end of the current one
+  (`next_to_arm`, `continues_album`), `Arming` (what the local engine holds), and the
+  engine-event glue. `crossfade_settings.rs` — its group in Settings → General.
+- `queue_view.rs` — the queue panel (rows from `track_list`, plus "Next in queue" /
+  "Next from: …" separators while a user-queued block is pending); the mini player hosts
+  one too (`for_mini_player`: no Save / Clear, a queue button that closes it, no artist
+  line in a short window, a locate button while the current track is out of view,
   `mini_player/doc.md`). `panel_header.rs` — the
   header row of the side panels. `playlist_popup.rs` — the add-to-playlist popup.
 - `lyrics_view.rs` — lyrics panel. `lyrics_fill.rs` — its pure half: rows, active row,
@@ -76,9 +81,16 @@ Library and sources:
   entry-to-item resolution both use.
 - `subsonic_settings.rs`, `jellyfin_settings.rs`, `dlna_settings.rs`,
   `torrent_settings.rs` — each kind's connect/add flow and group.
+- `streaming_settings.rs` — the Spotify and YouTube Music groups: Spotify's browser sign-in
+  (PKCE on a loopback port, cancellable), YouTube Music's sign-in imported from a browser or
+  pasted, and getting yt-dlp ready (after a connect, and at launch when either is configured).
 - `cache_settings.rs` — the network-cache group; `cache_fill.rs` — saving server tracks
   into the cache; `album_export.rs` — moving an album into a music folder.
 - `tag_editor_view.rs` — the track and album tag modal.
+- `track_details.rs` — the track details dialog of the track menu: library facts at once,
+  codec / sample rate / bit depth / size read from a local file on the background
+  executor; a server track's size comes from the sync and its source is the server kind.
+  Bit depth only for lossless codecs (a lossy decoder reports its output depth).
 - `cover_art_cache.rs` — small/large cover caches, `TileLru`, `drop_atlas_tile`.
 - `artist_card.rs`, `artist_photos.rs` — artist info indexing, card, photo stores.
 
@@ -339,7 +351,59 @@ Integrations:
   timer is asked first either way, so its one-shot stop is used up.
 - Play with nothing loaded (`current_duration_ms == 0`: an uncached server track after
   launch, `Stopped`, `Error`) starts the track instead of resuming.
-- Queue edits end with `queue_mutated` (`QueueChanged`, save, remote publish).
+- Queue edits end with `queue_mutated` (`QueueChanged`, save, remote publish, and a
+  crossfade re-decision: `crossfade::refresh`).
+
+## Crossfade (`crossfade.rs`, `crossfade_settings.rs`)
+
+The end of a track fades out while the next fades in; the mix is the engine's
+(`audio_engine/src/doc.md`, "Crossfade"). Off by default (`CrossfadeSettings::secs` 0), so
+nothing changes until the user picks a length.
+
+- Settings → General, group Crossfade: a length slider, 0–12 s in 0.5 s steps (0 reads Off),
+  and "Keep albums gapless" (on by default; greyed out while off). The slider entity lives in
+  a global made on first draw (`LengthSlider`), because the pages are rebuilt on every
+  settings change. `CrossfadeSettings::sanitized` snaps a stored length to a step.
+- `next_to_arm` decides from a `Situation`. No crossfade: length 0; casting (AirPlay and
+  renderers keep their hand-over — `Player::crossfade_track` is `None` off this computer);
+  exclusive mode (bit-perfect output is never mixed); repeat one or stop after track; the
+  sleep timer stopping at the end of the track (peeked, not used up); no next track; more
+  than `fade + ARM_LEAD` (5 s) before the end; or, with "Keep albums gapless", a next track
+  that `continues_album`: same album id and the next number on the disc (or the first of the
+  next disc), unknown numbers counting as following; a cue image (one path) is one album, in
+  offset order. Anything else is mixed, a shuffled pair from one album included. The engine
+  shortens the fade for short tracks and refuses a different format (both stay gapless).
+- Only a track that opens at once is armed (`PlaybackOpener::crossfade_track`: a local file
+  or a cached copy, same loudness rule as a start). A stream is never armed; a server track
+  is armed once the prefetch has cached it.
+- `Arming` keeps the engine's arm in step. Decisions run on every `PositionChanged`, on
+  `queue_mutated`, on repeat / shuffle changes (`playback_mode_changed`) and on a settings
+  change (`refresh`, with the last position). They wait for `Loaded` of the queue's current
+  track (`loaded`), so positions of a track the user just left never arm the new one; after
+  `Loaded` the engine's arm is unknown and the first decision is always sent, even a disarm
+  — which also clears an arm sent for the previous track while its last events were on the
+  way. An unchanged decision is not resent. `Preparing`, `TrackEnded`, `Stopped` and
+  `Error` stop decisions until the next `Loaded`.
+- The next track is current from the start of the fade. `run_engine_events_bus` handles
+  `CrossfadeStarted` (`crossfade::advance`): the queue moves to the armed track without
+  starting anything (`next_track`, save), `Player::crossfade_started` sets
+  `plays_after_load`, and the event is re-emitted as `TrackEnded`. Subscribers see exactly
+  the gapless hand-over — `TrackEnded`, `Loaded`, `PositionChanged(0)`, `Playing` — so now
+  playing, the progress slider, the queue highlight, lyrics, Discord, the OS media controls
+  and the web remote need nothing of their own, and the spectrum shows the mix. The queue
+  follows the id the engine echoes (`crossfade::advance_kind`), never the last arm sent: if
+  the user already moved to another track it does nothing (their load replaces the engine's
+  track); if the queue no longer has that track next (an edit in the last moments before the
+  fade) or a stop is due, it falls back to `advance_on_track_end`, pausing the engine first
+  for a stop. Arming or cancelling an end-of-track sleep timer re-decides the arm at once.
+- Scrobbling: the old track is committed on that `TrackEnded` with what was heard, at least
+  the track minus the fade; the fade is never more than a third of a track, so a track
+  played through always passes `should_scrobble`'s half. The new track starts counting on
+  `Playing`.
+- During the fade: pause and resume pause both tracks and resume the same mix; a seek
+  applies to the new track and drops the old one; next, previous, a click or a queue removal
+  start a track as usual, which cuts the old one at once (previous goes back to the track
+  that was fading out); stop stops both.
 
 ## Opening a track (`playback_opener.rs`)
 
@@ -381,10 +445,24 @@ Integrations:
 - Only available tracks enter the queue (`playable`). Callers pass lists and indexes in
   natural order; `set_tracks_and_play_at` maps the clicked index past dropped tracks and,
   with shuffle on, anchors the clicked track at slot 0.
+- User-queued block (`user_queued`): when a track is playing, `append_track` /
+  `append_tracks` inserts right after `current` and any pending user-queued entries,
+  before the remaining context tracks (Spotify-style); when nothing is playing, it appends
+  to the end and leaves `user_queued` at 0. Advancing (`next_track`, `skip_to_next`,
+  `play_track_at` into the block, removing `current`) consumes entries; jumping past or
+  before `current`, `previous`, `set_tracks*`, and `clear` reset `user_queued` to 0
+  (`set_tracks_and_play_at` resets because `play_replacing_queue` already confirms before
+  replacing a custom queue). `refresh_keeping_current` preserves the pending block right
+  after `current` (and keeps `custom` while pending tracks remain); `remove_track_at`,
+  `move_track`, and `remap_to_fresh_tracks` maintain the count.
 - Shuffle keeps `original_order` (restored around the current track when turned off);
-  `move_track` leaves it alone.
+  `apply_shuffle` keeps `current` at 0 and the pending `user_queued` block directly after
+  it without shuffling those entries into the rest, and `restore_original_order` keeps any
+  pending `user_queued` entries right after `current`. `move_track` leaves
+  `original_order` alone.
 - `custom` = hand-edited (append, remove, move; not shuffle, a new queue or a playlist
-  refresh): replacing a custom queue asks first (`track_list/doc.md`).
+  refresh without pending user-queued entries): replacing a custom queue asks first
+  (`track_list/doc.md`).
 - `QueueSource::Playlist(id)` follows its playlist (`sync_queue_with_playlist` →
   `refresh_keeping_current`). A `PlaylistsChanged` after which the playlist is not listed
   turns the source `Unknown` (`detach_queue_from_gone_playlist`): playlist ids are reused,
@@ -394,8 +472,9 @@ Integrations:
 - After a rescan (`CatalogChanged`) entries are re-matched by (path, cue offset), not id
   (`remap_to_fresh_tracks`); the current track survives a vanished file, an empty result
   is ignored. Likes are patched in place in both orders.
-- Saved on track changes and queue edits, and at quit with the position. `heard` and
-  `mixed` are not saved.
+- Saved on track changes and queue edits, and at quit with the position (including
+  `user_queued`, with a serde default of 0 for older saved queues). `heard` and `mixed`
+  are not saved.
 
 ## Mix and continuation state (`playback_queue.rs`)
 
@@ -406,11 +485,13 @@ Integrations:
 - `mixed` — ids `mix_in` added; cleared by a new queue, `restore` and
   `refresh_keeping_current`; removing a track forgets its id. `mix_plan` leaves upcoming
   mixed tracks out of `keep` and all mixed out of `basis`; `mix_in` first drops the
-  upcoming mixed tracks (from `original_order` too), so mixing again re-rolls.
-- `mix_in` and `continue_with` apply only if the `QueueSnapshot` (ids, current index)
-  still equals the queue, else change nothing. Neither touches `custom`. With shuffle on,
-  a mixed block goes after its anchor in `original_order`, a continuation at its end, so
-  turning shuffle off keeps each mixed track after the one it was mixed for.
+  upcoming mixed tracks (from `original_order` too), so mixing again re-rolls. Anchoring
+  and drops start after any pending `user_queued` block so mixing never splits queued
+  tracks.
+- `mix_in` and `continue_with` apply only if the `QueueSnapshot` (ids, current index,
+  `user_queued`) still equals the queue, else change nothing. Neither touches `custom`.
+  With shuffle on, a mixed block goes after its anchor in `original_order`, a continuation
+  at its end, so turning shuffle off keeps each mixed track after the one it was mixed for.
 - A queue that ended has no current index; `continue_ended_queue` snapshots after that.
   `QueueView::new` registers its refresh with `similar_tracks::set_queue_refresh`; the
   similar-tracks code runs it before `queue_mutated`.
@@ -434,6 +515,8 @@ Integrations:
 - Views rebuilt without a track reload (a macOS Dock reopen or the tray's Show builds a
   new `MainView`) take initial state from these atomics, not events; the DSD rate is an
   atomic only for that.
+- `CrossfadeStarted` is handled like `TrackEnded` but advances the queue without starting a
+  track, and goes out to subscribers as `TrackEnded` ("Crossfade").
 - `Stopped` and `Error` zero the duration, which is what makes the next Play reload;
   `Preparing` sets the catalog duration, zeroes the position and clears the DSD rate.
 - Prefetch runs once per loaded track (re-armed on `Loaded`, needs a known duration):
@@ -721,6 +804,16 @@ Integrations:
   without a backdrop. Every new popover or dropdown must use
   `popover_bg(color, veil_factor(cx))`, which never drops below `POPOVER_MIN_OPACITY`: a
   list of devices or playlists must stay readable.
+- The spectrum backdrop (`spectrum_view/backdrop.rs`, `spectrum_view/doc.md`, "Backdrop")
+  is a child view of `MainView` painted right above the cover backdrop, on every screen
+  (Settings and Tools too), except in Cover view with the spectrum on. While it is shown
+  `MainView` eases its local chrome and content veil (`cover_backdrop::veil_for`) in
+  lockstep with `SpectrumBackdrop::presence`, without publishing to
+  `cover_backdrop::set_active` — so floating popups and dropdowns remain opaque unless
+  the blurred cover-art backdrop itself is active. Its frames reach `MainView` as a
+  child's notify (not `observe_self`), so the Settings and Tools screens stay cached
+  blocks. `MiniSpectrumOverlay` likewise sits as an uncached sibling of `LibraryView` so
+  playlist mini-spectrum frames never invalidate `LibraryView`'s cached track list.
 - Full screen (cover mode with the chrome hidden) is decided once per render by
   `main_view::stage::Stage` (`main_view/doc.md`): over a backdrop the title bar has no
   background (without one it takes the content background); the lyrics panel has none

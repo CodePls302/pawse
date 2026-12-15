@@ -1,0 +1,203 @@
+name: Test build
+
+# Downloadable portable builds (Windows x64/ARM64 zips and Linux x86_64 AppImage)
+# for trying a branch on real hardware before it is merged. Unlike release.yml
+# this needs no repo secrets, so Last.fm scrobbling / Discord presence keys are
+# not baked in, and the self-updater is disabled.
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: test-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    name: Portable (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows-x86_64
+            os: windows-latest
+            arch_tag: x64
+          - label: windows-arm64
+            os: windows-11-arm
+            arch_tag: arm64
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+
+      - name: Build web remote
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: test-build-${{ matrix.label }}
+          cache-on-failure: true
+
+      - name: Build the portable binary
+        run: cargo build --release -p pawse --no-default-features
+
+      - name: Build portable archive
+        shell: pwsh
+        run: |
+          $sha = "${{ github.event.pull_request.head.sha || github.sha }}".Substring(0, 7)
+          $stage = Join-Path $env:RUNNER_TEMP 'portable'
+          Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          Copy-Item target/release/pawse.exe $stage
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/pawse_${sha}_${{ matrix.arch_tag }}-portable.zip"
+          Get-ChildItem dist
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: pawse-${{ matrix.label }}-portable
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  linux:
+    name: Portable (linux-x86_64)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libfontconfig-dev libwayland-dev \
+            libxkbcommon-x11-dev libssl-dev libzstd-dev libgit2-dev \
+            libfuse2 build-essential cmake clang squashfs-tools
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+
+      - name: Build web remote
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: test-build-linux-x86_64
+          cache-on-failure: true
+
+      - name: Install cargo-packager
+        uses: taiki-e/install-action@25f51f6b1bf4e18876107cece836f4f77ac17c8c # v2
+        with:
+          tool: cargo-packager@0.11.8
+          fallback: cargo-install
+
+      - name: Build the portable binary
+        run: cargo build --release -p pawse --no-default-features
+
+      - name: Prefetch AppImage runtime
+        shell: bash
+        run: |
+          arch="$(uname -m)"
+          url="https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-${arch}"
+          dest="$RUNNER_TEMP/appimage-runtime-${arch}"
+          ok=""
+          for i in 1 2 3 4 5; do
+            if curl -fSL --retry 5 --retry-all-errors --retry-delay 5 -o "$dest" "$url" && [ -s "$dest" ]; then
+              ok=1
+              break
+            fi
+            echo "runtime download attempt $i failed; retrying in 15s"
+            sleep 15
+          done
+          if [ -z "$ok" ]; then
+            echo "::error::failed to prefetch AppImage runtime from $url"
+            exit 1
+          fi
+          chmod +x "$dest"
+          echo "LDAI_RUNTIME_FILE=$dest" >> "$GITHUB_ENV"
+
+      - name: Seed cargo-packager AppRun with mode 755
+        shell: bash
+        run: |
+          arch="$(uname -m)"
+          sha=f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f
+          dir="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
+          dest="$dir/AppRun-${arch}"
+          url="https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-${arch}"
+          mkdir -p "$dir"
+          rm -f "$dest"
+          curl -fSL --retry 5 --retry-all-errors --retry-delay 5 -o "$dest" "$url"
+          test -s "$dest"
+          echo "$sha  $dest" | sha256sum -c -
+          chmod 755 "$dest"
+          ls -l "$dest"
+
+      - name: Package AppImage
+        working-directory: crates/pawse
+        run: cargo packager --release --formats appimage --verbose
+
+      - name: Verify AppImage file modes
+        shell: bash
+        run: |
+          shopt -s nullglob
+          images=(target/release/*.AppImage)
+          if [ ${#images[@]} -ne 1 ]; then
+            echo "::error::expected 1 AppImage in target/release, found ${#images[@]}"
+            exit 1
+          fi
+          img="${images[0]}"
+          chmod +x "$img"
+          offset=$("$img" --appimage-offset)
+          listing=$(unsquashfs -lln -o "$offset" "$img")
+          echo "$listing" | grep -E ' squashfs-root/AppRun$'
+          bad=$(echo "$listing" | awk '
+            $1 ~ /^-/ && substr($1,4,1) == "x" && substr($1,10,1) != "x" { print; next }
+            $1 ~ /^-/ && substr($1,8,1) != "r" { print; next }
+            $1 ~ /^d/ && substr($1,10,1) != "x" { print }
+          ')
+          if [ -n "$bad" ]; then
+            echo "$bad"
+            echo "::error::$img has files other users cannot read or run"
+            exit 1
+          fi
+
+      - name: Collect AppImage
+        shell: bash
+        run: |
+          sha="${{ github.event.pull_request.head.sha || github.sha }}"
+          sha="${sha:0:7}"
+          mkdir -p dist
+          shopt -s nullglob
+          images=(target/release/*.AppImage)
+          cp "${images[0]}" "dist/pawse_${sha}_x86_64.AppImage"
+          chmod +x "dist/pawse_${sha}_x86_64.AppImage"
+          ls -la dist
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: pawse-linux-x86_64-portable
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14

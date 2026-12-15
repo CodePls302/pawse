@@ -184,6 +184,33 @@ fn a_streamed_track_decodes_through_the_engine_source() {
 }
 
 #[test]
+#[ignore = "streams from YouTube Music over the network"]
+fn a_youtube_music_track_opens_through_the_server_path() {
+    let dir = temp_dir("ytmusic");
+    let media = media(&dir);
+    media.set_servers(HashMap::from([(
+        9,
+        RemoteConfig::YouTubeMusic(youtube_music::Config::default()),
+    )]));
+    let locator = remote::locator(9, "zKSsP2084nU", "m4a");
+    assert!(RemoteMedia::can_stream(Path::new(&locator)));
+    let started = std::time::Instant::now();
+    let pending = media.open_stream(Path::new(&locator)).unwrap();
+    let control = pending.control.clone();
+    let source = audio_engine::StreamingSource::open(
+        pending.stream,
+        Some(pending.extension),
+        Box::new(move || control.abort()),
+    )
+    .unwrap();
+    println!("first audio after {:?}", started.elapsed());
+    assert_eq!(source.params().sample_rate, 44_100);
+    let duration = source.duration().unwrap().as_secs_f64();
+    assert!((270.0..280.0).contains(&duration), "{duration}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn prefetch_fills_the_cache_and_formats_that_cannot_stream_are_downloaded_whole() {
     let bytes = fixture("sine_440_16_44_mono.wav");
     let dir = temp_dir("prefetch");
