@@ -19,23 +19,46 @@ use spectrum::{TrackSpectrogram, band_position};
 use ui_components::cyber;
 use ui_resources::i18n::track_spectrum_strings;
 
-use crate::cover_skin::color::{oklch, to_hsla, to_oklch};
-use crate::settings_store::{SettingsStore, SpectrumColor};
+use crate::cover_skin::color::{Oklch, to_hsla, to_oklch};
+use crate::settings_store::SettingsStore;
 use crate::spectrum_view::backdrop::Fade;
-use crate::spectrum_view::paint::hue;
 use crate::theme_colors::Colors;
 
 use super::{HighlightedTrack, PreviewStatus, TrackSpectrumPreview, UnavailableReason};
 
-const CARD_WIDTH: f32 = 388.;
-const PLOT_HEIGHT: f32 = 72.;
-const FREQ_GUTTER: f32 = 26.;
+pub(crate) const BASE_CARD_WIDTH: f32 = 388.;
+pub(crate) const BASE_PLOT_HEIGHT: f32 = 72.;
+pub(crate) const CARD_WIDTH: f32 = BASE_CARD_WIDTH * 2.0; // 776px (2x)
+pub(crate) const PLOT_HEIGHT: f32 = BASE_PLOT_HEIGHT * 2.0; // 144px (2x)
+const MIN_CARD_WIDTH: f32 = 260.;
+const MIN_PLOT_HEIGHT: f32 = 72.;
+const FREQ_GUTTER: f32 = 32.;
 const FADE_DURATION: Duration = Duration::from_millis(160);
-const COLOR_BUCKETS: usize = 20;
+const COLOR_BUCKETS: usize = 24;
 const MIN_CELL_ENERGY: f32 = 0.025;
 const SOLID: (Point<f32>, Point<f32>, Point<f32>) = (point(0., 1.), point(0., 1.), point(0., 1.));
 
 const FREQ_GUIDES: [(f32, &str); 3] = [(100., "100"), (1_000., "1k"), (10_000., "10k")];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DockDimensions {
+    pub card_width: f32,
+    pub plot_height: f32,
+}
+
+/// Computes the 2x spectral dock card width and spectrogram canvas height,
+/// clamping cleanly against smaller viewports so it never overflows or covers
+/// the window chrome or playback footer.
+pub(crate) fn compute_dock_dimensions(viewport_w: f32, viewport_h: f32) -> DockDimensions {
+    let max_w = (viewport_w - 48.).max(MIN_CARD_WIDTH);
+    let card_width = CARD_WIDTH.min(max_w);
+    let avail_plot_h = ((viewport_h - 220.) * 0.42).max(MIN_PLOT_HEIGHT);
+    let plot_height = PLOT_HEIGHT.min(avail_plot_h);
+    DockDimensions {
+        card_width,
+        plot_height,
+    }
+}
 
 pub struct TrackSpectrumDock {
     preview: Entity<TrackSpectrumPreview>,
@@ -115,16 +138,21 @@ impl Render for TrackSpectrumDock {
         let opacity = self.fade.level(now);
         let status = self.last_status.clone();
         let strings = track_spectrum_strings();
-        let color_pref = cx.global::<SettingsStore>().spectrum_color();
-        let is_dark = cx.theme().mode.is_dark();
+        let viewport = window.viewport_size();
+        let dims = compute_dock_dimensions(f32::from(viewport.width), f32::from(viewport.height));
+        let theme = cx.theme();
+        let is_dark = theme.mode.is_dark();
         let cyber_chrome = cyber::chrome(cx);
         let fg = Colors::foreground(cx);
         let muted_fg = Colors::muted_foreground(cx);
         let border = Colors::border(cx);
         let bg = Colors::background(cx);
         let popover = Colors::popover(cx);
-        let accent = resolve_accent(color_pref, cx);
-        let mono_family = cx.theme().mono_font_family.clone();
+        let theme_inputs = ThemeSpectrumInputs::from_cx(cx);
+        let plot_palette = SpectrogramPalette::from_theme(theme_inputs);
+        let accent = plot_palette.accent;
+        let card_border = plot_palette.card_border;
+        let mono_family = theme.mono_font_family.clone();
         let ui_font = window.text_style().font();
         let mono_font = Font {
             family: mono_family.clone(),
@@ -151,21 +179,6 @@ impl Render for TrackSpectrumDock {
             }
         );
 
-        let plot_palette = SpectrogramPalette {
-            accent,
-            signal: cyber_chrome.map_or(accent, |c| c.signal),
-            yellow: cyber_chrome.map_or(accent, |c| c.yellow),
-            muted: muted_fg,
-            grid: if is_dark {
-                fg.opacity(0.11)
-            } else {
-                fg.opacity(0.13)
-            },
-            is_dark,
-            rainbow: color_pref == SpectrumColor::Rainbow,
-            cyber: cyber_chrome.is_some(),
-        };
-
         let header = h_flex()
             .w_full()
             .items_center()
@@ -176,11 +189,11 @@ impl Render for TrackSpectrumDock {
                     .flex_1()
                     .min_w(px(0.))
                     .items_center()
-                    .gap_1p5()
+                    .gap_2()
                     .child(
                         svg()
                             .path("icons/s1-spectrum.svg")
-                            .size(px(13.))
+                            .size(px(15.))
                             .flex_shrink_0()
                             .text_color(accent),
                     )
@@ -190,7 +203,7 @@ impl Render for TrackSpectrumDock {
                             .overflow_hidden()
                             .text_ellipsis()
                             .whitespace_nowrap()
-                            .text_xs()
+                            .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(fg)
                             .child(track.title.clone()),
@@ -221,27 +234,27 @@ impl Render for TrackSpectrumDock {
                     div()
                         .flex_shrink_0()
                         .font_family(mono_family.clone())
-                        .text_size(px(10.))
+                        .text_size(px(11.))
                         .text_color(muted_fg)
                         .child(rate),
                 )
             });
 
         let plot_well_bg = if is_dark {
-            bg.opacity(0.68)
+            bg.opacity(0.72)
         } else {
-            bg.opacity(0.76)
+            bg.opacity(0.84)
         };
         let plot_status = status.clone();
         let plot_canvas = div()
             .relative()
             .w_full()
-            .h(px(PLOT_HEIGHT))
+            .h(px(dims.plot_height))
             .overflow_hidden()
-            .when(cyber_chrome.is_none(), |d| d.rounded(px(6.)))
+            .when(cyber_chrome.is_none(), |d| d.rounded(px(7.)))
             .bg(plot_well_bg)
             .border_1()
-            .border_color(border.opacity(0.75))
+            .border_color(border.opacity(0.8))
             .child(
                 canvas(
                     |_, _, _| {},
@@ -257,17 +270,17 @@ impl Render for TrackSpectrumDock {
                         .absolute()
                         .inset_0()
                         .pl(px(FREQ_GUTTER))
-                        .px_2()
+                        .px_3()
                         .flex()
                         .items_center()
                         .justify_center()
                         .child(
                             div()
-                                .px_2()
-                                .py(px(2.))
-                                .when(cyber_chrome.is_none(), |el| el.rounded(px(4.)))
-                                .bg(popover.opacity(0.8))
-                                .text_size(px(10.5))
+                                .px_2p5()
+                                .py(px(3.))
+                                .when(cyber_chrome.is_none(), |el| el.rounded(px(5.)))
+                                .bg(popover.opacity(0.86))
+                                .text_xs()
                                 .text_color(muted_fg)
                                 .overflow_hidden()
                                 .text_ellipsis()
@@ -291,8 +304,8 @@ impl Render for TrackSpectrumDock {
             .items_center()
             .justify_between()
             .font_family(mono_family)
-            .text_size(px(9.5))
-            .text_color(muted_fg.opacity(0.85))
+            .text_size(px(10.5))
+            .text_color(muted_fg.opacity(0.88))
             .child(div().child("0:00"))
             .child(
                 h_flex()
@@ -302,8 +315,9 @@ impl Render for TrackSpectrumDock {
                     .when(is_cached, |d| {
                         d.child(
                             div()
-                                .text_size(px(8.5))
-                                .text_color(accent.opacity(0.85))
+                                .text_size(px(9.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(accent.opacity(0.9))
                                 .child(strings.cached_badge.clone()),
                         )
                     }),
@@ -313,9 +327,9 @@ impl Render for TrackSpectrumDock {
         let inner = v_flex()
             .relative()
             .w_full()
-            .px_3()
-            .py_2()
-            .gap_1p5()
+            .px_3p5()
+            .py_2p5()
+            .gap_2()
             .child(header)
             .child(plot_canvas)
             .child(footer);
@@ -324,7 +338,7 @@ impl Render for TrackSpectrumDock {
             let surface_bg = c.popover.opacity(if c.is_dark { 0.94 } else { 0.97 });
             div()
                 .relative()
-                .w(px(CARD_WIDTH))
+                .w(px(dims.card_width))
                 .max_w_full()
                 .child(
                     canvas(
@@ -333,16 +347,16 @@ impl Render for TrackSpectrumDock {
                             cyber::paint_chamfer(
                                 bounds,
                                 cyber::ChamferStyle {
-                                    cut_tr: 10.,
-                                    cut_bl: 8.,
+                                    cut_tr: 12.,
+                                    cut_bl: 10.,
                                     fill: surface_bg,
                                     border: Some((1., c.border)),
                                 },
                                 window,
                             );
-                            cyber::paint_chamfer_sliver(bounds, 10., 2., 2., c.signal, window);
+                            cyber::paint_chamfer_sliver(bounds, 12., 2., 2., c.signal, window);
                             cyber::paint_mini_brackets(
-                                bounds, 7., 1.5, c.primary, c.signal, window,
+                                bounds, 8., 1.5, c.primary, c.signal, window,
                             );
                         },
                     )
@@ -352,12 +366,12 @@ impl Render for TrackSpectrumDock {
                 .child(inner)
         } else {
             div()
-                .w(px(CARD_WIDTH))
+                .w(px(dims.card_width))
                 .max_w_full()
-                .rounded(px(10.))
-                .bg(popover.opacity(if is_dark { 0.92 } else { 0.96 }))
+                .rounded(px(12.))
+                .bg(popover.opacity(if is_dark { 0.93 } else { 0.97 }))
                 .border_1()
-                .border_color(border)
+                .border_color(card_border)
                 .shadow_lg()
                 .child(inner)
         };
@@ -374,25 +388,199 @@ impl Render for TrackSpectrumDock {
     }
 }
 
-#[derive(Clone, Copy)]
-struct SpectrogramPalette {
-    accent: Hsla,
-    signal: Hsla,
-    yellow: Hsla,
-    muted: Hsla,
-    grid: Hsla,
-    is_dark: bool,
-    rainbow: bool,
-    cyber: bool,
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ThemeSpectrumInputs {
+    pub primary: Hsla,
+    pub secondary_candidates: [Hsla; 3],
+    pub peak_accent: Option<Hsla>,
+    pub border: Hsla,
+    pub foreground: Hsla,
+    pub muted_foreground: Hsla,
+    pub is_dark: bool,
+    pub is_cyber: bool,
 }
 
-fn resolve_accent(color: SpectrumColor, cx: &App) -> Hsla {
-    match color {
-        SpectrumColor::Rainbow => hue(0.15, 1.),
-        other => other
-            .rgb()
-            .map_or_else(|| Colors::primary(cx), |rgb| gpui::rgb(rgb).into()),
+impl ThemeSpectrumInputs {
+    fn from_cx(cx: &App) -> Self {
+        let theme = cx.theme();
+        let cyber_chrome = cyber::chrome(cx);
+        Self {
+            primary: cyber_chrome.map_or(theme.primary, |c| c.primary),
+            secondary_candidates: match cyber_chrome {
+                Some(c) => [c.signal, theme.ring, theme.cyan],
+                None => [theme.ring, theme.link, theme.cyan],
+            },
+            peak_accent: cyber_chrome.map(|c| c.yellow),
+            border: theme.border,
+            foreground: theme.foreground,
+            muted_foreground: theme.muted_foreground,
+            is_dark: theme.mode.is_dark(),
+            is_cyber: cyber_chrome.is_some(),
+        }
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SpectrogramPalette {
+    pub accent: Hsla,
+    pub low: Hsla,
+    pub mid: Hsla,
+    pub high: Hsla,
+    pub card_border: Hsla,
+    pub muted: Hsla,
+    pub grid: Hsla,
+    pub is_dark: bool,
+    pub cyber: bool,
+}
+
+impl SpectrogramPalette {
+    pub(crate) fn from_theme(inputs: ThemeSpectrumInputs) -> Self {
+        let p = to_oklch(inputs.primary);
+        let grid = lerp_hsla(inputs.border, inputs.foreground, 0.2).opacity(if inputs.is_dark {
+            0.22
+        } else {
+            0.20
+        });
+        let card_border = lerp_hsla(inputs.border, inputs.primary, 0.28);
+
+        if inputs.is_cyber {
+            let signal = inputs.secondary_candidates[0];
+            let yellow = inputs.peak_accent.unwrap_or(signal);
+            return Self {
+                accent: inputs.primary,
+                low: inputs.primary,
+                mid: signal,
+                high: yellow,
+                card_border,
+                muted: inputs.muted_foreground,
+                grid,
+                is_dark: inputs.is_dark,
+                cyber: true,
+            };
+        }
+
+        // Pick a harmonious secondary theme accent if one exists (distinct chroma & hue).
+        let secondary = inputs
+            .secondary_candidates
+            .into_iter()
+            .find(|&cand| {
+                let oc = to_oklch(cand);
+                let dh = hue_delta_deg(p.h, oc.h);
+                oc.c >= 0.045 && (14.0..=135.0).contains(&dh)
+            })
+            .map(to_oklch);
+
+        let (low, mid, high) = if inputs.is_dark {
+            let low_l = (p.l * 0.56).clamp(0.24, 0.54);
+            let low_c = (p.c * 0.82).clamp(0.0, 0.30);
+            let mid_l = p.l.clamp(0.52, 0.78);
+            let mid_c = (p.c * 1.08).clamp(p.c, 0.33);
+            let high_oklch = match secondary {
+                Some(sec) => {
+                    let blend_h = lerp_hue_deg(p.h, sec.h, 0.55);
+                    let blend_c = (p.c.max(sec.c) * 0.85).clamp(0.04, 0.28);
+                    let blend_l = (mid_l + 0.22).clamp(0.76, 0.93);
+                    Oklch {
+                        l: blend_l,
+                        c: blend_c,
+                        h: blend_h,
+                    }
+                }
+                None => Oklch {
+                    l: (mid_l + 0.24).clamp(0.78, 0.94),
+                    c: (p.c * 0.68).clamp(0.0, 0.26),
+                    h: p.h,
+                },
+            };
+            (
+                to_hsla(
+                    Oklch {
+                        l: low_l,
+                        c: low_c,
+                        h: p.h,
+                    },
+                    1.0,
+                ),
+                to_hsla(
+                    Oklch {
+                        l: mid_l,
+                        c: mid_c,
+                        h: p.h,
+                    },
+                    1.0,
+                ),
+                to_hsla(high_oklch, 1.0),
+            )
+        } else {
+            let low_l = (p.l * 1.16).clamp(0.56, 0.82);
+            let low_c = (p.c * 0.78).clamp(0.0, 0.28);
+            let mid_l = p.l.clamp(0.36, 0.62);
+            let mid_c = (p.c * 1.10).clamp(p.c, 0.33);
+            let high_oklch = match secondary {
+                Some(sec) => {
+                    let blend_h = lerp_hue_deg(p.h, sec.h, 0.45);
+                    let blend_c = (p.c.max(sec.c) * 1.05).clamp(0.04, 0.32);
+                    let blend_l = (mid_l * 0.72).clamp(0.24, 0.46);
+                    Oklch {
+                        l: blend_l,
+                        c: blend_c,
+                        h: blend_h,
+                    }
+                }
+                None => Oklch {
+                    l: (mid_l * 0.70).clamp(0.22, 0.44),
+                    c: (p.c * 1.08).clamp(0.0, 0.32),
+                    h: p.h,
+                },
+            };
+            (
+                to_hsla(
+                    Oklch {
+                        l: low_l,
+                        c: low_c,
+                        h: p.h,
+                    },
+                    1.0,
+                ),
+                to_hsla(
+                    Oklch {
+                        l: mid_l,
+                        c: mid_c,
+                        h: p.h,
+                    },
+                    1.0,
+                ),
+                to_hsla(high_oklch, 1.0),
+            )
+        };
+
+        Self {
+            accent: inputs.primary,
+            low,
+            mid,
+            high,
+            card_border,
+            muted: inputs.muted_foreground,
+            grid,
+            is_dark: inputs.is_dark,
+            cyber: false,
+        }
+    }
+}
+
+fn hue_delta_deg(a: f32, b: f32) -> f32 {
+    let d = (b - a).rem_euclid(360.0);
+    d.min(360.0 - d)
+}
+
+fn lerp_hue_deg(a: f32, b: f32, t: f32) -> f32 {
+    let mut dh = b - a;
+    if dh > 180.0 {
+        dh -= 360.0;
+    } else if dh < -180.0 {
+        dh += 360.0;
+    }
+    (a + dh * t.clamp(0.0, 1.0)).rem_euclid(360.0)
 }
 
 fn status_overlay_text(
@@ -472,11 +660,11 @@ fn paint_plot(
         ));
         let shaped = window.text_system().shape_line(
             SharedString::new_static(label),
-            px(8.5),
+            px(10.),
             &[TextRun {
                 len: label.len(),
                 font: mono_font.clone(),
-                color: palette.muted.opacity(0.8),
+                color: palette.muted.opacity(0.85),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -484,11 +672,11 @@ fn paint_plot(
             None,
         );
         let lw = f32::from(shaped.width());
-        let tx = (plot_x - 5. - lw).max(2.);
-        let ty = (y - 5.5).clamp(1., h - 11.);
+        let tx = (plot_x - 6. - lw).max(2.);
+        let ty = (y - 6.5).clamp(1., h - 13.);
         let _ = shaped.paint(
             point(origin.x + px(tx), origin.y + px(ty)),
-            px(10.),
+            px(12.),
             gpui::TextAlign::Left,
             None,
             window,
@@ -530,16 +718,7 @@ fn paint_spectrogram_cells(
             if energy < MIN_CELL_ENERGY {
                 continue;
             }
-            let bucket = if palette.rainbow {
-                // In rainbow mode, quantize by band frequency so lows->highs sweep hue cleanly.
-                let band_t = b as f32 / bands.saturating_sub(1).max(1) as f32;
-                // Modulate with two intensity tiers via upper/lower half of bucket table.
-                let hue_buckets = COLOR_BUCKETS / 2;
-                let hb = ((band_t * hue_buckets as f32) as usize).min(hue_buckets - 1);
-                if energy > 0.55 { hue_buckets + hb } else { hb }
-            } else {
-                ((energy * COLOR_BUCKETS as f32) as usize).min(COLOR_BUCKETS - 1)
-            };
+            let bucket = ((energy * COLOR_BUCKETS as f32) as usize).min(COLOR_BUCKETS - 1);
 
             let y_top = plot_y + (bands - 1 - b) as f32 * cell_h;
             let y_bot = y_top + cell_h;
@@ -600,44 +779,22 @@ fn push_quad(slot: &mut Option<Path<Pixels>>, x0: Pixels, y0: Pixels, x1: Pixels
     path.push_triangle((a, c, d), SOLID);
 }
 
-fn bucket_color(bucket: usize, palette: SpectrogramPalette) -> Hsla {
-    if palette.rainbow {
-        let half = COLOR_BUCKETS / 2;
-        let loud = bucket >= half;
-        let hb = bucket % half;
-        let t = (hb as f32 + 0.5) / half as f32;
-        let alpha = if loud { 0.94 } else { 0.44 };
-        return hue(t, alpha);
-    }
-
+pub(crate) fn bucket_color(bucket: usize, palette: SpectrogramPalette) -> Hsla {
     let t = (bucket as f32 + 0.5) / COLOR_BUCKETS as f32;
     let curved = t.powf(0.85);
 
-    if palette.cyber {
-        // Cyberpunk ramp: primary -> HUD signal cyan/crimson -> peak yellow.
-        let base = if t < 0.6 {
-            lerp_hsla(palette.accent, palette.signal, t / 0.6)
-        } else {
-            lerp_hsla(palette.signal, palette.yellow, (t - 0.6) / 0.4)
-        };
-        return base.opacity((0.18 + 0.80 * curved).clamp(0.15, 0.98));
-    }
-
-    let base_oklch = to_oklch(palette.accent);
-    let (l, c, alpha) = if palette.is_dark {
-        // Dark themes: deep translucent base -> vibrant accent -> luminous crest.
-        let l = (base_oklch.l * (0.55 + 0.55 * curved) + 0.22 * t.powf(2.4)).clamp(0.22, 0.94);
-        let c = (base_oklch.c * (0.75 + 0.35 * (1.0 - t * 0.45))).clamp(0.0, 0.34);
-        let a = (0.16 + 0.82 * curved).clamp(0.14, 0.98);
-        (l, c, a)
+    let split = if palette.cyber { 0.6 } else { 0.55 };
+    let base = if t < split {
+        lerp_hsla(palette.low, palette.mid, t / split)
     } else {
-        // Light themes: soft tint -> rich saturated accent -> deep high-contrast peak.
-        let l = (base_oklch.l * (1.12 - 0.42 * curved)).clamp(0.24, 0.82);
-        let c = (base_oklch.c * (0.75 + 0.35 * curved)).clamp(0.0, 0.34);
-        let a = (0.18 + 0.78 * curved).clamp(0.16, 0.96);
-        (l, c, a)
+        lerp_hsla(palette.mid, palette.high, (t - split) / (1.0 - split))
     };
-    to_hsla(oklch(l, c, base_oklch.h), alpha)
+    let alpha = if palette.is_dark {
+        (0.18 + 0.80 * curved).clamp(0.15, 0.98)
+    } else {
+        (0.20 + 0.78 * curved).clamp(0.16, 0.96)
+    };
+    base.opacity(alpha)
 }
 
 fn lerp_hsla(a: Hsla, b: Hsla, t: f32) -> Hsla {
@@ -653,7 +810,7 @@ fn lerp_hsla(a: Hsla, b: Hsla, t: f32) -> Hsla {
     let h = (oa.h + dh * t).rem_euclid(360.0);
     let l = oa.l + (ob.l - oa.l) * t;
     let c = oa.c + (ob.c - oa.c) * t;
-    to_hsla(oklch(l, c, h), 1.0)
+    to_hsla(Oklch { l, c, h }, 1.0)
 }
 
 pub(crate) fn fmt_sample_rate(sample_rate: u32) -> SharedString {
@@ -695,5 +852,100 @@ mod tests {
         assert_eq!(fmt_time_ms(0).as_ref(), "0:00");
         assert_eq!(fmt_time_ms(65_000).as_ref(), "1:05");
         assert_eq!(fmt_time_ms(3_661_000).as_ref(), "1:01:01");
+    }
+
+    #[test]
+    fn dock_dimensions_scale_to_2x_and_clamp_on_small_viewports() {
+        let wide = compute_dock_dimensions(1400., 900.);
+        assert_eq!(wide.card_width, BASE_CARD_WIDTH * 2.0);
+        assert_eq!(wide.plot_height, BASE_PLOT_HEIGHT * 2.0);
+
+        let narrow = compute_dock_dimensions(520., 460.);
+        assert!(narrow.card_width <= 520. - 48.);
+        assert!(narrow.card_width >= MIN_CARD_WIDTH);
+        assert!(narrow.plot_height < PLOT_HEIGHT);
+        assert!(narrow.plot_height >= MIN_PLOT_HEIGHT);
+
+        let tiny = compute_dock_dimensions(200., 200.);
+        assert_eq!(tiny.card_width, MIN_CARD_WIDTH);
+        assert_eq!(tiny.plot_height, MIN_PLOT_HEIGHT);
+    }
+
+    #[test]
+    fn theme_palette_tracks_equipped_theme_across_dark_light_and_cyber() {
+        let matrix = SpectrogramPalette::from_theme(ThemeSpectrumInputs {
+            primary: gpui::rgb(0x00ff00).into(),
+            secondary_candidates: [
+                gpui::rgb(0x00ff00).into(),
+                gpui::rgb(0x00ff00).into(),
+                gpui::rgb(0x00ffd5).into(),
+            ],
+            peak_accent: None,
+            border: gpui::rgb(0x0d3a0d).into(),
+            foreground: gpui::rgb(0x88ff88).into(),
+            muted_foreground: gpui::rgb(0x44aa44).into(),
+            is_dark: true,
+            is_cyber: false,
+        });
+        let catppuccin_mocha = SpectrogramPalette::from_theme(ThemeSpectrumInputs {
+            primary: gpui::rgb(0x89b4fa).into(),
+            secondary_candidates: [
+                gpui::rgb(0xcba6f7).into(),
+                gpui::rgb(0x89b4fa).into(),
+                gpui::rgb(0x94e2d5).into(),
+            ],
+            peak_accent: None,
+            border: gpui::rgb(0x313244).into(),
+            foreground: gpui::rgb(0xcdd6f4).into(),
+            muted_foreground: gpui::rgb(0xa6adc8).into(),
+            is_dark: true,
+            is_cyber: false,
+        });
+        let solarized_light = SpectrogramPalette::from_theme(ThemeSpectrumInputs {
+            primary: gpui::rgb(0x586e75).into(),
+            secondary_candidates: [
+                gpui::rgb(0x587573).into(),
+                gpui::rgb(0x586e75).into(),
+                gpui::rgb(0x587573).into(),
+            ],
+            peak_accent: None,
+            border: gpui::rgb(0xd3cbb7).into(),
+            foreground: gpui::rgb(0x586e75).into(),
+            muted_foreground: gpui::rgb(0x93a1a1).into(),
+            is_dark: false,
+            is_cyber: false,
+        });
+        let cyber = SpectrogramPalette::from_theme(ThemeSpectrumInputs {
+            primary: gpui::rgb(0xff5e5b).into(),
+            secondary_candidates: [
+                gpui::rgb(0x00e8f2).into(),
+                gpui::rgb(0x00e8f2).into(),
+                gpui::rgb(0x00e8f2).into(),
+            ],
+            peak_accent: Some(gpui::rgb(0xfcee0a).into()),
+            border: gpui::rgb(0x452430).into(),
+            foreground: gpui::rgb(0xf5ece8).into(),
+            muted_foreground: gpui::rgb(0xb99ba6).into(),
+            is_dark: true,
+            is_cyber: true,
+        });
+
+        // Distinct themes yield distinct mid-bucket spectrogram colors.
+        let m_mid = bucket_color(COLOR_BUCKETS / 2, matrix);
+        let c_mid = bucket_color(COLOR_BUCKETS / 2, catppuccin_mocha);
+        let s_mid = bucket_color(COLOR_BUCKETS / 2, solarized_light);
+        let y_mid = bucket_color(COLOR_BUCKETS / 2, cyber);
+        assert!(Colors::distance(m_mid, c_mid) > 0.3);
+        assert!(Colors::distance(c_mid, y_mid) > 0.3);
+        assert!(Colors::distance(m_mid, s_mid) > 0.3);
+
+        // Dark themes ramp brighter at peak energy; light themes ramp deeper for contrast.
+        let dark_low_l = to_oklch(bucket_color(0, catppuccin_mocha)).l;
+        let dark_high_l = to_oklch(bucket_color(COLOR_BUCKETS - 1, catppuccin_mocha)).l;
+        assert!(dark_high_l > dark_low_l);
+
+        let light_low_l = to_oklch(bucket_color(0, solarized_light)).l;
+        let light_high_l = to_oklch(bucket_color(COLOR_BUCKETS - 1, solarized_light)).l;
+        assert!(light_high_l < light_low_l);
     }
 }

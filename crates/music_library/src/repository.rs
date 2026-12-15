@@ -2,10 +2,10 @@ use std::collections::HashMap;
 
 use crate::error::Result;
 use crate::models::{
-    AlbumSearchEntry, AlbumSummary, ArtistGrouping, ArtistInfoRow, ArtistSummary, ArtistTitles,
-    CoverArt, DeliveryOutcome, FilePlaylist, FilePlaylistChanges, GenreSort, GenreSummary,
-    LocalFolder, NewLove, NewPlay, NewTrack, PendingLove, PendingPlay, PlayStats, PlayTally,
-    PlaylistGroup, PlaylistSummary, RecentPlay, RemoteCover, RemoteSong, RemoteSource,
+    AlbumSearchEntry, AlbumSummary, AllTracksSort, ArtistGrouping, ArtistInfoRow, ArtistSummary,
+    ArtistTitles, CoverArt, DeliveryOutcome, FilePlaylist, FilePlaylistChanges, GenreSort,
+    GenreSummary, LocalFolder, NewLove, NewPlay, NewTrack, PendingLove, PendingPlay, PlayStats,
+    PlayTally, PlaylistGroup, PlaylistSummary, RecentPlay, RemoteCover, RemoteSong, RemoteSource,
     RemoteSyncReport, ScanTrack, ServerGain, SoundGenres, SourceSummary, StoredLoudness,
     StoredLyrics, StoredSpectrogram, Track, TrackAnalysis, TrackListing,
 };
@@ -131,6 +131,7 @@ pub trait LibraryRepository: Send + Sync {
     fn track(&self, id: i64) -> Result<Option<Track>>;
     fn liked_tracks(&self) -> Result<Vec<Track>>;
     fn all_tracks(&self) -> Result<Vec<Track>>;
+    fn all_tracks_sorted(&self, sort: AllTracksSort, desc: bool) -> Result<Vec<Track>>;
     fn track_count(&self) -> Result<i64>;
     fn set_liked(&self, track_id: i64, liked: bool) -> Result<()>;
     fn like_many(&self, track_ids: &[i64]) -> Result<()>;
@@ -156,6 +157,14 @@ pub trait LibraryRepository: Send + Sync {
     fn rename_playlist_group(&self, id: i64, name: &str) -> Result<()>;
     fn delete_playlist_group(&self, id: i64) -> Result<()>;
     fn set_playlist_group(&self, playlist_id: i64, group_id: Option<i64>) -> Result<()>;
+    fn move_playlist(
+        &self,
+        playlist_id: i64,
+        pinned: bool,
+        target_group_id: Option<i64>,
+        anchor_playlist_id: Option<i64>,
+        insert_after: bool,
+    ) -> Result<()>;
     fn find_playlist_by_remote(
         &self,
         source_id: i64,

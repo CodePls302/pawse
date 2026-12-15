@@ -9,15 +9,19 @@ use gpui::{
 };
 use gpui_component::{
     VirtualListScrollHandle, h_flex,
+    menu::ContextMenuExt,
     scroll::{ScrollableElement, ScrollbarAxis},
+    tooltip::Tooltip,
     v_flex, v_virtual_list,
 };
+use music_library::AllTracksSort;
+use ui_resources::i18n::{track_menu_strings, view_menu_strings};
 
 use crate::theme_colors::Colors;
 use crate::track_list::{
     LIKE_ROW_GROUP, MenuPlace, RowButtonColors, TrackMenu, add_to_playlist_button,
-    add_to_queue_button, like_button, remove_from_playlist_button, track_context_menu,
-    track_duration, view_action,
+    add_to_queue_button, all_tracks_sort_label, build_all_tracks_sort_menu, like_button,
+    remove_from_playlist_button, track_context_menu, track_duration, view_action,
 };
 use nucleo_matcher::{Config, Matcher};
 use ui_components::cover_thumb::cover_thumb;
@@ -26,8 +30,8 @@ use crate::fuzzy::fuzzy_sorted;
 use crate::library_service::{LibraryEvent, LibraryService};
 use crate::library_views::playlist_hero::{self, Hero, HeroColors};
 use crate::library_views::track_row::{
-    CoverTrackRow, TITLE_MIN_WIDTH, TITLE_SHARE, TrackListPrefs, TrackNames, build_haystacks,
-    track_columns, unavailable_label,
+    CoverTrackRow, NAME_SHARE, TITLE_MIN_WIDTH, TITLE_SHARE, TrackListPrefs, TrackNames,
+    YEAR_COLUMN_WIDTH, build_haystacks, track_columns, unavailable_label,
 };
 use crate::localization::{LangChanged, tr};
 use crate::playback_queue::QueueSource;
@@ -36,6 +40,7 @@ use crate::settings_store::SettingsStore;
 use crate::spectrum_view::mini::{self, MiniSlot};
 
 const TOP_PADDING: f32 = 12.;
+const COLUMN_HEADER_HEIGHT: f32 = 30.;
 const TRACK_ROW_HEIGHT: f32 = 44.;
 const COVER_SIZE: f32 = 32.;
 
@@ -65,6 +70,7 @@ impl Render for DraggedPlaylistTrack {
 enum Item {
     TopPadding,
     Header,
+    ColumnHeader,
     Track(usize),
 }
 
@@ -72,6 +78,7 @@ pub struct PlaylistTracksView {
     name: SharedString,
     source: QueueSource,
     editable: bool,
+    all_tracks_sort: (AllTracksSort, bool),
     tracks_all: Vec<Rc<music_library::Track>>,
     row_data: Vec<CoverTrackRow>,
     names: TrackNames,
@@ -109,7 +116,8 @@ impl PlaylistTracksView {
         let library_event_bus = services.library_event_bus.clone();
         let engine_event_bus = services.engine_event_bus.clone();
 
-        let tracks_all = load_tracks(source, &library);
+        let all_tracks_sort = cx.global::<SettingsStore>().all_tracks_sort();
+        let tracks_all = load_tracks(source, all_tracks_sort, &library);
         let names = TrackNames::load(&library, &tracks_all);
         let haystacks = build_haystacks(&tracks_all, &names.artists);
         let prefs = TrackListPrefs::read(cx.global::<SettingsStore>());
@@ -179,13 +187,23 @@ impl PlaylistTracksView {
         });
 
         let settings_observer = cx.observe_global::<SettingsStore>(|this, cx| {
-            let prefs = TrackListPrefs::read(cx.global::<SettingsStore>());
-            if prefs == this.prefs {
+            let store = cx.global::<SettingsStore>();
+            let prefs = TrackListPrefs::read(store);
+            let sort = store.all_tracks_sort();
+            let sort_changed =
+                this.source == QueueSource::AllTracks && sort != this.all_tracks_sort;
+            if prefs == this.prefs && !sort_changed {
                 return;
             }
             let rows_changed = prefs.unavailable != this.prefs.unavailable;
             this.prefs = prefs;
-            if rows_changed {
+            if sort_changed {
+                this.all_tracks_sort = sort;
+                this.highlighted_ix = None;
+                this.reload_sorted_all_tracks(cx);
+                this.scroll_handle
+                    .scroll_to_item(0, gpui::ScrollStrategy::Top);
+            } else if rows_changed {
                 this.unavailable = unavailable_label(&this.tracks_all, prefs.unavailable);
                 this.recompute_visible(cx);
             }
@@ -227,6 +245,7 @@ impl PlaylistTracksView {
             name,
             source,
             editable,
+            all_tracks_sort,
             unavailable: unavailable_label(&tracks_all, prefs.unavailable),
             tracks_all,
             row_data: Vec::new(),
@@ -256,7 +275,7 @@ impl PlaylistTracksView {
     fn reload_tracks(&mut self, cx: &mut Context<Self>) {
         let services = cx.global::<Services>();
         let (cover_cache, library) = (services.cover_art_cache.clone(), services.library.clone());
-        self.tracks_all = load_tracks(self.source, &library);
+        self.tracks_all = load_tracks(self.source, self.all_tracks_sort, &library);
         self.names = TrackNames::load(&library, &self.tracks_all);
         self.haystacks = build_haystacks(&self.tracks_all, &self.names.artists);
         let custom_cover_id = playlist_cover_id(self.source, &library);
@@ -271,6 +290,15 @@ impl PlaylistTracksView {
         self.unavailable = unavailable_label(&self.tracks_all, self.prefs.unavailable);
         self.recompute_visible(cx);
         cx.notify();
+    }
+
+    fn reload_sorted_all_tracks(&mut self, cx: &mut Context<Self>) {
+        let library = cx.global::<Services>().library.clone();
+        self.tracks_all = load_tracks(self.source, self.all_tracks_sort, &library);
+        self.names = TrackNames::load(&library, &self.tracks_all);
+        self.haystacks = build_haystacks(&self.tracks_all, &self.names.artists);
+        self.unavailable = unavailable_label(&self.tracks_all, self.prefs.unavailable);
+        self.recompute_visible(cx);
     }
 
     fn reload_playlist_meta(&mut self, playlist_id: i64, cx: &mut Context<Self>) {
@@ -302,12 +330,16 @@ impl PlaylistTracksView {
         )
     }
 
-    fn build_items(count: usize) -> (Vec<Item>, Vec<Size<Pixels>>) {
+    fn build_items(count: usize, show_sort_header: bool) -> (Vec<Item>, Vec<Size<Pixels>>) {
         let mut items = vec![Item::TopPadding, Item::Header];
         let mut sizes = vec![
             size(px(300.), px(TOP_PADDING)),
             size(px(300.), px(playlist_hero::HEIGHT)),
         ];
+        if show_sort_header {
+            items.push(Item::ColumnHeader);
+            sizes.push(size(px(300.), px(COLUMN_HEADER_HEIGHT + 1.)));
+        }
         for ix in 0..count {
             items.push(Item::Track(ix));
             sizes.push(size(px(300.), px(TRACK_ROW_HEIGHT + 1.)));
@@ -420,7 +452,8 @@ impl PlaylistTracksView {
                 })
                 .collect();
         }
-        let (items, sizes) = Self::build_items(self.row_data.len());
+        let show_sort_header = self.source == QueueSource::AllTracks && !self.row_data.is_empty();
+        let (items, sizes) = Self::build_items(self.row_data.len(), show_sort_header);
         self.items = items;
         self.item_sizes = Rc::new(sizes);
     }
@@ -468,6 +501,7 @@ impl Render for PlaylistTracksView {
             muted,
             muted_fg,
             foreground,
+            primary: Colors::primary(cx),
             liked_enabled,
             playlists_enabled,
             prefs: self.prefs,
@@ -489,6 +523,7 @@ impl Render for PlaylistTracksView {
                                     div().w_full().h(px(TOP_PADDING)).into_any_element()
                                 }
                                 Item::Header => view.hero(live, hero_colors),
+                                Item::ColumnHeader => all_tracks_column_header(view, &p),
                                 Item::Track(track_ix) => playlist_track_row(view, track_ix, &p, cx),
                             })
                             .collect::<Vec<_>>()
@@ -512,9 +547,13 @@ fn playlist_cover_id(source: QueueSource, library: &LibraryService) -> Option<i6
         .and_then(|p| p.cover_art_id)
 }
 
-fn load_tracks(source: QueueSource, library: &LibraryService) -> Vec<Rc<music_library::Track>> {
+fn load_tracks(
+    source: QueueSource,
+    all_tracks_sort: (AllTracksSort, bool),
+    library: &LibraryService,
+) -> Vec<Rc<music_library::Track>> {
     let tracks = match source {
-        QueueSource::AllTracks => library.all_tracks(),
+        QueueSource::AllTracks => library.all_tracks_sorted(all_tracks_sort.0, all_tracks_sort.1),
         QueueSource::Playlist(id) => library.tracks_for_playlist(id),
         QueueSource::Unknown => Vec::new(),
     };
@@ -529,10 +568,222 @@ struct PlaylistTrackRowParams {
     muted: gpui::Hsla,
     muted_fg: gpui::Hsla,
     foreground: gpui::Hsla,
+    primary: gpui::Hsla,
     liked_enabled: bool,
     playlists_enabled: bool,
     prefs: TrackListPrefs,
     buttons: RowButtonColors,
+}
+
+fn select_all_tracks_sort(clicked: AllTracksSort, cx: &mut gpui::App) {
+    let (cur, cur_desc) = cx.global::<SettingsStore>().all_tracks_sort();
+    let (next_sort, next_desc) = AllTracksSort::select(cur, cur_desc, clicked);
+    if let Err(e) = cx
+        .global_mut::<SettingsStore>()
+        .set_all_tracks_sort(next_sort, next_desc)
+    {
+        crate::settings_store::notify_save_error(cx, e);
+    }
+}
+
+fn sort_arrow_icon(desc: bool, color: gpui::Hsla) -> gpui::AnyElement {
+    let path = if desc {
+        "icons/sort-desc.svg"
+    } else {
+        "icons/sort-asc.svg"
+    };
+    svg()
+        .path(path)
+        .size(px(10.))
+        .flex_shrink_0()
+        .text_color(color)
+        .into_any_element()
+}
+
+fn sort_column_button(
+    id: &'static str,
+    label: SharedString,
+    sort: AllTracksSort,
+    active_sort: (AllTracksSort, bool),
+    right_aligned: bool,
+    p: &PlaylistTrackRowParams,
+) -> gpui::Stateful<gpui::Div> {
+    let (current, desc) = active_sort;
+    let active = current == sort;
+    let text_color = if active { p.foreground } else { p.muted_fg };
+    let hover_color = p.foreground;
+    let tip = all_tracks_sort_label(sort);
+
+    h_flex()
+        .id(id)
+        .h_full()
+        .gap_1()
+        .items_center()
+        .when(right_aligned, |d| d.justify_end())
+        .cursor_pointer()
+        .text_xs()
+        .text_color(text_color)
+        .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
+        .hover(move |s| s.text_color(hover_color))
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .on_click(move |_, _, cx| select_all_tracks_sort(sort, cx))
+        .child(
+            div()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(label),
+        )
+        .when(active, |d| d.child(sort_arrow_icon(desc, p.primary)))
+}
+
+fn is_sort_column_visible(sort: AllTracksSort, prefs: TrackListPrefs) -> bool {
+    match sort {
+        AllTracksSort::Title | AllTracksSort::Duration | AllTracksSort::TrackNumber => true,
+        AllTracksSort::Artist => prefs.artist,
+        AllTracksSort::Album => prefs.album,
+        AllTracksSort::Year => prefs.year,
+        AllTracksSort::DateAdded => false,
+    }
+}
+
+fn all_tracks_column_header(
+    view: &PlaylistTracksView,
+    p: &PlaylistTrackRowParams,
+) -> gpui::AnyElement {
+    let active_sort = view.all_tracks_sort;
+    let (current, desc) = active_sort;
+    let vm = view_menu_strings();
+    let tm = track_menu_strings();
+    let show_extra_pill = !is_sort_column_visible(current, p.prefs);
+
+    let row_el = h_flex()
+        .id("all-tracks-sort-header")
+        .w_full()
+        .h(px(COLUMN_HEADER_HEIGHT))
+        .pl_4()
+        .pr_2()
+        .gap_2()
+        .items_center()
+        .border_b(px(1.))
+        .border_color(p.border)
+        .child(
+            sort_column_button(
+                "all-tracks-col-track-num",
+                SharedString::new_static("#"),
+                AllTracksSort::TrackNumber,
+                active_sort,
+                false,
+                p,
+            )
+            .w(px(COVER_SIZE))
+            .flex_shrink_0()
+            .justify_center(),
+        )
+        .child(
+            sort_column_button(
+                "all-tracks-col-title",
+                vm.title.clone(),
+                AllTracksSort::Title,
+                active_sort,
+                false,
+                p,
+            )
+            .flex_1()
+            .flex_grow(TITLE_SHARE)
+            .min_w(rems(TITLE_MIN_WIDTH)),
+        )
+        .when(p.prefs.artist, |row| {
+            row.child(
+                sort_column_button(
+                    "all-tracks-col-artist",
+                    vm.artist.clone(),
+                    AllTracksSort::Artist,
+                    active_sort,
+                    false,
+                    p,
+                )
+                .flex_basis(px(0.))
+                .flex_grow(NAME_SHARE)
+                .min_w(px(0.)),
+            )
+        })
+        .when(p.prefs.album, |row| {
+            row.child(
+                sort_column_button(
+                    "all-tracks-col-album",
+                    vm.album.clone(),
+                    AllTracksSort::Album,
+                    active_sort,
+                    false,
+                    p,
+                )
+                .flex_basis(px(0.))
+                .flex_grow(NAME_SHARE)
+                .min_w(px(0.)),
+            )
+        })
+        .when(p.prefs.year, |row| {
+            row.child(
+                sort_column_button(
+                    "all-tracks-col-year",
+                    vm.year.clone(),
+                    AllTracksSort::Year,
+                    active_sort,
+                    true,
+                    p,
+                )
+                .w(rems(YEAR_COLUMN_WIDTH))
+                .flex_shrink_0(),
+            )
+        })
+        .when(show_extra_pill, |row| {
+            let label = all_tracks_sort_label(current);
+            let hover_bg = p.list_hover;
+            row.child(
+                h_flex()
+                    .id("all-tracks-col-active-extra")
+                    .flex_shrink_0()
+                    .h(px(22.))
+                    .px_2()
+                    .gap_1()
+                    .items_center()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(p.border)
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.foreground)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_click(move |_, _, cx| select_all_tracks_sort(current, cx))
+                    .child(label)
+                    .child(sort_arrow_icon(desc, p.primary)),
+            )
+        })
+        .when(!show_extra_pill && p.playlists_enabled, |row| {
+            row.child(div().w(rems(26. / 16.)).flex_shrink_0())
+        })
+        .when(!show_extra_pill && p.liked_enabled, |row| {
+            row.child(div().w(rems(26. / 16.)).flex_shrink_0())
+        })
+        .child(
+            sort_column_button(
+                "all-tracks-col-duration",
+                tm.duration.clone(),
+                AllTracksSort::Duration,
+                active_sort,
+                true,
+                p,
+            )
+            .min_w(rems(2.5))
+            .flex_shrink_0(),
+        )
+        .child(div().w(rems(26. / 16.)).flex_shrink_0());
+
+    row_el
+        .context_menu(|popup, _, cx| build_all_tracks_sort_menu(popup, cx))
+        .into_any_element()
 }
 
 fn playlist_track_row(
@@ -561,13 +812,16 @@ fn playlist_track_row(
     let menu = TrackMenu {
         track: track_for_queue.clone(),
         liked: row.base.liked,
-        place: remove_playlist_id.map_or(
-            MenuPlace::Library {
-                album_page: false,
-                page_artist: None,
-            },
-            MenuPlace::Playlist,
-        ),
+        place: match p.source {
+            QueueSource::AllTracks => MenuPlace::AllTracks,
+            _ => remove_playlist_id.map_or(
+                MenuPlace::Library {
+                    album_page: false,
+                    page_artist: None,
+                },
+                MenuPlace::Playlist,
+            ),
+        },
         play: view_action(cx.weak_entity(), move |this, window, cx| {
             crate::track_list::play_replacing_queue(
                 this.tracks_all.clone(),

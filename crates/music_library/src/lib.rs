@@ -13,12 +13,12 @@ pub use adoption::normalize_tag;
 pub use error::{LibraryError, Result};
 pub use genres::normalize_genres;
 pub use models::{
-    Album, AlbumSearchEntry, AlbumSummary, Artist, ArtistGrouping, ArtistInfoRow, ArtistSummary,
-    ArtistTitles, CoverArt, FilePlaylist, FilePlaylistChanges, GenreSort, GenreSummary,
-    LocalFolder, NewTrack, PlayStats, PlayTally, Playlist, PlaylistGroup, PlaylistSummary,
-    RecentPlay, RemoteCover, RemoteSong, RemoteSource, RemoteSyncReport, ScanLyrics, ScanTrack,
-    ServerGain, SoundGenres, SourceSummary, StoredLoudness, StoredLyrics, StoredSpectrogram, Track,
-    TrackAnalysis, TrackListing, lyrics_source,
+    Album, AlbumSearchEntry, AlbumSummary, AllTracksSort, Artist, ArtistGrouping, ArtistInfoRow,
+    ArtistSummary, ArtistTitles, CoverArt, FilePlaylist, FilePlaylistChanges, GenreSort,
+    GenreSummary, LocalFolder, NewTrack, PlayStats, PlayTally, Playlist, PlaylistGroup,
+    PlaylistSummary, RecentPlay, RemoteCover, RemoteSong, RemoteSource, RemoteSyncReport,
+    ScanLyrics, ScanTrack, ServerGain, SoundGenres, SourceSummary, StoredLoudness, StoredLyrics,
+    StoredSpectrogram, Track, TrackAnalysis, TrackListing, lyrics_source,
 };
 pub use repository::{LibraryRepository, ScanWrite};
 pub use sqlite::{SqliteLibrary, clean_album_title, compute_sort_name, sha256_hex};
@@ -7414,7 +7414,7 @@ mod tests {
     #[test]
     fn migration_20_adds_track_spectrograms_and_invalidates_on_fingerprint_or_version() {
         let (lib, path) = create_test_db();
-        assert_eq!(user_version(&path), 20);
+        assert!(user_version(&path) >= 20);
         assert_eq!(
             count_rows(
                 &path,
@@ -7492,5 +7492,270 @@ mod tests {
             data: vec![0; 16],
         };
         assert!(!lib.save_track_spectrogram(1, &orphan).unwrap());
+    }
+
+    #[test]
+    fn all_tracks_sorted_supports_every_field_and_direction() {
+        let (lib, _path) = create_test_db();
+        let art_a = lib.upsert_artist("Alpha").unwrap();
+        let art_b = lib.upsert_artist("Bravo").unwrap();
+        let art_c = lib.upsert_artist("Charlie").unwrap();
+        let alb_x = lib.upsert_album("Xylophone", Some(2005), None).unwrap();
+        let alb_m = lib.upsert_album("Midnight", Some(1995), None).unwrap();
+        lib.set_album_artists(alb_x, &[(art_a, 0)]).unwrap();
+        lib.set_album_artists(alb_m, &[(art_b, 0)]).unwrap();
+
+        let add = |path: &str,
+                   title: &str,
+                   album_id: Option<i64>,
+                   artist_id: i64,
+                   track_no: Option<u32>,
+                   year: Option<i32>,
+                   duration_ms: Option<u64>| {
+            lib.upsert_track(
+                &NewTrack {
+                    path: path.into(),
+                    title: Some(title.into()),
+                    track_number: track_no,
+                    disc_number: Some(1),
+                    year,
+                    duration_ms,
+                    ..Default::default()
+                },
+                album_id,
+                &[(artist_id, 0)],
+            )
+            .unwrap()
+        };
+
+        // Insert in deliberate order so DateAdded differs from Title/Artist/Album/Duration/Track#.
+        let t1 = add(
+            "/1.flac",
+            "Zebra",
+            Some(alb_x),
+            art_a,
+            Some(3),
+            Some(2005),
+            Some(300_000),
+        );
+        let t2 = add(
+            "/2.flac",
+            "Apple",
+            Some(alb_m),
+            art_c,
+            Some(1),
+            Some(1995),
+            Some(120_000),
+        );
+        let t3 = add(
+            "/3.flac",
+            "Mango",
+            Some(alb_m),
+            art_b,
+            Some(2),
+            Some(2020),
+            Some(240_000),
+        );
+        let t4 = add("/4.flac", "NoMeta", None, art_b, None, None, None);
+
+        let ids = |sort: AllTracksSort, desc: bool| -> Vec<i64> {
+            lib.all_tracks_sorted(sort, desc)
+                .unwrap()
+                .into_iter()
+                .map(|t| t.id)
+                .collect()
+        };
+
+        assert_eq!(ids(AllTracksSort::Title, false), vec![t2, t3, t4, t1]);
+        assert_eq!(ids(AllTracksSort::Title, true), vec![t1, t4, t3, t2]);
+
+        assert_eq!(ids(AllTracksSort::Artist, false), vec![t1, t4, t3, t2]);
+        assert_eq!(ids(AllTracksSort::Artist, true), vec![t2, t4, t3, t1]);
+
+        // Albums: Midnight (t2 track 1, t3 track 2), Xylophone (t1), NULL album (t4) last in both directions.
+        assert_eq!(ids(AllTracksSort::Album, false), vec![t2, t3, t1, t4]);
+        assert_eq!(ids(AllTracksSort::Album, true), vec![t1, t2, t3, t4]);
+
+        // Year: 1995 (t2), 2005 (t1), 2020 (t3), NULL (t4) last in both directions.
+        assert_eq!(ids(AllTracksSort::Year, false), vec![t2, t1, t3, t4]);
+        assert_eq!(ids(AllTracksSort::Year, true), vec![t3, t1, t2, t4]);
+
+        // Duration: 120s (t2), 240s (t3), 300s (t1), NULL (t4) last in both directions.
+        assert_eq!(ids(AllTracksSort::Duration, false), vec![t2, t3, t1, t4]);
+        assert_eq!(ids(AllTracksSort::Duration, true), vec![t1, t3, t2, t4]);
+
+        // DateAdded: insertion order (t1, t2, t3, t4) and reversed (t4, t3, t2, t1).
+        assert_eq!(ids(AllTracksSort::DateAdded, false), vec![t1, t2, t3, t4]);
+        assert_eq!(ids(AllTracksSort::DateAdded, true), vec![t4, t3, t2, t1]);
+
+        // TrackNumber: 1 (t2), 2 (t3), 3 (t1), NULL (t4) last in both directions.
+        assert_eq!(ids(AllTracksSort::TrackNumber, false), vec![t2, t3, t1, t4]);
+        assert_eq!(ids(AllTracksSort::TrackNumber, true), vec![t1, t3, t2, t4]);
+    }
+
+    #[test]
+    fn all_tracks_sort_select_cycles_direction_and_defaults() {
+        assert_eq!(
+            AllTracksSort::select(AllTracksSort::Artist, false, AllTracksSort::Artist),
+            (AllTracksSort::Artist, true)
+        );
+        assert_eq!(
+            AllTracksSort::select(AllTracksSort::Artist, true, AllTracksSort::Artist),
+            (AllTracksSort::Artist, false)
+        );
+        assert_eq!(
+            AllTracksSort::select(AllTracksSort::Artist, true, AllTracksSort::Title),
+            (AllTracksSort::Title, false)
+        );
+        assert_eq!(
+            AllTracksSort::select(AllTracksSort::Title, false, AllTracksSort::DateAdded),
+            (AllTracksSort::DateAdded, true)
+        );
+        assert_eq!(
+            AllTracksSort::select(AllTracksSort::DateAdded, true, AllTracksSort::DateAdded),
+            (AllTracksSort::DateAdded, false)
+        );
+    }
+
+    #[test]
+    fn playlist_drag_reorder_persists_across_ungrouped_groups_and_pins() {
+        let (lib, path) = create_test_db();
+        assert_eq!(user_version(&path), 21);
+        let p1 = lib.create_playlist("One").unwrap();
+        let p2 = lib.create_playlist("Two").unwrap();
+        let p3 = lib.create_playlist("Three").unwrap();
+        let p4 = lib.create_playlist("Four").unwrap();
+
+        let g1 = lib.create_playlist_group("Work").unwrap();
+        let g2 = lib.create_playlist_group("Chill").unwrap();
+
+        let ids_with_group = |repo: &SqliteLibrary| -> Vec<(i64, bool, Option<i64>)> {
+            repo.playlists()
+                .unwrap()
+                .into_iter()
+                .map(|p| (p.id, p.pinned, p.group_id))
+                .collect()
+        };
+
+        // 1. Reorder ungrouped playlists: drag p1 after p3 -> [p2, p3, p1, p4].
+        lib.move_playlist(p1, false, None, Some(p3), true).unwrap();
+        assert_eq!(
+            ids_with_group(&lib),
+            vec![
+                (p2, false, None),
+                (p3, false, None),
+                (p1, false, None),
+                (p4, false, None),
+            ]
+        );
+
+        // 2. Drag p4 before p2 -> [p4, p2, p3, p1].
+        lib.move_playlist(p4, false, None, Some(p2), false).unwrap();
+        assert_eq!(
+            ids_with_group(&lib),
+            vec![
+                (p4, false, None),
+                (p2, false, None),
+                (p3, false, None),
+                (p1, false, None),
+            ]
+        );
+
+        // 3. Drag p3 onto group g1 header (start of g1), then p1 after p3 in g1.
+        lib.move_playlist(p3, false, Some(g1.id), None, false)
+            .unwrap();
+        lib.move_playlist(p1, false, Some(g1.id), Some(p3), true)
+            .unwrap();
+        assert_eq!(
+            ids_with_group(&lib),
+            vec![
+                (p3, false, Some(g1.id)),
+                (p1, false, Some(g1.id)),
+                (p4, false, None),
+                (p2, false, None),
+            ]
+        );
+
+        // 4. Reorder within g1: drag p1 before p3 -> g1 has [p1, p3].
+        lib.move_playlist(p1, false, Some(g1.id), Some(p3), false)
+            .unwrap();
+        assert_eq!(
+            ids_with_group(&lib),
+            vec![
+                (p1, false, Some(g1.id)),
+                (p3, false, Some(g1.id)),
+                (p4, false, None),
+                (p2, false, None),
+            ]
+        );
+
+        // 5. Drag p3 from g1 into g2, then drag p1 from g1 out to ungrouped after p4.
+        lib.move_playlist(p3, false, Some(g2.id), None, false)
+            .unwrap();
+        lib.move_playlist(p1, false, None, Some(p4), true).unwrap();
+        assert_eq!(
+            ids_with_group(&lib),
+            vec![
+                (p3, false, Some(g2.id)),
+                (p4, false, None),
+                (p1, false, None),
+                (p2, false, None),
+            ]
+        );
+
+        // 6. Newly created playlist lands at the end of ungrouped without disrupting custom order.
+        let p5 = lib.create_playlist("Five").unwrap();
+        assert_eq!(
+            ids_with_group(&lib),
+            vec![
+                (p3, false, Some(g2.id)),
+                (p4, false, None),
+                (p1, false, None),
+                (p2, false, None),
+                (p5, false, None),
+            ]
+        );
+
+        // 7. Pin p2 then p4, then drag pinned p4 before pinned p2 -> pinned order [p4, p2].
+        lib.set_playlist_pinned(p2, true).unwrap();
+        lib.set_playlist_pinned(p4, true).unwrap();
+        lib.move_playlist(p4, true, None, Some(p2), false).unwrap();
+        assert_eq!(
+            ids_with_group(&lib),
+            vec![
+                (p4, true, None),
+                (p2, true, None),
+                (p3, false, Some(g2.id)),
+                (p1, false, None),
+                (p5, false, None),
+            ]
+        );
+
+        // 8. Reopen database from disk to verify persistence across restarts.
+        drop(lib);
+        let reopened = SqliteLibrary::open_at(&path).unwrap();
+        assert_eq!(
+            ids_with_group(&reopened),
+            vec![
+                (p4, true, None),
+                (p2, true, None),
+                (p3, false, Some(g2.id)),
+                (p1, false, None),
+                (p5, false, None),
+            ]
+        );
+
+        // Unpinning p4 restores its custom position before p1!
+        reopened.set_playlist_pinned(p4, false).unwrap();
+        assert_eq!(
+            ids_with_group(&reopened),
+            vec![
+                (p2, true, None),
+                (p3, false, Some(g2.id)),
+                (p4, false, None),
+                (p1, false, None),
+                (p5, false, None),
+            ]
+        );
     }
 }

@@ -24,7 +24,7 @@ pub(crate) const NAME_SHARE: f32 = 3.;
 /// The guest-credit column of album, artist and genre pages: most tracks there have none,
 /// so it takes less than a full artist column.
 pub(crate) const GUEST_SHARE: f32 = 2.;
-const YEAR_COLUMN_WIDTH: f32 = 2.5;
+pub(crate) const YEAR_COLUMN_WIDTH: f32 = 2.5;
 
 pub(crate) struct CoverTrackRow {
     pub(crate) base: TrackRowBase,

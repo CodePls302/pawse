@@ -58,6 +58,14 @@ pub struct PlaylistFeaturesStrings {
     pub sync_summary_t: SharedString,
     pub sync_up_to_date: SharedString,
     pub sync_failed_title: SharedString,
+    pub sort_date_added: SharedString,
+    pub sort_track_number: SharedString,
+    pub sort_ascending: SharedString,
+    pub sort_descending: SharedString,
+    pub sort_shortest_first: SharedString,
+    pub sort_longest_first: SharedString,
+    pub sort_low_to_high: SharedString,
+    pub sort_high_to_low: SharedString,
 }
 
 impl PlaylistFeaturesStrings {
@@ -165,4 +173,12 @@ static EN: PlaylistFeaturesStrings = PlaylistFeaturesStrings {
     sync_summary_t: SharedString::new_static("Created: {} · Updated: {} · Tracks: {}"),
     sync_up_to_date: SharedString::new_static("Tracked playlists are already up to date."),
     sync_failed_title: SharedString::new_static("Could not sync playlists"),
+    sort_date_added: SharedString::new_static("Date added"),
+    sort_track_number: SharedString::new_static("Track #"),
+    sort_ascending: SharedString::new_static("Ascending"),
+    sort_descending: SharedString::new_static("Descending"),
+    sort_shortest_first: SharedString::new_static("Shortest first"),
+    sort_longest_first: SharedString::new_static("Longest first"),
+    sort_low_to_high: SharedString::new_static("Low to high"),
+    sort_high_to_low: SharedString::new_static("High to low"),
 };

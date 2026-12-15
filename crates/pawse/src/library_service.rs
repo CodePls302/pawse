@@ -910,6 +910,14 @@ impl LibraryService {
         self.repo.all_tracks().unwrap_or_default()
     }
 
+    pub fn all_tracks_sorted(
+        &self,
+        sort: music_library::AllTracksSort,
+        desc: bool,
+    ) -> Vec<music_library::Track> {
+        self.repo.all_tracks_sorted(sort, desc).unwrap_or_default()
+    }
+
     pub fn track_count(&self) -> i64 {
         self.repo.track_count().unwrap_or(0)
     }
@@ -1147,6 +1155,27 @@ impl LibraryService {
     pub fn set_playlist_group(&self, playlist_id: i64, group_id: Option<i64>) {
         if let Err(e) = self.repo.set_playlist_group(playlist_id, group_id) {
             log::error!("Failed to assign playlist {playlist_id} to group {group_id:?}: {e}");
+            return;
+        }
+        let _ = self.event_tx.send(LibraryEvent::PlaylistsChanged);
+    }
+
+    pub fn move_playlist(
+        &self,
+        playlist_id: i64,
+        pinned: bool,
+        target_group_id: Option<i64>,
+        anchor_playlist_id: Option<i64>,
+        insert_after: bool,
+    ) {
+        if let Err(e) = self.repo.move_playlist(
+            playlist_id,
+            pinned,
+            target_group_id,
+            anchor_playlist_id,
+            insert_after,
+        ) {
+            log::error!("Failed to reorder playlist {playlist_id}: {e}");
             return;
         }
         let _ = self.event_tx.send(LibraryEvent::PlaylistsChanged);
