@@ -18,7 +18,7 @@ use crate::models::{
     LocalFolder, NewLove, NewPlay, NewTrack, PendingLove, PendingPlay, PlayStats, PlayTally,
     PlaylistGroup, PlaylistSummary, RecentPlay, RemoteCover, RemoteSong, RemoteSource,
     RemoteSyncReport, ScanTrack, ServerGain, SoundGenres, SourceSummary, StoredLoudness,
-    StoredLyrics, Track, TrackAnalysis, TrackListing,
+    StoredLyrics, StoredSpectrogram, Track, TrackAnalysis, TrackListing,
 };
 use crate::repository::{LibraryRepository, ScanWrite};
 
@@ -4505,6 +4505,80 @@ impl LibraryRepository for SqliteLibrary {
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(LibraryError::Database)
+    }
+
+    fn track_spectrogram(
+        &self,
+        item_id: i64,
+        version: u32,
+        file_mtime: i64,
+        file_size: i64,
+    ) -> Result<Option<StoredSpectrogram>> {
+        let conn = self.embedding_conn.lock().unwrap();
+        let mut stmt = conn.prepare_cached(
+            "SELECT item_id, file_mtime, file_size, slices, bands, duration_ms, sample_rate, data \
+             FROM track_spectrograms \
+             WHERE item_id = ?1 AND version = ?2 AND file_mtime = ?3 AND file_size = ?4",
+        )?;
+        stmt.query_row(
+            rusqlite::params![item_id, version, file_mtime, file_size],
+            |row| {
+                let slices = u16::try_from(row.get::<_, i64>(3)?).unwrap_or(0);
+                let bands = u16::try_from(row.get::<_, i64>(4)?).unwrap_or(0);
+                let duration_ms = u64::try_from(row.get::<_, i64>(5)?).unwrap_or(0);
+                let sample_rate = u32::try_from(row.get::<_, i64>(6)?).unwrap_or(0);
+                Ok(StoredSpectrogram {
+                    item_id: row.get(0)?,
+                    file_mtime: row.get(1)?,
+                    file_size: row.get(2)?,
+                    slices,
+                    bands,
+                    duration_ms,
+                    sample_rate,
+                    data: row.get(7)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(LibraryError::Database)
+    }
+
+    fn save_track_spectrogram(&self, version: u32, row: &StoredSpectrogram) -> Result<bool> {
+        let conn = self.embedding_conn.lock().unwrap();
+        let mut stmt = conn.prepare_cached(
+            "INSERT INTO track_spectrograms \
+             (item_id, version, file_mtime, file_size, slices, bands, duration_ms, sample_rate, data) \
+             SELECT id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 FROM media_items WHERE id = ?1 \
+             ON CONFLICT(item_id) DO UPDATE SET \
+                 version = excluded.version, \
+                 file_mtime = excluded.file_mtime, \
+                 file_size = excluded.file_size, \
+                 slices = excluded.slices, \
+                 bands = excluded.bands, \
+                 duration_ms = excluded.duration_ms, \
+                 sample_rate = excluded.sample_rate, \
+                 data = excluded.data",
+        )?;
+        let written = stmt.execute(rusqlite::params![
+            row.item_id,
+            version,
+            row.file_mtime,
+            row.file_size,
+            i64::from(row.slices),
+            i64::from(row.bands),
+            row.duration_ms as i64,
+            i64::from(row.sample_rate),
+            row.data.as_slice(),
+        ])?;
+        Ok(written > 0)
+    }
+
+    fn prune_track_spectrograms(&self, keep_version: u32) -> Result<usize> {
+        let conn = self.embedding_conn.lock().unwrap();
+        Ok(conn.execute(
+            "DELETE FROM track_spectrograms WHERE version <> ?1",
+            [keep_version],
+        )?)
     }
 }
 

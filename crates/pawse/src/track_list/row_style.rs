@@ -39,3 +39,16 @@ pub fn current_row<E: Styled>(el: E, cx: &App) -> E {
 pub fn current_title_color(cx: &App) -> Option<Hsla> {
     cyber::chrome(cx).map(|c| c.active_title)
 }
+
+/// Subtle highlight style for a keyboard-focused track row when navigating a
+/// track list (does not shift text alignment).
+pub fn highlighted_row<E: Styled>(el: E, is_current: bool, cx: &App) -> E {
+    if is_current {
+        el.bg(Colors::list_hover(cx))
+    } else {
+        el.bg(Colors::list_hover(cx))
+            .border_l(px(2.))
+            .pl((cx.theme().font_size - px(2.)).max(px(0.)))
+            .border_color(Colors::primary(cx).opacity(0.75))
+    }
+}

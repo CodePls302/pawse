@@ -3,6 +3,14 @@ use std::sync::Arc;
 use realfft::num_complex::Complex;
 use realfft::{RealFftPlanner, RealToComplex};
 
+pub mod spectrogram;
+
+pub use spectrogram::{
+    SPECTROGRAM_BANDS, SPECTROGRAM_FFT_SIZE, SPECTROGRAM_MAX_HZ, SPECTROGRAM_MIN_HZ,
+    SPECTROGRAM_SLICES, SpectrogramBuilder, TrackSpectrogram, band_center_hz, band_edges_hz,
+    band_for_hz, band_position, push_mono_frames,
+};
+
 pub const MIN_HZ: f32 = 20.0;
 pub const MAX_HZ: f32 = 20_000.0;
 pub const MAX_WINDOW: usize = 32_768;

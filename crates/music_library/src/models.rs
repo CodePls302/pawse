@@ -152,6 +152,18 @@ pub struct StoredLoudness {
     pub peak: f32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredSpectrogram {
+    pub item_id: i64,
+    pub file_mtime: i64,
+    pub file_size: i64,
+    pub slices: u16,
+    pub bands: u16,
+    pub duration_ms: u64,
+    pub sample_rate: u32,
+    pub data: Vec<u8>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ServerGain {
     pub item_id: i64,

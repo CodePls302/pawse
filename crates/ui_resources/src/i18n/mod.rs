@@ -50,6 +50,7 @@ mod th;
 mod tools;
 mod tr;
 mod track_menu;
+mod track_spectrum;
 mod tray;
 mod uk;
 mod vi;
@@ -69,6 +70,7 @@ pub use spectrum::{SpectrumStrings, spectrum_strings};
 pub use streaming::{StreamingStrings, streaming_strings};
 pub use tools::{ToolsStrings, tools_strings};
 pub use track_menu::{TrackMenuStrings, track_menu_strings};
+pub use track_spectrum::{TrackSpectrumStrings, track_spectrum_strings};
 pub use tray::{TrayStrings, tray_strings};
 pub use view_menu::{ViewMenuStrings, view_menu_strings};
 

@@ -7,7 +7,7 @@ use crate::models::{
     LocalFolder, NewLove, NewPlay, NewTrack, PendingLove, PendingPlay, PlayStats, PlayTally,
     PlaylistGroup, PlaylistSummary, RecentPlay, RemoteCover, RemoteSong, RemoteSource,
     RemoteSyncReport, ScanTrack, ServerGain, SoundGenres, SourceSummary, StoredLoudness,
-    StoredLyrics, Track, TrackAnalysis, TrackListing,
+    StoredLyrics, StoredSpectrogram, Track, TrackAnalysis, TrackListing,
 };
 
 /// A batched, single-transaction sink for a full rescan. Implementations own a
@@ -264,4 +264,14 @@ pub trait LibraryRepository: Send + Sync {
     fn save_loudness(&self, version: u32, row: &StoredLoudness) -> Result<bool>;
     fn prune_loudness(&self, keep_version: u32) -> Result<usize>;
     fn server_gains(&self) -> Result<Vec<ServerGain>>;
+
+    fn track_spectrogram(
+        &self,
+        item_id: i64,
+        version: u32,
+        file_mtime: i64,
+        file_size: i64,
+    ) -> Result<Option<StoredSpectrogram>>;
+    fn save_track_spectrogram(&self, version: u32, row: &StoredSpectrogram) -> Result<bool>;
+    fn prune_track_spectrograms(&self, keep_version: u32) -> Result<usize>;
 }

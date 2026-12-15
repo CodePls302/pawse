@@ -13,6 +13,9 @@ actions!(
         VolumeDown,
         PlayPause,
         ExitCoverMode,
+        HighlightNextTrack,
+        HighlightPreviousTrack,
+        PlayHighlightedTrack,
     ]
 );
 
@@ -42,6 +45,11 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", VolumeDown, Some(BINDING)),
         KeyBinding::new("space", PlayPause, Some(BINDING)),
         KeyBinding::new("escape", ExitCoverMode, Some(BINDING)),
+        KeyBinding::new("j", HighlightNextTrack, Some(BINDING)),
+        KeyBinding::new("alt-down", HighlightNextTrack, Some(BINDING)),
+        KeyBinding::new("k", HighlightPreviousTrack, Some(BINDING)),
+        KeyBinding::new("alt-up", HighlightPreviousTrack, Some(BINDING)),
+        KeyBinding::new("enter", PlayHighlightedTrack, Some(BINDING)),
         KeyBinding::new("right", SeekForward, Some(MINI_BINDING)),
         KeyBinding::new("left", SeekBackward, Some(MINI_BINDING)),
         KeyBinding::new(next, NextTrack, Some(MINI_BINDING)),

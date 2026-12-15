@@ -617,6 +617,13 @@ fn queue_row(
     let track = &view.tracks[track_ix];
     let track_id = track.base.id;
     let is_current = Some(track_ix) == view.current_index;
+    let hover_preview = view
+        .mini_close
+        .is_none()
+        .then(|| view.queue_tracks.get(track_ix).cloned())
+        .flatten();
+    let artist_for_hover = track.artist.clone();
+    let list_id = cx.entity_id();
 
     let current_title_color = is_current
         .then(|| crate::track_list::current_title_color(cx))
@@ -744,6 +751,17 @@ fn queue_row(
                 ),
         )
         .on_click(move |_, _, cx| QueueView::play_at(track_ix, cx))
+        .when_some(hover_preview, |row, track_for_hover| {
+            row.on_hover(move |hovered, _, cx| {
+                crate::track_spectrum::on_row_hover(
+                    *hovered,
+                    list_id,
+                    &track_for_hover,
+                    artist_for_hover.clone(),
+                    cx,
+                );
+            })
+        })
         .on_drag(
             DraggedQueueTrack {
                 from_ix: track_ix,
