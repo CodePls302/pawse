@@ -10,8 +10,8 @@ use gpui::{
 };
 use gpui_component::Icon;
 use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
-use music_library::Track;
-use ui_resources::i18n::track_menu_strings;
+use music_library::{AllTracksSort, Track};
+use ui_resources::i18n::{playlist_features_strings, track_menu_strings, view_menu_strings};
 
 use super::{
     append_tracks_to_queue, open_playlist_popup, remove_track_from_playlist, toggle_liked,
@@ -26,13 +26,15 @@ const PLAYLIST_SUBMENU_MAX_H: f32 = 320.;
 /// Where the row is drawn; decides the entries that only make sense there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuPlace {
-    /// A library page: album, artist, genre, Liked, All tracks, a folder playlist.
+    /// A library page: album, artist, genre, Liked, a folder playlist.
     /// `album_page` drops Go to album and `page_artist` that artist from Go to artist: the
     /// page already open.
     Library {
         album_page: bool,
         page_artist: Option<i64>,
     },
+    /// The All Tracks library page: offers the same actions as `Library`, plus a "Sort by" submenu.
+    AllTracks,
     /// An own playlist's page: adds Remove from playlist.
     Playlist(i64),
     /// The queue panel: adds Remove from queue. `navigable` is false in the mini player,
@@ -89,6 +91,7 @@ pub(crate) enum Entry {
     Reveal,
     RemoveFromPlaylist,
     RemoveFromQueue,
+    SortBy,
     Separator,
 }
 
@@ -118,7 +121,7 @@ pub(crate) fn entries(f: &MenuFacts) -> Vec<Entry> {
             ..
         }
     );
-    let groups: [&[(bool, Entry)]; 5] = [
+    let groups: [&[(bool, Entry)]; 6] = [
         &[(f.available, Entry::Play), (true, Entry::AddToQueue)],
         &[
             (f.playlists_enabled, Entry::AddToPlaylist),
@@ -134,6 +137,7 @@ pub(crate) fn entries(f: &MenuFacts) -> Vec<Entry> {
             (f.tag_editor_enabled && f.local, Entry::EditTags),
             (f.local, Entry::Reveal),
         ],
+        &[(matches!(f.place, MenuPlace::AllTracks), Entry::SortBy)],
         &[
             (
                 matches!(f.place, MenuPlace::Playlist(_)),
@@ -305,9 +309,80 @@ fn build_menu(
                         .on_click(move |_, window, cx| remove(window, cx)),
                 )
             }
+            Entry::SortBy => popup.submenu_with_icon(
+                Some(icon("icons/s1-sort.svg")),
+                view_menu_strings().sort_by.clone(),
+                window,
+                cx,
+                |sub, _, cx| build_all_tracks_sort_menu(sub, cx),
+            ),
         };
     }
     popup
+}
+
+pub fn all_tracks_sort_label(sort: AllTracksSort) -> gpui::SharedString {
+    let vm = view_menu_strings();
+    let pf = playlist_features_strings();
+    match sort {
+        AllTracksSort::Title => vm.title.clone(),
+        AllTracksSort::Artist => vm.artist.clone(),
+        AllTracksSort::Album => vm.album.clone(),
+        AllTracksSort::Year => vm.year.clone(),
+        AllTracksSort::Duration => track_menu_strings().duration.clone(),
+        AllTracksSort::DateAdded => pf.sort_date_added.clone(),
+        AllTracksSort::TrackNumber => pf.sort_track_number.clone(),
+    }
+}
+
+pub fn build_all_tracks_sort_menu(mut popup: PopupMenu, cx: &App) -> PopupMenu {
+    let (current, desc) = cx.global::<SettingsStore>().all_tracks_sort();
+    let pf = playlist_features_strings();
+    for sort in AllTracksSort::ALL {
+        let active = sort == current;
+        popup = popup.item(
+            PopupMenuItem::new(all_tracks_sort_label(sort))
+                .checked(active)
+                .on_click(move |_, _, cx| {
+                    let (cur, cur_desc) = cx.global::<SettingsStore>().all_tracks_sort();
+                    let (next_sort, next_desc) = AllTracksSort::select(cur, cur_desc, sort);
+                    if let Err(e) = cx
+                        .global_mut::<SettingsStore>()
+                        .set_all_tracks_sort(next_sort, next_desc)
+                    {
+                        crate::settings_store::notify_save_error(cx, e);
+                    }
+                }),
+        );
+    }
+    popup
+        .separator()
+        .item(
+            PopupMenuItem::new(pf.sort_ascending.clone())
+                .checked(!desc)
+                .on_click(move |_, _, cx| {
+                    let (cur, _) = cx.global::<SettingsStore>().all_tracks_sort();
+                    if let Err(e) = cx
+                        .global_mut::<SettingsStore>()
+                        .set_all_tracks_sort(cur, false)
+                    {
+                        crate::settings_store::notify_save_error(cx, e);
+                    }
+                }),
+        )
+        .item(
+            PopupMenuItem::new(pf.sort_descending.clone())
+                .checked(desc)
+                .on_click(move |_, _, cx| {
+                    let (cur, _) = cx.global::<SettingsStore>().all_tracks_sort();
+                    if let Err(e) = cx
+                        .global_mut::<SettingsStore>()
+                        .set_all_tracks_sort(cur, true)
+                    {
+                        crate::settings_store::notify_save_error(cx, e);
+                    }
+                }),
+        )
 }
 
 /// The track's artists Go to artist offers: all but the artist whose page the row is on.
@@ -594,5 +669,13 @@ mod tests {
         f.has_album = false;
         f.local = false;
         assert_eq!(entries(&f), [Play, AddToQueue, Separator, Details]);
+    }
+
+    #[test]
+    fn all_tracks_menu_includes_sort_by_submenu_while_library_and_playlist_do_not() {
+        let all_tracks = entries(&facts(MenuPlace::AllTracks));
+        assert!(all_tracks.contains(&SortBy));
+        assert!(!entries(&facts(LIBRARY)).contains(&SortBy));
+        assert!(!entries(&facts(MenuPlace::Playlist(1))).contains(&SortBy));
     }
 }

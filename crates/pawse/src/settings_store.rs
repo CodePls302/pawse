@@ -1013,6 +1013,10 @@ pub struct UserSettings {
     #[serde(default)]
     pub artists_sort_desc: bool,
     #[serde(default)]
+    pub all_tracks_sort: music_library::AllTracksSort,
+    #[serde(default)]
+    pub all_tracks_sort_desc: bool,
+    #[serde(default)]
     pub artists_grouped: bool,
     #[serde(default)]
     pub artists_picture: ArtistPicture,
@@ -1162,6 +1166,8 @@ impl Default for UserSettings {
             artists_grouping: music_library::ArtistGrouping::default(),
             artists_sort: ArtistsSort::default(),
             artists_sort_desc: false,
+            all_tracks_sort: music_library::AllTracksSort::default(),
+            all_tracks_sort_desc: false,
             artists_grouped: false,
             artists_picture: ArtistPicture::default(),
             artists_layout: LibraryLayout::List,
@@ -2617,6 +2623,23 @@ impl SettingsStore {
         self.save()
     }
 
+    pub fn all_tracks_sort(&self) -> (music_library::AllTracksSort, bool) {
+        (
+            self.settings.all_tracks_sort,
+            self.settings.all_tracks_sort_desc,
+        )
+    }
+
+    pub fn set_all_tracks_sort(
+        &mut self,
+        sort: music_library::AllTracksSort,
+        desc: bool,
+    ) -> anyhow::Result<()> {
+        self.settings.all_tracks_sort = sort;
+        self.settings.all_tracks_sort_desc = desc;
+        self.save()
+    }
+
     pub fn artists_grouped(&self) -> bool {
         self.settings.artists_grouped
     }
@@ -3294,6 +3317,8 @@ mod tests {
             artists_grouping: music_library::ArtistGrouping::TrackArtist,
             artists_sort: ArtistsSort::Tracks,
             artists_sort_desc: true,
+            all_tracks_sort: music_library::AllTracksSort::DateAdded,
+            all_tracks_sort_desc: true,
             artists_grouped: true,
             artists_picture: ArtistPicture::Photo,
             artists_layout: LibraryLayout::Grid,
@@ -3390,6 +3415,11 @@ mod tests {
         assert!(back.albums_grouped);
         assert_eq!(back.artists_sort, ArtistsSort::Tracks);
         assert!(back.artists_sort_desc);
+        assert_eq!(
+            back.all_tracks_sort,
+            music_library::AllTracksSort::DateAdded
+        );
+        assert!(back.all_tracks_sort_desc);
         assert!(back.artists_grouped);
         assert_eq!(back.artists_picture, ArtistPicture::Photo);
         assert_eq!(back.artists_layout, LibraryLayout::Grid);
@@ -3894,6 +3924,26 @@ mod tests {
             vec!["jellyfin:u@http://jf".to_string()]
         );
         assert_eq!(reloaded.collapsed_playlist_groups(), &[42]);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn all_tracks_sort_defaults_to_artist_asc_and_persists() {
+        let path = tmp_settings_path();
+        fs::write(&path, r#"{"music_folders": []}"#).unwrap();
+        let mut store = SettingsStore::load_from(path.clone());
+        assert_eq!(
+            store.all_tracks_sort(),
+            (music_library::AllTracksSort::Artist, false)
+        );
+        store
+            .set_all_tracks_sort(music_library::AllTracksSort::Duration, true)
+            .unwrap();
+        let reloaded = SettingsStore::load_from(path.clone());
+        assert_eq!(
+            reloaded.all_tracks_sort(),
+            (music_library::AllTracksSort::Duration, true)
+        );
         cleanup(&path);
     }
 }

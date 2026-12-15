@@ -130,6 +130,46 @@ impl GenreSort {
     pub const ALL: [GenreSort; 2] = [GenreSort::Artist, GenreSort::Year];
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AllTracksSort {
+    #[default]
+    Artist,
+    Title,
+    Album,
+    Year,
+    Duration,
+    DateAdded,
+    TrackNumber,
+}
+
+impl AllTracksSort {
+    pub const ALL: [AllTracksSort; 7] = [
+        AllTracksSort::Title,
+        AllTracksSort::Artist,
+        AllTracksSort::Album,
+        AllTracksSort::Year,
+        AllTracksSort::Duration,
+        AllTracksSort::DateAdded,
+        AllTracksSort::TrackNumber,
+    ];
+
+    /// Whether switching to this sort column starts descending (e.g. newest added first).
+    pub fn default_desc(self) -> bool {
+        matches!(self, AllTracksSort::DateAdded)
+    }
+
+    /// Click/select behavior: clicking the active column flips ascending/descending;
+    /// clicking another column switches to it with its default direction.
+    pub fn select(current: Self, current_desc: bool, clicked: Self) -> (Self, bool) {
+        if current == clicked {
+            (clicked, !current_desc)
+        } else {
+            (clicked, clicked.default_desc())
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenreSummary {
     pub key: String,
@@ -397,6 +437,7 @@ pub struct PlaylistSummary {
     pub pinned: bool,
     pub pinned_at: Option<i64>,
     pub group_id: Option<i64>,
+    pub position: Option<i64>,
     pub source_id: Option<i64>,
     pub remote_id: Option<String>,
     pub remote_synced_at: Option<i64>,

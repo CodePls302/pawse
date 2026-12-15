@@ -18,7 +18,8 @@ mod row_style;
 
 pub use cache_button::{move_to_local_button, save_to_cache_button};
 pub use context_menu::{
-    MenuAction, MenuPlace, TrackMenu, TrackNavBus, track_context_menu, track_nav_bus, view_action,
+    MenuAction, MenuPlace, TrackMenu, TrackNavBus, all_tracks_sort_label,
+    build_all_tracks_sort_menu, track_context_menu, track_nav_bus, view_action,
 };
 pub use edit_tags_button::{edit_album_tags_button, edit_tags_button};
 pub use like_button::{LIKE_ROW_GROUP, like_button, toggle_liked};

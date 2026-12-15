@@ -47,6 +47,30 @@ pub struct PlaylistSelectedEvent {
 #[derive(Clone, Debug)]
 pub struct AllTracksSelectedEvent;
 
+#[derive(Clone)]
+struct DraggedPlaylist {
+    playlist_id: i64,
+    pinned: bool,
+    visual_ix: usize,
+    name: SharedString,
+}
+
+impl Render for DraggedPlaylist {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py_1()
+            .rounded_md()
+            .bg(Colors::popover(cx))
+            .text_color(Colors::popover_foreground(cx))
+            .border_1()
+            .border_color(Colors::border(cx))
+            .text_sm()
+            .opacity(0.92)
+            .child(self.name.clone())
+    }
+}
+
 #[derive(Clone, Copy)]
 enum PlaylistItem {
     NewPlaylist,
@@ -54,6 +78,7 @@ enum PlaylistItem {
     Gap,
     GroupHeader(usize),
     Playlist { row_ix: usize, indented: bool },
+    DropEnd,
 }
 
 struct PlaylistRowData {
@@ -125,6 +150,7 @@ const ROW_ACTION_SIZE: f32 = 28.;
 const ACTIONS_HEIGHT: f32 = 40.;
 const ACTIONS_PADDING: f32 = 8.;
 const GROUP_INDENT: f32 = 20.;
+const DROP_END_HEIGHT: f32 = 36.;
 
 pub struct PlaylistsView {
     playlists_all: Vec<music_library::PlaylistSummary>,
@@ -372,6 +398,11 @@ impl PlaylistsView {
                     sizes.push(size(px(0.), px(PLAYLIST_ROW_HEIGHT + 1.)));
                 }
             }
+
+            if !self.row_data.is_empty() {
+                items.push(PlaylistItem::DropEnd);
+                sizes.push(size(px(0.), px(DROP_END_HEIGHT)));
+            }
         } else {
             let matching_groups: HashSet<i64> = fuzzy_sorted(
                 &mut self.matcher,
@@ -558,8 +589,9 @@ impl Render for PlaylistsView {
                                         group_header_row(view, group_ix, &params, cx)
                                     }
                                     PlaylistItem::Playlist { row_ix, indented } => {
-                                        playlist_row(view, row_ix, indented, &params, cx)
+                                        playlist_row(view, ix, row_ix, indented, &params, cx)
                                     }
+                                    PlaylistItem::DropEnd => drop_end_row(cx),
                                 })
                                 .collect::<Vec<_>>()
                         },
@@ -812,6 +844,32 @@ fn all_tracks_row(
         .into_any_element()
 }
 
+fn drop_end_row(cx: &mut Context<PlaylistsView>) -> gpui::AnyElement {
+    div()
+        .id("playlists-drop-end")
+        .w_full()
+        .h(px(DROP_END_HEIGHT))
+        .drag_over::<DraggedPlaylist>(|style, drag, _, cx| {
+            if drag.pinned {
+                return style;
+            }
+            style.border_t_2().border_color(Colors::drag_border(cx))
+        })
+        .on_drop(cx.listener(|_this, drag: &DraggedPlaylist, _, cx| {
+            if drag.pinned {
+                return;
+            }
+            cx.global::<Services>().library.move_playlist(
+                drag.playlist_id,
+                false,
+                None,
+                None,
+                true,
+            );
+        }))
+        .into_any_element()
+}
+
 fn group_header_row(
     view: &PlaylistsView,
     group_ix: usize,
@@ -820,6 +878,7 @@ fn group_header_row(
 ) -> gpui::AnyElement {
     let row = &view.group_rows[group_ix];
     let group_id = row.group.id;
+    let can_drop = view.filter.is_empty();
     let chevron = if row.collapsed {
         "icons/s1-arrow-right.svg"
     } else {
@@ -868,12 +927,36 @@ fn group_header_row(
         )
         .on_click(cx.listener(move |this, _, _, cx| {
             this.toggle_group_collapsed(group_id, cx);
-        }));
+        }))
+        .when(can_drop, |el| {
+            el.drag_over::<DraggedPlaylist>(|style, drag, _, cx| {
+                if drag.pinned {
+                    return style;
+                }
+                style
+                    .bg(Colors::list_hover(cx))
+                    .border_b_2()
+                    .border_color(Colors::drag_border(cx))
+            })
+            .on_drop(cx.listener(move |_this, drag: &DraggedPlaylist, _, cx| {
+                if drag.pinned {
+                    return;
+                }
+                cx.global::<Services>().library.move_playlist(
+                    drag.playlist_id,
+                    false,
+                    Some(group_id),
+                    None,
+                    false,
+                );
+            }))
+        });
     group_header_context_menu(el, row.group.clone()).into_any_element()
 }
 
 fn playlist_row(
     view: &mut PlaylistsView,
+    item_ix: usize,
     row_ix: usize,
     indented: bool,
     p: &PlaylistRowParams,
@@ -885,6 +968,9 @@ fn playlist_row(
     let pending_delete = view.pending_delete_id == Some(playlist_id);
     let file_backed = row.summary.file_path.is_some();
     let pinned = row.summary.pinned;
+    let target_group_id = if indented { row.summary.group_id } else { None };
+    let can_reorder = view.filter.is_empty() && !pending_delete;
+    let drag_name = row.name.clone();
     let subtitle = row.subtitle.clone();
     let summary_for_edit = row.summary.clone();
     let covers_for_edit = row.auto_covers.clone();
@@ -1080,6 +1166,44 @@ fn playlist_row(
             {
                 cx.emit(PlaylistSelectedEvent { playlist });
             }
-        }));
+        }))
+        .when(can_reorder, |row| {
+            row.on_drag(
+                DraggedPlaylist {
+                    playlist_id,
+                    pinned,
+                    visual_ix: item_ix,
+                    name: drag_name,
+                },
+                |drag, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.new(|_| drag.clone())
+                },
+            )
+            .drag_over::<DraggedPlaylist>(move |style, drag, _, cx| {
+                if drag.playlist_id == playlist_id || drag.pinned != pinned {
+                    return style;
+                }
+                let style = if drag.visual_ix < item_ix {
+                    style.border_b_2()
+                } else {
+                    style.border_t_2().border_b(px(0.))
+                };
+                style.border_color(Colors::drag_border(cx))
+            })
+            .on_drop(cx.listener(move |_this, drag: &DraggedPlaylist, _, cx| {
+                if drag.playlist_id == playlist_id || drag.pinned != pinned {
+                    return;
+                }
+                let insert_after = drag.visual_ix < item_ix;
+                cx.global::<Services>().library.move_playlist(
+                    drag.playlist_id,
+                    pinned,
+                    target_group_id,
+                    Some(playlist_id),
+                    insert_after,
+                );
+            }))
+        });
     playlist_context_menu(row_el, menu).into_any_element()
 }

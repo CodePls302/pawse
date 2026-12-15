@@ -11,8 +11,8 @@ use gpui_component::{
     switch::Switch,
     v_flex,
 };
-use music_library::{ArtistGrouping, GenreSort};
-use ui_resources::i18n::view_menu_strings;
+use music_library::{AllTracksSort, ArtistGrouping, GenreSort};
+use ui_resources::i18n::{playlist_features_strings, track_menu_strings, view_menu_strings};
 
 use crate::cover_backdrop::{popover_bg, veil_factor};
 use crate::settings_store::{
@@ -27,6 +27,7 @@ pub enum ViewMenuTab {
     Artists,
     Genre,
     Tracks,
+    AllTracks,
 }
 
 pub const TRIGGER_SIZE: f32 = 36.;
@@ -104,6 +105,7 @@ fn menu(tab: ViewMenuTab, scale: f32, cx: &App) -> impl IntoElement + use<> {
         ViewMenuTab::Artists => artists_menu(content, settings, colors),
         ViewMenuTab::Genre => genre_menu(content, settings, colors),
         ViewMenuTab::Tracks => tracks_menu(content, settings, colors),
+        ViewMenuTab::AllTracks => all_tracks_menu(content, settings, colors),
     }
 }
 
@@ -195,6 +197,78 @@ fn genre_menu(
                 .into_iter()
                 .map(|sort| genre_sort_row(sort, current, desc, colors)),
         )
+}
+
+fn all_tracks_menu(
+    content: Stateful<Div>,
+    settings: &SettingsStore,
+    colors: MenuColors,
+) -> Stateful<Div> {
+    let s = view_menu_strings();
+    let (current, desc) = settings.all_tracks_sort();
+    let content = content
+        .child(section_label(s.sort_by.clone(), colors))
+        .children(
+            AllTracksSort::ALL
+                .into_iter()
+                .map(|sort| all_tracks_sort_row(sort, current, desc, colors)),
+        )
+        .child(separator(colors));
+    tracks_menu(content, settings, colors)
+}
+
+fn all_tracks_sort_row(
+    sort: AllTracksSort,
+    current: AllTracksSort,
+    desc: bool,
+    colors: MenuColors,
+) -> impl IntoElement {
+    let s = view_menu_strings();
+    let pf = playlist_features_strings();
+    let tm = track_menu_strings();
+    let (id, label, hints) = match sort {
+        AllTracksSort::Title => (
+            "all-tracks-sort-title",
+            s.title.clone(),
+            (&s.a_to_z, &s.z_to_a),
+        ),
+        AllTracksSort::Artist => (
+            "all-tracks-sort-artist",
+            s.artist.clone(),
+            (&s.a_to_z, &s.z_to_a),
+        ),
+        AllTracksSort::Album => (
+            "all-tracks-sort-album",
+            s.album.clone(),
+            (&s.a_to_z, &s.z_to_a),
+        ),
+        AllTracksSort::Year => (
+            "all-tracks-sort-year",
+            s.year.clone(),
+            (&s.oldest_first, &s.newest_first),
+        ),
+        AllTracksSort::Duration => (
+            "all-tracks-sort-duration",
+            tm.duration.clone(),
+            (&pf.sort_shortest_first, &pf.sort_longest_first),
+        ),
+        AllTracksSort::DateAdded => (
+            "all-tracks-sort-date-added",
+            pf.sort_date_added.clone(),
+            (&s.oldest_first, &s.newest_first),
+        ),
+        AllTracksSort::TrackNumber => (
+            "all-tracks-sort-track-number",
+            pf.sort_track_number.clone(),
+            (&pf.sort_low_to_high, &pf.sort_high_to_low),
+        ),
+    };
+    let active = sort == current;
+    let hint = if desc { hints.1 } else { hints.0 };
+    sort_row(id, label, hint.clone(), active, colors, move |cx| {
+        let (next_sort, next_desc) = AllTracksSort::select(current, desc, sort);
+        save(cx, |s| s.set_all_tracks_sort(next_sort, next_desc));
+    })
 }
 
 fn tracks_menu(

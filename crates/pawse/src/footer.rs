@@ -5,6 +5,7 @@ use gpui::{
 };
 use gpui_component::{h_flex, tooltip::Tooltip, v_flex};
 use ui_components::cyber;
+use ui_resources::i18n::track_spectrum_strings;
 
 use crate::theme_colors::Colors;
 
@@ -55,6 +56,7 @@ pub struct Footer {
     now_playing: Entity<NowPlaying>,
     show_queue: bool,
     show_lyrics: bool,
+    show_track_spectrum: bool,
     show_repeat_shuffle: bool,
     sleep_timer: Option<Entity<crate::sleep_timer::SleepTimer>>,
     _sleep_timer_observe: Option<Subscription>,
@@ -100,11 +102,17 @@ impl EventEmitter<ToggleCoverModeRequested> for Footer {}
 
 impl Footer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let show_repeat_shuffle = cx.global::<SettingsStore>().show_repeat_shuffle();
+        let (show_repeat_shuffle, show_track_spectrum) = {
+            let store = cx.global::<SettingsStore>();
+            (store.show_repeat_shuffle(), store.track_spectrum_preview())
+        };
         let settings_subscription = cx.observe_global::<SettingsStore>(|this: &mut Self, cx| {
-            let new_val = cx.global::<SettingsStore>().show_repeat_shuffle();
-            if new_val != this.show_repeat_shuffle {
-                this.show_repeat_shuffle = new_val;
+            let store = cx.global::<SettingsStore>();
+            let new_repeat = store.show_repeat_shuffle();
+            let new_spectrum = store.track_spectrum_preview();
+            if new_repeat != this.show_repeat_shuffle || new_spectrum != this.show_track_spectrum {
+                this.show_repeat_shuffle = new_repeat;
+                this.show_track_spectrum = new_spectrum;
                 cx.notify();
             }
         });
@@ -153,6 +161,7 @@ impl Footer {
             now_playing,
             show_queue: false,
             show_lyrics: false,
+            show_track_spectrum,
             show_repeat_shuffle,
             sleep_timer,
             _sleep_timer_observe: sleep_timer_observe,
@@ -311,6 +320,17 @@ impl Render for Footer {
                 } else {
                     Colors::muted_foreground(cx)
                 };
+                let spectrum_enabled = self.show_track_spectrum;
+                let spectrum_color = if spectrum_enabled {
+                    Colors::primary(cx)
+                } else {
+                    Colors::muted_foreground(cx)
+                };
+                let spectrum_tooltip = if spectrum_enabled {
+                    track_spectrum_strings().toggle_disable.clone()
+                } else {
+                    track_spectrum_strings().toggle_enable.clone()
+                };
                 v_flex()
                     .w(px(SIDE_COLUMN_W * scale))
                     .items_end()
@@ -349,6 +369,51 @@ impl Render for Footer {
                                             .path("icons/s2-mini-player.svg")
                                             .size(px(22.))
                                             .text_color(Colors::muted_foreground(cx)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("track_spectrum_toggle")
+                                    .size(px(34.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .when(!is_cyber, |d| d.rounded_full())
+                                    .when(is_cyber, |d| {
+                                        d.border_1().border_color(if spectrum_enabled {
+                                            Colors::primary(cx)
+                                        } else {
+                                            gpui::transparent_black()
+                                        })
+                                    })
+                                    .hover(move |s| {
+                                        let s = s.bg(muted_bg);
+                                        if is_cyber {
+                                            s.border_color(cyber_border)
+                                        } else {
+                                            s
+                                        }
+                                    })
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(spectrum_tooltip.clone()).build(window, cx)
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let next = !this.show_track_spectrum;
+                                        this.show_track_spectrum = next;
+                                        if let Err(err) = cx
+                                            .global_mut::<SettingsStore>()
+                                            .set_track_spectrum_preview(next)
+                                        {
+                                            crate::settings_store::notify_save_error(cx, err);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        svg()
+                                            .path("icons/s1-spectrum.svg")
+                                            .size(px(22.))
+                                            .text_color(spectrum_color),
                                     ),
                             )
                             .child(
