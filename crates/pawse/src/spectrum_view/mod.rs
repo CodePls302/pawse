@@ -1,6 +1,6 @@
 pub mod backdrop;
 pub mod mini;
-mod paint;
+pub(crate) mod paint;
 pub mod quick_menu;
 pub mod settings;
 

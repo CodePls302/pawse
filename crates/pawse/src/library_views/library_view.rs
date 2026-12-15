@@ -314,6 +314,60 @@ impl LibraryView {
         }
     }
 
+    pub fn step_highlight(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+        match self.stack.last() {
+            Some(NavEntry::Root(LibraryRootTab::Liked)) => self
+                .liked_view
+                .update(cx, |v, cx| v.step_highlight(delta, cx)),
+            Some(NavEntry::AlbumTracks { view, .. }) => {
+                view.update(cx, |v, cx| v.step_highlight(delta, cx))
+            }
+            Some(NavEntry::ArtistTracks { view, .. } | NavEntry::GenreTracks { view, .. }) => {
+                view.update(cx, |v, cx| v.step_highlight(delta, cx))
+            }
+            Some(NavEntry::PlaylistTracks { view, .. }) => {
+                view.update(cx, |v, cx| v.step_highlight(delta, cx))
+            }
+            _ => false,
+        }
+    }
+
+    pub fn play_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match self.stack.last() {
+            Some(NavEntry::Root(LibraryRootTab::Liked)) => self
+                .liked_view
+                .update(cx, |v, cx| v.play_highlighted(window, cx)),
+            Some(NavEntry::AlbumTracks { view, .. }) => {
+                view.update(cx, |v, cx| v.play_highlighted(window, cx))
+            }
+            Some(NavEntry::ArtistTracks { view, .. } | NavEntry::GenreTracks { view, .. }) => {
+                view.update(cx, |v, cx| v.play_highlighted(window, cx))
+            }
+            Some(NavEntry::PlaylistTracks { view, .. }) => {
+                view.update(cx, |v, cx| v.play_highlighted(window, cx))
+            }
+            _ => false,
+        }
+    }
+
+    pub fn clear_highlight(&mut self, cx: &mut Context<Self>) {
+        self.liked_view.update(cx, |v, cx| v.clear_highlight(cx));
+        for entry in &self.stack {
+            match entry {
+                NavEntry::AlbumTracks { view, .. } => {
+                    view.update(cx, |v, cx| v.clear_highlight(cx));
+                }
+                NavEntry::ArtistTracks { view, .. } | NavEntry::GenreTracks { view, .. } => {
+                    view.update(cx, |v, cx| v.clear_highlight(cx));
+                }
+                NavEntry::PlaylistTracks { view, .. } => {
+                    view.update(cx, |v, cx| v.clear_highlight(cx));
+                }
+                NavEntry::Root(_) => {}
+            }
+        }
+    }
+
     pub fn nav_keys(&self) -> Vec<NavKey> {
         self.stack.iter().map(NavEntry::key).collect()
     }

@@ -92,6 +92,7 @@ pub mod torrent_settings;
 pub mod track_details;
 pub mod track_list;
 pub mod track_progress_slider;
+pub mod track_spectrum;
 #[cfg(not(target_os = "macos"))]
 pub mod tray_bridge;
 pub mod view_cache;

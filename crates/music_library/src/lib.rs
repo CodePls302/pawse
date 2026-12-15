@@ -17,8 +17,8 @@ pub use models::{
     ArtistTitles, CoverArt, FilePlaylist, FilePlaylistChanges, GenreSort, GenreSummary,
     LocalFolder, NewTrack, PlayStats, PlayTally, Playlist, PlaylistGroup, PlaylistSummary,
     RecentPlay, RemoteCover, RemoteSong, RemoteSource, RemoteSyncReport, ScanLyrics, ScanTrack,
-    ServerGain, SoundGenres, SourceSummary, StoredLoudness, StoredLyrics, Track, TrackAnalysis,
-    TrackListing, lyrics_source,
+    ServerGain, SoundGenres, SourceSummary, StoredLoudness, StoredLyrics, StoredSpectrogram, Track,
+    TrackAnalysis, TrackListing, lyrics_source,
 };
 pub use repository::{LibraryRepository, ScanWrite};
 pub use sqlite::{SqliteLibrary, clean_album_title, compute_sort_name, sha256_hex};
@@ -7190,7 +7190,7 @@ mod tests {
     #[test]
     fn migration_19_adds_playlist_groups_and_playlist_columns() {
         let (lib, path) = create_test_db();
-        assert_eq!(user_version(&path), 19);
+        assert!(user_version(&path) >= 19);
         assert_eq!(
             count_rows(
                 &path,
@@ -7409,5 +7409,88 @@ mod tests {
         assert_eq!(summary.source_id, Some(source_id));
         assert_eq!(summary.remote_id.as_deref(), Some("remote-pl-1"));
         assert_eq!(summary.remote_synced_at, Some(1_700_000_000_000));
+    }
+
+    #[test]
+    fn migration_20_adds_track_spectrograms_and_invalidates_on_fingerprint_or_version() {
+        let (lib, path) = create_test_db();
+        assert_eq!(user_version(&path), 20);
+        assert_eq!(
+            count_rows(
+                &path,
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'track_spectrograms'"
+            ),
+            1
+        );
+
+        let track_id = seed_track(&lib, "Spectral", "Alb", "Art");
+        let row = StoredSpectrogram {
+            item_id: track_id,
+            file_mtime: 1_700_000_000,
+            file_size: 4_096_000,
+            slices: 80,
+            bands: 28,
+            duration_ms: 180_000,
+            sample_rate: 44_100,
+            data: vec![12, 34, 56, 78],
+        };
+
+        assert!(lib.save_track_spectrogram(1, &row).unwrap());
+        assert_eq!(
+            lib.track_spectrogram(track_id, 1, 1_700_000_000, 4_096_000)
+                .unwrap(),
+            Some(row.clone())
+        );
+
+        // Changing mtime, file size, or version invalidates the cached spectrogram.
+        assert_eq!(
+            lib.track_spectrogram(track_id, 1, 1_700_000_001, 4_096_000)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            lib.track_spectrogram(track_id, 1, 1_700_000_000, 4_096_001)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            lib.track_spectrogram(track_id, 2, 1_700_000_000, 4_096_000)
+                .unwrap(),
+            None
+        );
+
+        // Saving a refreshed fingerprint overwrites cleanly.
+        let updated = StoredSpectrogram {
+            file_mtime: 1_700_000_123,
+            data: vec![99, 88, 77, 66],
+            ..row
+        };
+        assert!(lib.save_track_spectrogram(1, &updated).unwrap());
+        assert_eq!(
+            lib.track_spectrogram(track_id, 1, 1_700_000_123, 4_096_000)
+                .unwrap(),
+            Some(updated)
+        );
+
+        // Pruning drops older versions.
+        assert_eq!(lib.prune_track_spectrograms(2).unwrap(), 1);
+        assert_eq!(
+            lib.track_spectrogram(track_id, 1, 1_700_000_123, 4_096_000)
+                .unwrap(),
+            None
+        );
+
+        // Saving for a nonexistent media_item is a safe no-op returning false.
+        let orphan = StoredSpectrogram {
+            item_id: 999_999,
+            file_mtime: 1,
+            file_size: 1,
+            slices: 4,
+            bands: 4,
+            duration_ms: 1000,
+            sample_rate: 44_100,
+            data: vec![0; 16],
+        };
+        assert!(!lib.save_track_spectrogram(1, &orphan).unwrap());
     }
 }

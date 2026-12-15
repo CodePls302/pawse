@@ -33,6 +33,7 @@ pub struct Services {
     pub remote_media: crate::remote_media::RemoteMedia,
     pub cache_fill: Entity<crate::cache_fill::CacheFill>,
     pub artist_cards: Entity<crate::artist_card::ArtistCards>,
+    pub track_spectrum: Entity<crate::track_spectrum::TrackSpectrumPreview>,
     pub torrents: Arc<crate::servers::torrent::TorrentHost>,
     pub album_export: Entity<crate::album_export::AlbumExport>,
     pub is_buffering: Arc<AtomicBool>,
@@ -239,6 +240,12 @@ impl Services {
             &lang_event_bus,
             cx,
         );
+        let track_spectrum = crate::track_spectrum::TrackSpectrumPreview::create(
+            library.repo(),
+            remote_media.clone(),
+            &library_event_bus,
+            cx,
+        );
 
         Services {
             output,
@@ -269,6 +276,7 @@ impl Services {
             remote_media,
             cache_fill: cx.new(|_| crate::cache_fill::CacheFill::default()),
             artist_cards,
+            track_spectrum,
             album_export,
             torrents,
             is_buffering: Arc::new(AtomicBool::new(false)),

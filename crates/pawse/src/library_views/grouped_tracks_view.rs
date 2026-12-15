@@ -166,6 +166,7 @@ pub struct GroupedTracksView {
     filter: String,
     matcher: Matcher,
     current_track_id: Option<i64>,
+    highlighted_pos: Option<(usize, usize)>,
     is_playing: bool,
     album_menu: Option<AlbumMenu>,
     partial_albums: HashSet<i64>,
@@ -358,6 +359,7 @@ impl GroupedTracksView {
             filter: String::new(),
             matcher: Matcher::new(Config::DEFAULT),
             current_track_id,
+            highlighted_pos: None,
             is_playing,
             album_menu: None,
             partial_albums,
@@ -503,7 +505,78 @@ impl GroupedTracksView {
             )
         };
         drop(cover_cache);
+        self.highlighted_pos = None;
         self.rebuild_items();
+    }
+
+    pub fn step_highlight(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+        let track_entries: Vec<(usize, usize, usize)> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(item_ix, item)| match *item {
+                ItemKind::Track(g_ix, t_ix) => Some((item_ix, g_ix, t_ix)),
+                _ => None,
+            })
+            .collect();
+        let current_flat = self.highlighted_pos.and_then(|(hg, ht)| {
+            track_entries
+                .iter()
+                .position(|&(_, g, t)| g == hg && t == ht)
+        });
+        let fallback = self.current_track_id.and_then(|id| {
+            track_entries
+                .iter()
+                .position(|&(_, g, t)| self.groups[g].tracks[t].base.id == id)
+        });
+        let Some(next_flat) = crate::track_spectrum::step_highlight_index(
+            current_flat,
+            fallback,
+            track_entries.len(),
+            delta,
+        ) else {
+            return false;
+        };
+        let (item_ix, g_ix, t_ix) = track_entries[next_flat];
+        self.highlighted_pos = Some((g_ix, t_ix));
+        self.scroll_handle
+            .scroll_to_item(item_ix, gpui::ScrollStrategy::Center);
+
+        let group = &self.groups[g_ix];
+        let row = &group.tracks[t_ix];
+        let global_ix = group.global_indices[t_ix];
+        let track = &self.tracks_all[global_ix];
+        let artist = grouped_row_artist(&row.credit, &group.artist, &self.scope, &self.title);
+        crate::track_spectrum::set_keyboard_highlight(cx.entity_id(), track, artist, cx);
+        cx.notify();
+        true
+    }
+
+    pub fn play_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((g_ix, t_ix)) = self.highlighted_pos else {
+            return false;
+        };
+        let Some(&global_ix) = self
+            .groups
+            .get(g_ix)
+            .and_then(|g| g.global_indices.get(t_ix))
+        else {
+            return false;
+        };
+        crate::track_list::play_replacing_queue(
+            self.tracks_all.clone(),
+            global_ix,
+            crate::playback_queue::QueueSource::Unknown,
+            window,
+            cx,
+        );
+        true
+    }
+
+    pub fn clear_highlight(&mut self, cx: &mut Context<Self>) {
+        if self.highlighted_pos.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn rebuild_source(&mut self, cx: &mut Context<Self>) {
@@ -1098,9 +1171,14 @@ fn artist_track_row(
     let global_ix = group.global_indices[t_ix];
     let track_id = track.base.id;
     let is_current = Some(track_id) == view.current_track_id;
+    let is_highlighted = view.highlighted_pos == Some((g_ix, t_ix));
     let is_playing = view.is_playing;
     let has_credits = group.has_credits;
     let track_for_queue = view.tracks_all[global_ix].clone();
+    let track_for_hover = track_for_queue.clone();
+    let artist_for_hover =
+        grouped_row_artist(&track.credit, &group.artist, &view.scope, &view.title);
+    let list_id = cx.entity_id();
 
     let leading = if is_current {
         let icon = if is_playing {
@@ -1156,6 +1234,9 @@ fn artist_track_row(
         .border_b(px(1.))
         .border_color(p.border)
         .when(is_current, |s| crate::track_list::current_row(s, cx))
+        .when(is_highlighted, |s| {
+            crate::track_list::highlighted_row(s, is_current, cx)
+        })
         .when(current_title_color.is_none(), |s| {
             s.hover(|s| s.bg(p.list_hover))
         })
@@ -1195,6 +1276,18 @@ fn artist_track_row(
         .child(track_duration(cx, track.base.duration.clone()))
         .child(add_to_queue_button(track_for_queue, 26., 16., &p.buttons))
         .id(ElementId::Integer(track_id as u64))
+        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+            if *hovered && this.highlighted_pos.take().is_some() {
+                cx.notify();
+            }
+            crate::track_spectrum::on_row_hover(
+                *hovered,
+                list_id,
+                &track_for_hover,
+                artist_for_hover.clone(),
+                cx,
+            );
+        }))
         .on_click(cx.listener(move |this, _, window, cx| {
             crate::track_list::play_replacing_queue(
                 this.tracks_all.clone(),
@@ -1342,4 +1435,22 @@ fn page_header_static(name: SharedString) -> gpui::Div {
             .font_weight(FontWeight::SEMIBOLD)
             .child(name),
     )
+}
+
+fn grouped_row_artist(
+    credit: &SharedString,
+    group_artist: &Option<(i64, SharedString)>,
+    scope: &Scope,
+    page_title: &SharedString,
+) -> SharedString {
+    if !credit.is_empty() {
+        return credit.clone();
+    }
+    if let Some((_, name)) = group_artist {
+        return name.clone();
+    }
+    match scope {
+        Scope::Artist { .. } => page_title.clone(),
+        Scope::Genre { .. } => SharedString::default(),
+    }
 }

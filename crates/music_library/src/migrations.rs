@@ -585,4 +585,20 @@ pub const MIGRATIONS: &[(i32, &str)] = &[
             WHERE source_id IS NOT NULL AND remote_id IS NOT NULL;
         "#,
     ),
+    (
+        20,
+        r#"
+        CREATE TABLE track_spectrograms (
+            item_id     INTEGER PRIMARY KEY REFERENCES media_items(id) ON DELETE CASCADE,
+            version     INTEGER NOT NULL,
+            file_mtime  INTEGER NOT NULL,
+            file_size   INTEGER NOT NULL,
+            slices      INTEGER NOT NULL,
+            bands       INTEGER NOT NULL,
+            duration_ms INTEGER NOT NULL,
+            sample_rate INTEGER NOT NULL,
+            data        BLOB    NOT NULL
+        );
+        "#,
+    ),
 ];
