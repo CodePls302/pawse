@@ -120,6 +120,7 @@ impl ServerClient for YouTubeMusic {
         let fetched = map_bounded(&listed, SYNC_WORKERS, |playlist| {
             match self.0.playlist_tracks(&playlist.id) {
                 Ok(tracks) => Ok(Some(RemotePlaylist {
+                    id: playlist.id.clone(),
                     name: playlist.title.clone(),
                     keys: tracks.into_iter().map(|track| track.video_id).collect(),
                 })),
@@ -131,6 +132,16 @@ impl ServerClient for YouTubeMusic {
             }
         })?;
         Ok(fetched.into_iter().flatten().collect())
+    }
+
+    fn playlist_tracks(&self, playlist_id: &str) -> Result<Vec<String>, RemoteError> {
+        Ok(self
+            .0
+            .playlist_tracks(playlist_id)
+            .map_err(error)?
+            .into_iter()
+            .map(|track| track.video_id)
+            .collect())
     }
 }
 

@@ -219,6 +219,7 @@ pub enum RemoteError {
     NotFound(String),
     NotSynced,
     Syncing,
+    Unsupported,
     Other(String),
 }
 
@@ -228,15 +229,18 @@ impl From<music_library::LibraryError> for RemoteError {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PlaylistScope {
     #[default]
+    #[serde(alias = "own")]
     Mine,
     All,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemotePlaylist {
+    pub id: String,
     pub name: String,
     pub keys: Vec<String>,
 }
@@ -271,7 +275,10 @@ pub trait ServerClient: Send + Sync {
         Err(unsupported())
     }
     fn playlists(&self, _scope: PlaylistScope) -> Result<Vec<RemotePlaylist>, RemoteError> {
-        Err(unsupported())
+        Err(RemoteError::Unsupported)
+    }
+    fn playlist_tracks(&self, _playlist_id: &str) -> Result<Vec<String>, RemoteError> {
+        Err(RemoteError::Unsupported)
     }
     fn lyrics(&self, _key: &str) -> Result<Option<lyrics::Lyrics>, RemoteError> {
         Ok(None)
@@ -286,7 +293,7 @@ pub trait ServerClient: Send + Sync {
 }
 
 fn unsupported() -> RemoteError {
-    RemoteError::Other("not supported by this server".into())
+    RemoteError::Unsupported
 }
 
 const UNKNOWN_ALBUM: &str = "[unknown album]";

@@ -92,6 +92,7 @@ pub static KO: Strings = lang! {
     server_fill_fields: "주소와 사용자 이름을 입력하세요",
     server_not_synced: "서버가 아직 동기화되지 않았습니다",
     server_still_syncing: "서버를 아직 동기화하는 중입니다. 완료된 후 다시 시도하세요",
+    server_unsupported: "이 서버에서 지원하지 않습니다",
     torrents: "토렌트",
     torrents_desc: "첫 동기화는 시간이 걸릴 수 있습니다. 피어를 찾고 모든 파일의 태그를 읽어야 합니다.",
     torrent_magnet: "마그넷 링크",

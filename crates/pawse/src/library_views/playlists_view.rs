@@ -1,11 +1,13 @@
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AppContext, Context, ElementId, Entity, EventEmitter, FontWeight, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString, Size,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px, size, svg,
+    AppContext, Context, ElementId, Entity, EventEmitter, FontWeight, Hsla, Image,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
+    Size, StatefulInteractiveElement, Styled, Subscription, Window, div, px, size, svg,
 };
 use gpui_component::{
     Icon, Selectable, Sizable, VirtualListScrollHandle,
@@ -17,17 +19,25 @@ use gpui_component::{
     v_flex, v_virtual_list,
 };
 use nucleo_matcher::{Config, Matcher};
-use ui_resources::i18n::playlist_import_strings;
+use ui_components::cover_thumb::cover_mosaic;
+use ui_components::tooltip::NativeTooltip;
+use ui_resources::i18n::{playlist_features_strings, playlist_import_strings};
 
+use crate::cover_art_cache::CoverArtCache;
 use crate::fuzzy::fuzzy_sorted;
-use crate::library_service::LibraryEvent;
+use crate::library_service::{LibraryEvent, LibraryService};
+use crate::library_views::playlist_context_menu::{
+    PlaylistMenu, group_header_context_menu, playlist_context_menu,
+};
+use crate::library_views::playlist_edit_dialog::{
+    open_create_group_dialog, open_edit_playlist_dialog,
+};
 use crate::library_views::playlist_import::{self, PlaylistImport};
 use crate::localization::tr;
 use crate::services::Services;
 use crate::settings_store::SettingsStore;
 use crate::theme_colors::Colors;
 use crate::track_list::LIKE_ROW_GROUP;
-use ui_components::tooltip::NativeTooltip;
 
 #[derive(Clone, Debug)]
 pub struct PlaylistSelectedEvent {
@@ -37,56 +47,94 @@ pub struct PlaylistSelectedEvent {
 #[derive(Clone, Debug)]
 pub struct AllTracksSelectedEvent;
 
+#[derive(Clone, Copy)]
 enum PlaylistItem {
     NewPlaylist,
     AllTracks,
     Gap,
-    Playlist(usize),
+    GroupHeader(usize),
+    Playlist { row_ix: usize, indented: bool },
 }
 
 struct PlaylistRowData {
-    id: i64,
+    summary: music_library::PlaylistSummary,
     name: SharedString,
     count_label: SharedString,
-    folder: Option<SharedString>,
+    subtitle: Option<SharedString>,
+    custom_cover: Option<Arc<Image>>,
+    auto_covers: Vec<Arc<Image>>,
 }
 
 impl PlaylistRowData {
-    fn new(summary: &music_library::PlaylistSummary) -> Self {
+    fn new(
+        summary: &music_library::PlaylistSummary,
+        cover_ids: &HashMap<i64, Vec<i64>>,
+        cache: &mut CoverArtCache,
+        library: &LibraryService,
+    ) -> Self {
+        let custom_cover = summary
+            .cover_art_id
+            .and_then(|id| cache.get_small(Some(id), library));
+        let auto_covers = cover_ids
+            .get(&summary.id)
+            .into_iter()
+            .flat_map(|ids| ids.iter())
+            .filter_map(|&id| cache.get_small(Some(id), library))
+            .collect();
+        let subtitle = summary.file_path.as_deref().map(|path| {
+            Path::new(path)
+                .parent()
+                .and_then(Path::file_name)
+                .map(|name| SharedString::from(name.to_string_lossy().into_owned()))
+                .unwrap_or_default()
+        });
         Self {
-            id: summary.id,
+            summary: summary.clone(),
             name: summary.name.clone().into(),
             count_label: tr().n_tracks(summary.track_count).into(),
-            folder: summary.file_path.as_deref().map(|path| {
-                Path::new(path)
-                    .parent()
-                    .and_then(Path::file_name)
-                    .map(|name| SharedString::from(name.to_string_lossy().into_owned()))
-                    .unwrap_or_default()
-            }),
+            subtitle,
+            custom_cover,
+            auto_covers,
         }
     }
 }
 
+struct GroupRowData {
+    group: music_library::PlaylistGroup,
+    name: SharedString,
+    count_label: SharedString,
+    collapsed: bool,
+}
+
+#[derive(Clone, Copy)]
 struct PlaylistRowParams {
     border: Hsla,
     list_hover: Hsla,
     muted_fg: Hsla,
-    danger_fg: Hsla,
+    foreground: Hsla,
+    placeholder_bg: Hsla,
     icon_btn_hover: Hsla,
 }
 
 const PLAYLISTS_GAP: f32 = 12.;
-const PLAYLIST_ROW_HEIGHT: f32 = 48.;
+const HEADER_ROW_HEIGHT: f32 = 48.;
+const GROUP_HEADER_HEIGHT: f32 = 38.;
+const PLAYLIST_ROW_HEIGHT: f32 = 56.;
+const COVER_SIZE: f32 = 40.;
 const ROW_ACTION_SIZE: f32 = 28.;
 const ACTIONS_HEIGHT: f32 = 40.;
 const ACTIONS_PADDING: f32 = 8.;
+const GROUP_INDENT: f32 = 20.;
 
 pub struct PlaylistsView {
     playlists_all: Vec<music_library::PlaylistSummary>,
+    groups_all: Vec<music_library::PlaylistGroup>,
+    cover_ids: HashMap<i64, Vec<i64>>,
+    collapsed_groups: HashSet<i64>,
     all_tracks_count: i64,
     all_tracks_count_label: SharedString,
     row_data: Vec<PlaylistRowData>,
+    group_rows: Vec<GroupRowData>,
     items: Vec<PlaylistItem>,
     filter: String,
     matcher: Matcher,
@@ -94,16 +142,12 @@ pub struct PlaylistsView {
     create_has_text: bool,
     create_input: Entity<InputState>,
     pending_delete_id: Option<i64>,
-    renaming_id: Option<i64>,
-    rename_has_text: bool,
-    rename_input: Entity<InputState>,
     item_sizes: Rc<Vec<Size<Pixels>>>,
     scroll_handle: VirtualListScrollHandle,
     folder_playlists: bool,
     import: Entity<PlaylistImport>,
     _subscription: Subscription,
     _create_subscription: Subscription,
-    _rename_subscription: Subscription,
     _settings_observer: Subscription,
 }
 
@@ -132,103 +176,104 @@ impl PlaylistsView {
             },
         );
 
-        let rename_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(tr().playlist_name.clone()));
-
-        let rename_subscription = cx.subscribe(
-            &rename_input,
-            |this, input, event: &InputEvent, cx| match event {
-                InputEvent::PressEnter { .. } => this.commit_rename(cx),
-                InputEvent::Change => {
-                    let has_text = !input.read(cx).value().trim().is_empty();
-                    if this.rename_has_text != has_text {
-                        this.rename_has_text = has_text;
-                        cx.notify();
-                    }
-                }
-                InputEvent::Blur if this.rename_is_noop(cx) => this.cancel_rename(cx),
-                _ => {}
-            },
-        );
-
-        let playlists_all = cx.global::<Services>().library.playlists();
-        let all_tracks_count = cx.global::<Services>().library.track_count();
+        let (playlists_all, groups_all, cover_ids, all_tracks_count) = {
+            let library = &cx.global::<Services>().library;
+            (
+                library.playlists(),
+                library.playlist_groups(),
+                library.playlist_cover_ids(),
+                library.track_count(),
+            )
+        };
         let all_tracks_count_label: SharedString = tr().n_tracks(all_tracks_count).into();
-        let row_data: Vec<PlaylistRowData> =
-            playlists_all.iter().map(PlaylistRowData::new).collect();
-        let (items, item_sizes) = Self::build_items(row_data.len(), all_tracks_count > 0);
+
+        let (folder_playlists, collapsed_groups) = {
+            let store = cx.global::<SettingsStore>();
+            (
+                store.folder_playlists(),
+                store
+                    .collapsed_playlist_groups()
+                    .iter()
+                    .copied()
+                    .collect::<HashSet<_>>(),
+            )
+        };
 
         let subscription = cx.subscribe(&library_event_bus, |this, _, event: &LibraryEvent, cx| {
             let refresh = matches!(
                 event,
-                LibraryEvent::PlaylistsChanged | LibraryEvent::CatalogChanged
+                LibraryEvent::PlaylistsChanged
+                    | LibraryEvent::PlaylistTracksChanged { .. }
+                    | LibraryEvent::CatalogChanged
             );
             if refresh {
-                let services = cx.global::<Services>();
-                this.playlists_all = services.library.playlists();
-                this.all_tracks_count = services.library.track_count();
-                this.all_tracks_count_label = tr().n_tracks(this.all_tracks_count).into();
-                if let Some(id) = this.renaming_id
-                    && !this.playlists_all.iter().any(|p| p.id == id)
-                {
-                    this.renaming_id = None;
-                }
-                this.recompute_visible();
-                cx.notify();
+                this.reload_from_library(cx);
             }
         });
 
         let settings_observer = cx.observe_global::<SettingsStore>(|this: &mut Self, cx| {
-            let folder_playlists = cx.global::<SettingsStore>().folder_playlists();
+            let store = cx.global::<SettingsStore>();
+            let folder_playlists = store.folder_playlists();
+            let collapsed: HashSet<i64> =
+                store.collapsed_playlist_groups().iter().copied().collect();
+            let mut changed = false;
             if this.folder_playlists != folder_playlists {
                 this.folder_playlists = folder_playlists;
+                changed = true;
+            }
+            if this.collapsed_groups != collapsed {
+                this.collapsed_groups = collapsed;
+                this.recompute_visible(cx);
+                changed = true;
+            }
+            if changed {
                 cx.notify();
             }
         });
-        let folder_playlists = cx.global::<SettingsStore>().folder_playlists();
         let import = cx.new(PlaylistImport::new);
 
-        Self {
+        let mut this = Self {
             playlists_all,
+            groups_all,
+            cover_ids,
+            collapsed_groups,
             all_tracks_count,
             all_tracks_count_label,
-            row_data,
-            items,
+            row_data: Vec::new(),
+            group_rows: Vec::new(),
+            items: Vec::new(),
             filter: String::new(),
             matcher: Matcher::new(Config::DEFAULT),
             creating: false,
             create_has_text: false,
             create_input,
             pending_delete_id: None,
-            renaming_id: None,
-            rename_has_text: false,
-            rename_input,
-            item_sizes: Rc::new(item_sizes),
+            item_sizes: Rc::new(Vec::new()),
             scroll_handle: VirtualListScrollHandle::new(),
             folder_playlists,
             import,
             _subscription: subscription,
             _create_subscription: create_subscription,
-            _rename_subscription: rename_subscription,
             _settings_observer: settings_observer,
-        }
+        };
+        this.recompute_visible(cx);
+        this
     }
 
-    fn build_items(count: usize, all_tracks: bool) -> (Vec<PlaylistItem>, Vec<Size<Pixels>>) {
-        let header = size(px(0.), px(PLAYLIST_ROW_HEIGHT));
-        let mut items = vec![PlaylistItem::NewPlaylist];
-        let mut sizes = vec![header];
-        if all_tracks {
-            items.push(PlaylistItem::AllTracks);
-            sizes.push(header);
+    fn reload_from_library(&mut self, cx: &mut Context<Self>) {
+        let library = cx.global::<Services>().library.clone();
+        self.playlists_all = library.playlists();
+        self.groups_all = library.playlist_groups();
+        self.cover_ids = library.playlist_cover_ids();
+        self.all_tracks_count = library.track_count();
+        self.all_tracks_count_label = tr().n_tracks(self.all_tracks_count).into();
+        if let Some(id) = self.pending_delete_id
+            && !self.playlists_all.iter().any(|p| p.id == id)
+        {
+            self.pending_delete_id = None;
         }
-        items.push(PlaylistItem::Gap);
-        sizes.push(size(px(0.), px(PLAYLISTS_GAP)));
-        for ix in 0..count {
-            items.push(PlaylistItem::Playlist(ix));
-            sizes.push(size(px(0.), px(PLAYLIST_ROW_HEIGHT + 1.)));
-        }
-        (items, sizes)
+        self.recompute_visible(cx);
+        cx.notify();
     }
 
     pub fn set_filter(&mut self, query: &str, cx: &mut Context<Self>) {
@@ -237,21 +282,106 @@ impl PlaylistsView {
             return;
         }
         self.filter = trimmed;
-        self.recompute_visible();
+        self.recompute_visible(cx);
         self.scroll_handle
             .scroll_to_item(0, gpui::ScrollStrategy::Top);
         cx.notify();
     }
 
-    fn recompute_visible(&mut self) {
+    fn recompute_visible(&mut self, cx: &mut Context<Self>) {
+        let services = cx.global::<Services>();
+        let library = services.library.clone();
+        let mut cache = services.cover_art_cache.borrow_mut();
+
+        let header = size(px(0.), px(HEADER_ROW_HEIGHT));
+        let mut items = vec![PlaylistItem::NewPlaylist];
+        let mut sizes = vec![header];
+        if self.all_tracks_count > 0 {
+            items.push(PlaylistItem::AllTracks);
+            sizes.push(header);
+        }
+        items.push(PlaylistItem::Gap);
+        sizes.push(size(px(0.), px(PLAYLISTS_GAP)));
+
+        self.group_rows.clear();
+
         if self.filter.is_empty() {
             self.row_data = self
                 .playlists_all
                 .iter()
-                .map(PlaylistRowData::new)
+                .map(|p| PlaylistRowData::new(p, &self.cover_ids, &mut cache, &library))
                 .collect();
+
+            let known_groups: HashSet<i64> = self.groups_all.iter().map(|g| g.id).collect();
+
+            // 1. Pinned playlists always appear at the top (omitted from groups so they never duplicate).
+            for (row_ix, row) in self.row_data.iter().enumerate() {
+                if row.summary.pinned {
+                    items.push(PlaylistItem::Playlist {
+                        row_ix,
+                        indented: false,
+                    });
+                    sizes.push(size(px(0.), px(PLAYLIST_ROW_HEIGHT + 1.)));
+                }
+            }
+
+            // 2. Playlist groups and their non-pinned members.
+            for group in &self.groups_all {
+                let members: Vec<usize> = self
+                    .row_data
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| {
+                        !row.summary.pinned && row.summary.group_id == Some(group.id)
+                    })
+                    .map(|(ix, _)| ix)
+                    .collect();
+                let collapsed = self.collapsed_groups.contains(&group.id);
+                let group_ix = self.group_rows.len();
+                self.group_rows.push(GroupRowData {
+                    group: group.clone(),
+                    name: group.name.clone().into(),
+                    count_label: format!("{}", members.len()).into(),
+                    collapsed,
+                });
+                items.push(PlaylistItem::GroupHeader(group_ix));
+                sizes.push(size(px(0.), px(GROUP_HEADER_HEIGHT + 1.)));
+                if !collapsed {
+                    for row_ix in members {
+                        items.push(PlaylistItem::Playlist {
+                            row_ix,
+                            indented: true,
+                        });
+                        sizes.push(size(px(0.), px(PLAYLIST_ROW_HEIGHT + 1.)));
+                    }
+                }
+            }
+
+            // 3. Ungrouped non-pinned playlists.
+            for (row_ix, row) in self.row_data.iter().enumerate() {
+                if !row.summary.pinned
+                    && row
+                        .summary
+                        .group_id
+                        .is_none_or(|gid| !known_groups.contains(&gid))
+                {
+                    items.push(PlaylistItem::Playlist {
+                        row_ix,
+                        indented: false,
+                    });
+                    sizes.push(size(px(0.), px(PLAYLIST_ROW_HEIGHT + 1.)));
+                }
+            }
         } else {
-            let indices = fuzzy_sorted(
+            let matching_groups: HashSet<i64> = fuzzy_sorted(
+                &mut self.matcher,
+                &self.filter,
+                self.groups_all.iter().map(|g| (g.id, g.name.as_str())),
+            )
+            .into_iter()
+            .collect();
+
+            let mut matched_indices = fuzzy_sorted(
                 &mut self.matcher,
                 &self.filter,
                 self.playlists_all
@@ -259,14 +389,57 @@ impl PlaylistsView {
                     .enumerate()
                     .map(|(ix, p)| (ix, p.name.as_str())),
             );
-            self.row_data = indices
+            if !matching_groups.is_empty() {
+                let mut seen: HashSet<usize> = matched_indices.iter().copied().collect();
+                for (ix, playlist) in self.playlists_all.iter().enumerate() {
+                    if let Some(gid) = playlist.group_id
+                        && matching_groups.contains(&gid)
+                        && seen.insert(ix)
+                    {
+                        matched_indices.push(ix);
+                    }
+                }
+            }
+            self.row_data = matched_indices
                 .into_iter()
-                .map(|ix| PlaylistRowData::new(&self.playlists_all[ix]))
+                .map(|ix| {
+                    PlaylistRowData::new(
+                        &self.playlists_all[ix],
+                        &self.cover_ids,
+                        &mut cache,
+                        &library,
+                    )
+                })
                 .collect();
+
+            for row_ix in 0..self.row_data.len() {
+                items.push(PlaylistItem::Playlist {
+                    row_ix,
+                    indented: false,
+                });
+                sizes.push(size(px(0.), px(PLAYLIST_ROW_HEIGHT + 1.)));
+            }
         }
-        let (items, sizes) = Self::build_items(self.row_data.len(), self.all_tracks_count > 0);
+
         self.items = items;
         self.item_sizes = Rc::new(sizes);
+    }
+
+    fn toggle_group_collapsed(&mut self, group_id: i64, cx: &mut Context<Self>) {
+        let collapsed = !self.collapsed_groups.contains(&group_id);
+        if collapsed {
+            self.collapsed_groups.insert(group_id);
+        } else {
+            self.collapsed_groups.remove(&group_id);
+        }
+        if let Err(e) = cx
+            .global_mut::<SettingsStore>()
+            .set_playlist_group_collapsed(group_id, collapsed)
+        {
+            crate::settings_store::notify_save_error(cx, e);
+        }
+        self.recompute_visible(cx);
+        cx.notify();
     }
 
     fn start_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -311,59 +484,6 @@ impl PlaylistsView {
         self.folder_playlists = enabled;
         cx.notify();
     }
-
-    fn start_rename(&mut self, playlist_id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(name) = self
-            .playlists_all
-            .iter()
-            .find(|p| p.id == playlist_id)
-            .map(|p| p.name.clone())
-        else {
-            return;
-        };
-        self.pending_delete_id = None;
-        self.renaming_id = Some(playlist_id);
-        self.rename_has_text = !name.trim().is_empty();
-        self.rename_input.update(cx, |s, cx| {
-            s.set_value(name, window, cx);
-            s.focus(window, cx);
-        });
-        cx.notify();
-    }
-
-    fn cancel_rename(&mut self, cx: &mut Context<Self>) {
-        if self.renaming_id.take().is_some() {
-            cx.notify();
-        }
-    }
-
-    fn rename_is_noop(&self, cx: &Context<Self>) -> bool {
-        let Some(id) = self.renaming_id else {
-            return false;
-        };
-        let value = self.rename_input.read(cx).value();
-        let value = value.trim();
-        value.is_empty()
-            || self
-                .playlists_all
-                .iter()
-                .any(|p| p.id == id && p.name == value)
-    }
-
-    fn commit_rename(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.renaming_id else {
-            return;
-        };
-        let name = self.rename_input.read(cx).value().trim().to_string();
-        if name.is_empty() {
-            return;
-        }
-        if !self.rename_is_noop(cx) {
-            cx.global::<Services>().library.rename_playlist(id, &name);
-        }
-        self.renaming_id = None;
-        cx.notify();
-    }
 }
 
 impl EventEmitter<PlaylistSelectedEvent> for PlaylistsView {}
@@ -375,18 +495,27 @@ impl Render for PlaylistsView {
             border: Colors::border(cx),
             list_hover: Colors::list_hover(cx),
             muted_fg: Colors::muted_foreground(cx),
-            danger_fg: Colors::foreground(cx),
+            foreground: Colors::foreground(cx),
+            placeholder_bg: Colors::secondary(cx),
             icon_btn_hover: Colors::accent(cx),
         };
         let actions = actions_row(self.folder_playlists, cx);
 
-        if self.row_data.is_empty() {
-            let show_empty_state = self.playlists_all.is_empty() && !self.creating;
+        let has_list_rows = self.items.iter().any(|item| {
+            matches!(
+                item,
+                PlaylistItem::GroupHeader(_) | PlaylistItem::Playlist { .. }
+            )
+        });
+
+        if !has_list_rows {
+            let show_empty_state =
+                self.playlists_all.is_empty() && self.groups_all.is_empty() && !self.creating;
             let new_row = (!show_empty_state).then(|| new_playlist_row(self, &params, cx));
             let all_tracks = (self.all_tracks_count > 0).then(|| all_tracks_row(self, &params, cx));
             let body = if show_empty_state {
                 empty_state(params.muted_fg, cx).into_any_element()
-            } else if self.playlists_all.is_empty() {
+            } else if self.playlists_all.is_empty() && self.groups_all.is_empty() {
                 div().into_any_element()
             } else {
                 div()
@@ -425,8 +554,11 @@ impl Render for PlaylistsView {
                                     PlaylistItem::Gap => {
                                         div().w_full().h(px(PLAYLISTS_GAP)).into_any_element()
                                     }
-                                    PlaylistItem::Playlist(row_ix) => {
-                                        playlist_row(view, row_ix, &params, cx)
+                                    PlaylistItem::GroupHeader(group_ix) => {
+                                        group_header_row(view, group_ix, &params, cx)
+                                    }
+                                    PlaylistItem::Playlist { row_ix, indented } => {
+                                        playlist_row(view, row_ix, indented, &params, cx)
                                     }
                                 })
                                 .collect::<Vec<_>>()
@@ -442,6 +574,7 @@ impl Render for PlaylistsView {
 
 fn actions_row(folder_playlists: bool, cx: &mut Context<PlaylistsView>) -> gpui::AnyElement {
     let strings = playlist_import_strings();
+    let feature_strings = playlist_features_strings();
     let folder_tooltip = if folder_playlists {
         strings.folder_hide.clone()
     } else {
@@ -455,6 +588,16 @@ fn actions_row(folder_playlists: bool, cx: &mut Context<PlaylistsView>) -> gpui:
         .gap_1()
         .items_center()
         .justify_end()
+        .child(
+            Button::new("playlists-new-group")
+                .ghost()
+                .rounded_full()
+                .icon(Icon::default().path("icons/folder.svg"))
+                .tooltip(feature_strings.new_group_tooltip.clone())
+                .on_click(|_, window, cx| {
+                    open_create_group_dialog(None, window, cx);
+                }),
+        )
         .child(
             Button::new("playlists-folder-files")
                 .ghost()
@@ -495,7 +638,7 @@ fn new_playlist_row(
     let row = h_flex()
         .id("playlists-new")
         .w_full()
-        .h(px(PLAYLIST_ROW_HEIGHT))
+        .h(px(HEADER_ROW_HEIGHT))
         .flex_shrink_0()
         .px_4()
         .gap_3()
@@ -562,72 +705,6 @@ fn new_playlist_row(
                 .child(tr().new_playlist.clone()),
         )
         .on_click(cx.listener(|this, _, window, cx| this.start_create(window, cx)))
-        .into_any_element()
-}
-
-fn renaming_row(
-    view: &PlaylistsView,
-    playlist_id: i64,
-    p: &PlaylistRowParams,
-    cx: &mut Context<PlaylistsView>,
-) -> gpui::AnyElement {
-    h_flex()
-        .id(ElementId::NamedInteger(
-            "pl-renaming".into(),
-            playlist_id as u64,
-        ))
-        .w_full()
-        .h(px(PLAYLIST_ROW_HEIGHT))
-        .px_4()
-        .gap_3()
-        .items_center()
-        .border_b(px(1.))
-        .border_color(p.border)
-        .on_action(cx.listener(|this, _: &input::Escape, _, cx| this.cancel_rename(cx)))
-        .child(
-            svg()
-                .path("icons/s1-playlists.svg")
-                .size(px(20.))
-                .text_color(p.danger_fg),
-        )
-        .child(
-            div().flex_1().child(
-                Input::new(&view.rename_input)
-                    .small()
-                    .appearance(false)
-                    .cleanable(false),
-            ),
-        )
-        .child(
-            h_flex()
-                .gap_1()
-                .child(
-                    create_row_button(
-                        "pl-rename-confirm",
-                        "icons/check.svg",
-                        tr().rename.clone(),
-                        if view.rename_has_text {
-                            Colors::primary(cx)
-                        } else {
-                            p.muted_fg.opacity(0.5)
-                        },
-                        p.icon_btn_hover,
-                        view.rename_has_text,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.commit_rename(cx))),
-                )
-                .child(
-                    create_row_button(
-                        "pl-rename-cancel",
-                        "icons/s1-x.svg",
-                        tr().cancel.clone(),
-                        p.muted_fg,
-                        p.icon_btn_hover,
-                        true,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel_rename(cx))),
-                ),
-        )
         .into_any_element()
 }
 
@@ -699,7 +776,7 @@ fn all_tracks_row(
 ) -> gpui::AnyElement {
     h_flex()
         .w_full()
-        .h(px(PLAYLIST_ROW_HEIGHT))
+        .h(px(HEADER_ROW_HEIGHT))
         .flex_shrink_0()
         .px_4()
         .gap_3()
@@ -712,7 +789,7 @@ fn all_tracks_row(
             svg()
                 .path("icons/placeholder-notes.svg")
                 .size(px(20.))
-                .text_color(p.danger_fg),
+                .text_color(p.foreground),
         )
         .child(
             div()
@@ -735,52 +812,155 @@ fn all_tracks_row(
         .into_any_element()
 }
 
+fn group_header_row(
+    view: &PlaylistsView,
+    group_ix: usize,
+    p: &PlaylistRowParams,
+    cx: &mut Context<PlaylistsView>,
+) -> gpui::AnyElement {
+    let row = &view.group_rows[group_ix];
+    let group_id = row.group.id;
+    let chevron = if row.collapsed {
+        "icons/s1-arrow-right.svg"
+    } else {
+        "icons/chevron-down.svg"
+    };
+    let el = h_flex()
+        .id(ElementId::NamedInteger("pl-group".into(), group_id as u64))
+        .w_full()
+        .h(px(GROUP_HEADER_HEIGHT))
+        .px_4()
+        .gap_2()
+        .items_center()
+        .border_b(px(1.))
+        .border_color(p.border)
+        .cursor_pointer()
+        .hover(|s| s.bg(p.list_hover))
+        .child(
+            svg()
+                .path(chevron)
+                .size(px(14.))
+                .flex_shrink_0()
+                .text_color(p.muted_fg),
+        )
+        .child(
+            svg()
+                .path("icons/folder.svg")
+                .size(px(16.))
+                .flex_shrink_0()
+                .text_color(p.muted_fg),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(row.name.clone()),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(p.muted_fg)
+                .child(row.count_label.clone()),
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.toggle_group_collapsed(group_id, cx);
+        }));
+    group_header_context_menu(el, row.group.clone()).into_any_element()
+}
+
 fn playlist_row(
     view: &mut PlaylistsView,
     row_ix: usize,
+    indented: bool,
     p: &PlaylistRowParams,
     cx: &mut Context<PlaylistsView>,
 ) -> gpui::AnyElement {
     let row = &view.row_data[row_ix];
-    let playlist_id = row.id;
+    let playlist_id = row.summary.id;
     let count_label = row.count_label.clone();
     let pending_delete = view.pending_delete_id == Some(playlist_id);
-    let folder = row.folder.clone();
-    let file_backed = folder.is_some();
-    let name: gpui::AnyElement = match folder {
+    let file_backed = row.summary.file_path.is_some();
+    let pinned = row.summary.pinned;
+    let subtitle = row.subtitle.clone();
+    let summary_for_edit = row.summary.clone();
+    let covers_for_edit = row.auto_covers.clone();
+    let menu = PlaylistMenu {
+        summary: row.summary.clone(),
+        auto_covers: row.auto_covers.clone(),
+    };
+
+    let cover = cover_mosaic(
+        row.custom_cover.as_ref(),
+        &row.auto_covers,
+        COVER_SIZE,
+        1.5,
+        6.,
+        3.,
+        p.placeholder_bg,
+        p.muted_fg,
+    );
+
+    let title_line = h_flex()
+        .gap_1p5()
+        .items_center()
+        .min_w(px(0.))
+        .child(
+            div()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(row.name.clone()),
+        )
+        .when(pinned, |line| {
+            line.child(
+                svg()
+                    .path("icons/s1-pin.svg")
+                    .size(px(12.))
+                    .flex_shrink_0()
+                    .text_color(p.muted_fg),
+            )
+        });
+
+    let name: gpui::AnyElement = match subtitle {
         Some(folder) => v_flex()
             .flex_1()
             .min_w(px(0.))
+            .child(title_line)
             .child(
-                div()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(row.name.clone()),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(p.muted_fg)
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(folder),
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        svg()
+                            .path("icons/folder-playlist.svg")
+                            .size(px(11.))
+                            .flex_shrink_0()
+                            .text_color(p.muted_fg),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(p.muted_fg)
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(folder),
+                    ),
             )
             .into_any_element(),
         None => div()
             .flex_1()
-            .overflow_hidden()
-            .text_ellipsis()
-            .child(row.name.clone())
+            .min_w(px(0.))
+            .child(title_line)
             .into_any_element(),
     };
 
-    if view.renaming_id == Some(playlist_id) {
-        return renaming_row(view, playlist_id, p, cx);
-    }
-
+    let edit_tooltip = playlist_features_strings().edit_name_and_cover.clone();
     let pencil_button = div()
         .id(ElementId::NamedInteger(
-            "pl-rename".into(),
+            "pl-edit".into(),
             playlist_id as u64,
         ))
         .size(px(ROW_ACTION_SIZE))
@@ -792,16 +972,21 @@ fn playlist_row(
         .opacity(0.)
         .group_hover(LIKE_ROW_GROUP, |s| s.opacity(1.))
         .hover(|s| s.bg(p.icon_btn_hover))
-        .tooltip(|window, cx| Tooltip::new(tr().rename.clone()).build(window, cx))
+        .tooltip(move |window, cx| Tooltip::new(edit_tooltip.clone()).build(window, cx))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.start_rename(playlist_id, window, cx);
-        }))
+        .on_click(move |_, window, cx| {
+            open_edit_playlist_dialog(
+                summary_for_edit.clone(),
+                covers_for_edit.clone(),
+                window,
+                cx,
+            );
+        })
         .child(
             svg()
                 .path("icons/s1-pencil.svg")
                 .size(px(15.))
-                .text_color(p.danger_fg),
+                .text_color(p.foreground),
         );
 
     let trash_button = div()
@@ -828,29 +1013,22 @@ fn playlist_row(
             svg()
                 .path("icons/s1-trash.svg")
                 .size(px(15.))
-                .text_color(p.danger_fg),
+                .text_color(p.foreground),
         );
 
-    h_flex()
+    let left_pad = if indented { 16. + GROUP_INDENT } else { 16. };
+    let row_el = h_flex()
         .group(LIKE_ROW_GROUP)
         .w_full()
         .h(px(PLAYLIST_ROW_HEIGHT))
-        .px_4()
+        .pl(px(left_pad))
+        .pr_4()
         .gap_3()
         .items_center()
         .border_b(px(1.))
         .border_color(p.border)
         .hover(|s| s.bg(p.list_hover))
-        .child(
-            svg()
-                .path(if file_backed {
-                    "icons/folder-playlist.svg"
-                } else {
-                    "icons/s1-playlists.svg"
-                })
-                .size(px(20.))
-                .text_color(p.danger_fg),
-        )
+        .child(cover)
         .child(name)
         .child(div().text_sm().text_color(p.muted_fg).child(count_label))
         .when(pending_delete, |row| {
@@ -881,19 +1059,16 @@ fn playlist_row(
                     ),
             )
         })
-        .when(!pending_delete && !file_backed, |row| {
-            row.child(pencil_button).child(trash_button)
-        })
-        .when(file_backed, |row| {
-            row.child(div().size(px(ROW_ACTION_SIZE)))
-                .child(div().size(px(ROW_ACTION_SIZE)))
+        .when(!pending_delete, |row| {
+            let trailing = if file_backed {
+                div().size(px(ROW_ACTION_SIZE)).into_any_element()
+            } else {
+                trash_button.into_any_element()
+            };
+            row.child(pencil_button).child(trailing)
         })
         .id(ElementId::Integer(playlist_id as u64))
         .on_click(cx.listener(move |this, _, _, cx| {
-            if this.renaming_id.is_some() {
-                this.cancel_rename(cx);
-                return;
-            }
             if this.pending_delete_id.is_some() {
                 return;
             }
@@ -905,6 +1080,6 @@ fn playlist_row(
             {
                 cx.emit(PlaylistSelectedEvent { playlist });
             }
-        }))
-        .into_any_element()
+        }));
+    playlist_context_menu(row_el, menu).into_any_element()
 }

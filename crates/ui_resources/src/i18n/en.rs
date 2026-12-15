@@ -92,6 +92,7 @@ pub static EN: Strings = lang! {
     server_fill_fields: "Fill in the address and username",
     server_not_synced: "The server hasn't been synced yet",
     server_still_syncing: "The server is still syncing — try again when it's done",
+    server_unsupported: "Not supported by this server",
     torrents: "Torrents",
     torrents_desc: "The first sync can take a while: Pawse has to find peers and read the tags of every file.",
     torrent_magnet: "Magnet link",
