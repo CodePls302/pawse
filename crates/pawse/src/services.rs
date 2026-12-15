@@ -146,6 +146,13 @@ impl Services {
                     if let LibraryEvent::RemoteMoved { config } = &event {
                         crate::remote_settings::server_moved(config, cx);
                     }
+                    if let LibraryEvent::RemoteSyncFinished {
+                        key,
+                        outcome: Ok(_),
+                    } = &event
+                    {
+                        crate::remote_settings::on_remote_sync_finished(key, cx);
+                    }
                     if matches!(&event, LibraryEvent::TagsSaved) {
                         let cache = cx.global::<Services>().cover_art_cache.clone();
                         cache.borrow_mut().clear(cx);
@@ -342,6 +349,28 @@ fn notify_scan_event(event: &LibraryEvent, cx: &mut App) {
         }
         LibraryEvent::TagsSaved => {
             Notification::success(crate::localization::tr().tags_saved.clone())
+        }
+        LibraryEvent::PlaylistRefreshed { outcome, .. } => {
+            let strings = ui_resources::i18n::playlist_features_strings();
+            match outcome {
+                Ok(
+                    crate::remote_sync::PlaylistRefreshOutcome::Updated {
+                        playlist_name,
+                        track_count,
+                    }
+                    | crate::remote_sync::PlaylistRefreshOutcome::FolderSynced {
+                        playlist_name,
+                        track_count,
+                    },
+                ) => Notification::success(strings.refresh_updated(playlist_name, *track_count))
+                    .title(strings.refresh_title.clone()),
+                Ok(crate::remote_sync::PlaylistRefreshOutcome::NotFound { playlist_name }) => {
+                    Notification::warning(strings.refresh_not_found(playlist_name))
+                        .title(strings.refresh_title.clone())
+                }
+                Err(err) => Notification::error(crate::library_sources::describe_error(err))
+                    .title(strings.refresh_failed_title.clone()),
+            }
         }
         _ => return,
     };

@@ -237,12 +237,60 @@ pub fn import_stars(
     Ok((items, keys.len()))
 }
 
+fn unix_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PlaylistImport {
     pub playlists: usize,
     pub added: usize,
     pub found: usize,
     pub total: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlaylistSyncReport {
+    pub playlists_created: usize,
+    pub playlists_updated: usize,
+    pub total_tracks: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlaylistRefreshOutcome {
+    Updated {
+        playlist_name: String,
+        track_count: usize,
+    },
+    FolderSynced {
+        playlist_name: String,
+        track_count: usize,
+    },
+    NotFound {
+        playlist_name: String,
+    },
+}
+
+fn resolve_keys_in_order(items_map: &HashMap<String, i64>, keys: &[String]) -> (Vec<i64>, usize) {
+    let mut seen_keys = HashSet::new();
+    let mut seen_items = HashSet::new();
+    let mut resolved = Vec::new();
+    let mut unique_keys = 0;
+    for key in keys {
+        if !seen_keys.insert(key.as_str()) {
+            continue;
+        }
+        unique_keys += 1;
+        if let Some(&item_id) = items_map.get(key.as_str())
+            && seen_items.insert(item_id)
+        {
+            resolved.push(item_id);
+        }
+    }
+    (resolved, unique_keys)
 }
 
 pub fn import_playlists(
@@ -267,22 +315,13 @@ pub fn import_playlists(
     let found = remote
         .into_iter()
         .map(|playlist| {
-            let mut seen = HashSet::new();
-            let unique: Vec<&str> = playlist
-                .keys
-                .iter()
-                .map(String::as_str)
-                .filter(|key| seen.insert(*key))
-                .collect();
-            let found: Vec<i64> = unique
-                .iter()
-                .filter_map(|key| items.get(*key).copied())
-                .collect();
+            let (resolved, total) = resolve_keys_in_order(&items, &playlist.keys);
             FoundPlaylist {
                 name: playlist.name,
-                found: found.len(),
-                total: unique.len(),
-                items: found,
+                found: resolved.len(),
+                total,
+                items: resolved,
+                remote: (!playlist.id.is_empty()).then_some((source_id, playlist.id)),
             }
         })
         .collect();
@@ -294,16 +333,19 @@ pub struct FoundPlaylist {
     pub items: Vec<i64>,
     pub found: usize,
     pub total: usize,
+    pub remote: Option<(i64, String)>,
 }
 
 pub fn copy_into_playlists(
     repo: &dyn LibraryRepository,
     found: Vec<FoundPlaylist>,
 ) -> music_library::Result<(PlaylistImport, Vec<i64>)> {
-    let mut local: HashMap<String, i64> = HashMap::new();
+    let mut local: HashMap<String, (i64, bool)> = HashMap::new();
     for playlist in repo.playlists()? {
         if playlist.file_path.is_none() {
-            local.entry(playlist.name).or_insert(playlist.id);
+            local
+                .entry(playlist.name)
+                .or_insert((playlist.id, playlist.source_id.is_some()));
         }
     }
     let mut report = PlaylistImport::default();
@@ -315,14 +357,25 @@ pub fn copy_into_playlists(
         if playlist.items.is_empty() || name.is_empty() {
             continue;
         }
-        let (id, created) = match local.get(name) {
-            Some(&id) => (id, false),
+        let (id, created, linked) = match local.get(name) {
+            Some(&(id, linked)) => (id, false, linked),
             None => {
                 let id = repo.create_playlist(name)?;
-                local.insert(name.to_string(), id);
-                (id, true)
+                local.insert(name.to_string(), (id, playlist.remote.is_some()));
+                (id, true, false)
             }
         };
+        if !linked
+            && let Some((source_id, remote_id)) = &playlist.remote
+            && repo
+                .find_playlist_by_remote(*source_id, remote_id)?
+                .is_none()
+        {
+            repo.link_playlist_remote(id, *source_id, remote_id)?;
+            if let Some(entry) = local.get_mut(name) {
+                entry.1 = true;
+            }
+        }
         let added = repo.add_tracks_to_playlist(id, &playlist.items)?;
         report.added += added;
         if (created || added > 0) && !touched.contains(&id) {
@@ -331,6 +384,240 @@ pub fn copy_into_playlists(
     }
     report.playlists = touched.len();
     Ok((report, touched))
+}
+
+/// Sync tracked remote playlists from `source_id`, creating missing playlists,
+/// linking matching unlinked playlists by name (case-insensitive), and replacing
+/// track lists while preserving custom user metadata (name, cover, pin, group).
+pub fn sync_tracked_playlists(
+    repo: &dyn LibraryRepository,
+    source_id: i64,
+    remote: Vec<RemotePlaylist>,
+) -> music_library::Result<(PlaylistSyncReport, Vec<i64>)> {
+    let remote: Vec<RemotePlaylist> = remote
+        .into_iter()
+        .filter(|playlist| !playlist.name.trim().is_empty())
+        .collect();
+    let keys: Vec<String> = remote
+        .iter()
+        .flat_map(|playlist| playlist.keys.iter().cloned())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let items_map = repo.items_by_remote_key(source_id, &keys)?;
+
+    let mut unlinked_by_name: HashMap<String, i64> = HashMap::new();
+    for playlist in repo.playlists()? {
+        if playlist.file_path.is_none() && playlist.source_id.is_none() {
+            unlinked_by_name
+                .entry(playlist.name.trim().to_lowercase())
+                .or_insert(playlist.id);
+        }
+    }
+
+    let now_ms = unix_now_ms();
+    let mut report = PlaylistSyncReport::default();
+    let mut touched = Vec::new();
+
+    for rp in remote {
+        let name = rp.name.trim();
+        let (track_ids, _) = resolve_keys_in_order(&items_map, &rp.keys);
+        report.total_tracks += track_ids.len();
+
+        let existing = if !rp.id.is_empty() {
+            repo.find_playlist_by_remote(source_id, &rp.id)?
+        } else {
+            None
+        };
+
+        let (playlist_id, created, existing_synced) = match existing {
+            Some(summary) => (summary.id, false, summary.remote_synced_at),
+            None => {
+                let key = name.to_lowercase();
+                if let Some(id) = unlinked_by_name.remove(&key) {
+                    if !rp.id.is_empty() {
+                        repo.link_playlist_remote(id, source_id, &rp.id)?;
+                    }
+                    (id, false, None)
+                } else {
+                    if track_ids.is_empty() {
+                        continue;
+                    }
+                    let id = repo.create_playlist(name)?;
+                    if !rp.id.is_empty() {
+                        repo.link_playlist_remote(id, source_id, &rp.id)?;
+                    }
+                    (id, true, None)
+                }
+            }
+        };
+
+        let current_ids: Vec<i64> = if created {
+            Vec::new()
+        } else {
+            repo.tracks_for_playlist(playlist_id)?
+                .into_iter()
+                .map(|t| t.id)
+                .collect()
+        };
+
+        if created || current_ids != track_ids || existing_synced.is_none() {
+            repo.replace_playlist_tracks(playlist_id, &track_ids, Some(now_ms))?;
+            if created {
+                report.playlists_created += 1;
+            } else if current_ids != track_ids {
+                report.playlists_updated += 1;
+            }
+            if (created || current_ids != track_ids) && !touched.contains(&playlist_id) {
+                touched.push(playlist_id);
+            }
+        }
+    }
+
+    Ok((report, touched))
+}
+
+pub fn sync_remote_playlists(
+    repo: &dyn LibraryRepository,
+    source_id: i64,
+    config: &RemoteConfig,
+    scope: PlaylistScope,
+) -> Result<(PlaylistSyncReport, Vec<i64>), RemoteError> {
+    let remote = config.client().playlists(scope)?;
+    Ok(sync_tracked_playlists(repo, source_id, remote)?)
+}
+
+fn sync_catalog_for_refresh(
+    repo: &dyn LibraryRepository,
+    source_id: i64,
+    config: &RemoteConfig,
+) -> Result<bool, RemoteError> {
+    let mut outcome = sync_server(repo, source_id, config);
+    outcome.result?;
+    let mut changed = outcome.changed;
+    if let Some(covers) = outcome.covers.take() {
+        changed |= fetch_covers(repo, covers, &|_, _| {});
+    }
+    Ok(changed)
+}
+
+pub fn refresh_linked_playlist(
+    repo: &dyn LibraryRepository,
+    playlist_id: i64,
+    playlist_name: String,
+    source_id: i64,
+    remote_id: &str,
+    config: &RemoteConfig,
+) -> Result<(PlaylistRefreshOutcome, bool), RemoteError> {
+    let catalog_changed = sync_catalog_for_refresh(repo, source_id, config)?;
+    let client = config.client();
+    let keys = match client.playlist_tracks(remote_id) {
+        Ok(keys) => keys,
+        Err(RemoteError::Unsupported) => {
+            let all = client.playlists(PlaylistScope::All)?;
+            match all.into_iter().find(|p| p.id == remote_id) {
+                Some(found) => found.keys,
+                None => {
+                    return Ok((
+                        PlaylistRefreshOutcome::NotFound { playlist_name },
+                        catalog_changed,
+                    ));
+                }
+            }
+        }
+        Err(RemoteError::NotFound(_)) => {
+            return Ok((
+                PlaylistRefreshOutcome::NotFound { playlist_name },
+                catalog_changed,
+            ));
+        }
+        Err(e) => return Err(e),
+    };
+    let items_map = repo.items_by_remote_key(source_id, &keys)?;
+    let (track_ids, _) = resolve_keys_in_order(&items_map, &keys);
+    repo.replace_playlist_tracks(playlist_id, &track_ids, Some(unix_now_ms()))?;
+    Ok((
+        PlaylistRefreshOutcome::Updated {
+            playlist_name,
+            track_count: track_ids.len(),
+        },
+        catalog_changed,
+    ))
+}
+
+pub fn refresh_unlinked_playlist(
+    repo: &dyn LibraryRepository,
+    playlist_id: i64,
+    playlist_name: String,
+    servers: &[RemoteServer],
+) -> Result<(PlaylistRefreshOutcome, bool), RemoteError> {
+    let ids = source_ids(repo);
+    let wanted = playlist_name.trim();
+    let mut catalog_changed = false;
+    let mut any_succeeded = false;
+    let mut last_error: Option<RemoteError> = None;
+
+    for server in servers {
+        if !server.kind().imports_playlists() {
+            continue;
+        }
+        let Some(&source_id) = ids.get(&server.key()) else {
+            continue;
+        };
+        match sync_catalog_for_refresh(repo, source_id, &server.config) {
+            Ok(changed) => catalog_changed |= changed,
+            Err(e) => {
+                log::warn!("Refresh playlist: syncing {} failed: {e:?}", server.key());
+                last_error = Some(e);
+                continue;
+            }
+        }
+        let playlists = match server.config.client().playlists(PlaylistScope::All) {
+            Ok(list) => {
+                any_succeeded = true;
+                list
+            }
+            Err(e) => {
+                log::warn!(
+                    "Refresh playlist: listing playlists on {} failed: {e:?}",
+                    server.key()
+                );
+                last_error = Some(e);
+                continue;
+            }
+        };
+        if let Some(found) = playlists
+            .into_iter()
+            .find(|p| p.name.trim().eq_ignore_ascii_case(wanted))
+        {
+            if !found.id.is_empty()
+                && repo
+                    .find_playlist_by_remote(source_id, &found.id)?
+                    .is_none()
+            {
+                repo.link_playlist_remote(playlist_id, source_id, &found.id)?;
+            }
+            let items_map = repo.items_by_remote_key(source_id, &found.keys)?;
+            let (track_ids, _) = resolve_keys_in_order(&items_map, &found.keys);
+            repo.replace_playlist_tracks(playlist_id, &track_ids, Some(unix_now_ms()))?;
+            return Ok((
+                PlaylistRefreshOutcome::Updated {
+                    playlist_name,
+                    track_count: track_ids.len(),
+                },
+                catalog_changed,
+            ));
+        }
+    }
+
+    if !any_succeeded && let Some(err) = last_error {
+        return Err(err);
+    }
+
+    Ok((
+        PlaylistRefreshOutcome::NotFound { playlist_name },
+        catalog_changed,
+    ))
 }
 
 pub fn fetch_covers(
@@ -1138,5 +1425,191 @@ mod tests {
             .find(|s| s.id == source_id)
             .unwrap();
         assert!(!source.available);
+    }
+
+    #[test]
+    fn sync_tracked_playlists_links_merges_and_preserves_custom_metadata() {
+        let repo = temp_db("tracked-playlists");
+        repo.reconcile_local_sources(&[LocalFolder {
+            path: "/music".into(),
+            available: true,
+        }])
+        .unwrap();
+        scan_local(&repo, vec![local_track()]);
+        let url = stub_server();
+        let servers = vec![server(&url)];
+        let (configs, _) = reconcile(&repo, &servers);
+        let (&source_id, _) = configs.iter().next().unwrap();
+        sync(&repo, source_id, &servers[0].config).result.unwrap();
+        scan_local(&repo, vec![local_track()]);
+
+        let tracks = repo.all_tracks().unwrap();
+        let id_of = |path: &str| tracks.iter().find(|t| t.path == path).unwrap().id;
+        let local = id_of("/music/x/a.flac");
+        let remote = id_of(&music_library::remote::locator(source_id, "s2", "mp3"));
+
+        // Pre-existing unlinked local playlist with different casing & custom metadata.
+        let existing_id = repo.create_playlist("road").unwrap();
+        let cover_id = repo.save_cover_art(&png(), "/custom.png", false).unwrap();
+        let group = repo.create_playlist_group("Trips").unwrap();
+        repo.set_playlist_cover(existing_id, Some(cover_id))
+            .unwrap();
+        repo.set_playlist_pinned(existing_id, true).unwrap();
+        repo.set_playlist_group(existing_id, Some(group.id))
+            .unwrap();
+
+        let (report, touched) = sync_tracked_playlists(
+            &repo,
+            source_id,
+            vec![
+                RemotePlaylist {
+                    id: "rp-road".into(),
+                    name: "Road".into(),
+                    keys: vec!["s2".into(), "s1".into(), "s2".into()],
+                },
+                RemotePlaylist {
+                    id: "rp-new".into(),
+                    name: "Brand New".into(),
+                    keys: vec!["s1".into()],
+                },
+                RemotePlaylist {
+                    id: "rp-empty".into(),
+                    name: "Empty".into(),
+                    keys: vec!["not-synced".into()],
+                },
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(report.playlists_created, 1);
+        assert_eq!(report.playlists_updated, 1);
+        assert_eq!(touched.len(), 2);
+
+        // Matched by name, linked, tracks replaced, custom metadata preserved.
+        let road = repo
+            .find_playlist_by_remote(source_id, "rp-road")
+            .unwrap()
+            .unwrap();
+        assert_eq!(road.id, existing_id);
+        assert_eq!(road.name, "road");
+        assert_eq!(road.cover_art_id, Some(cover_id));
+        assert!(road.pinned);
+        assert_eq!(road.group_id, Some(group.id));
+        assert!(road.remote_synced_at.is_some());
+        let road_tracks: Vec<i64> = repo
+            .tracks_for_playlist(existing_id)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(road_tracks, vec![remote, local]);
+
+        // Rename locally; subsequent sync still matches by (source_id, remote_id)
+        // and updates removed/added tracks without overwriting the custom name.
+        repo.rename_playlist(existing_id, "My Renamed Road")
+            .unwrap();
+        let (report2, touched2) = sync_tracked_playlists(
+            &repo,
+            source_id,
+            vec![RemotePlaylist {
+                id: "rp-road".into(),
+                name: "Road".into(),
+                keys: vec!["s1".into()],
+            }],
+        )
+        .unwrap();
+        assert_eq!(report2.playlists_created, 0);
+        assert_eq!(report2.playlists_updated, 1);
+        assert_eq!(touched2, vec![existing_id]);
+        let road2 = repo
+            .find_playlist_by_remote(source_id, "rp-road")
+            .unwrap()
+            .unwrap();
+        assert_eq!(road2.name, "My Renamed Road");
+        let road_tracks2: Vec<i64> = repo
+            .tracks_for_playlist(existing_id)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(road_tracks2, vec![local]);
+
+        // Unchanged re-sync produces zero updates.
+        let (report3, touched3) = sync_tracked_playlists(
+            &repo,
+            source_id,
+            vec![RemotePlaylist {
+                id: "rp-road".into(),
+                name: "Road".into(),
+                keys: vec!["s1".into()],
+            }],
+        )
+        .unwrap();
+        assert_eq!(report3.playlists_created, 0);
+        assert_eq!(report3.playlists_updated, 0);
+        assert!(touched3.is_empty());
+    }
+
+    #[test]
+    fn refresh_unlinked_and_linked_playlist_updates_tracks() {
+        let repo = temp_db("refresh-playlist");
+        repo.reconcile_local_sources(&[LocalFolder {
+            path: "/music".into(),
+            available: true,
+        }])
+        .unwrap();
+        scan_local(&repo, vec![local_track()]);
+        let url = stub_server();
+        let servers = vec![server(&url)];
+        let (configs, _) = reconcile(&repo, &servers);
+        let (&source_id, _) = configs.iter().next().unwrap();
+
+        let pid = repo.create_playlist("road").unwrap();
+        let (outcome, _) = refresh_unlinked_playlist(&repo, pid, "road".into(), &servers).unwrap();
+        assert_eq!(
+            outcome,
+            PlaylistRefreshOutcome::Updated {
+                playlist_name: "road".into(),
+                track_count: 2,
+            }
+        );
+        let summary = repo
+            .playlists()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == pid)
+            .unwrap();
+        assert_eq!(summary.source_id, Some(source_id));
+        assert_eq!(summary.remote_id.as_deref(), Some("p1"));
+
+        // Linked refresh works directly via playlist_tracks().
+        let (outcome2, _) = refresh_linked_playlist(
+            &repo,
+            pid,
+            "road".into(),
+            source_id,
+            "p1",
+            &servers[0].config,
+        )
+        .unwrap();
+        assert_eq!(
+            outcome2,
+            PlaylistRefreshOutcome::Updated {
+                playlist_name: "road".into(),
+                track_count: 2,
+            }
+        );
+
+        // Unmatched name returns NotFound.
+        let missing_id = repo.create_playlist("No Such Playlist").unwrap();
+        let (missing, _) =
+            refresh_unlinked_playlist(&repo, missing_id, "No Such Playlist".into(), &servers)
+                .unwrap();
+        assert_eq!(
+            missing,
+            PlaylistRefreshOutcome::NotFound {
+                playlist_name: "No Such Playlist".into(),
+            }
+        );
     }
 }

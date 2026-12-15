@@ -16,9 +16,9 @@ use crate::models::{
     AlbumSearchEntry, AlbumSummary, ArtistGrouping, ArtistInfoRow, ArtistSummary, ArtistTitles,
     CoverArt, DeliveryOutcome, FilePlaylist, FilePlaylistChanges, GenreSort, GenreSummary,
     LocalFolder, NewLove, NewPlay, NewTrack, PendingLove, PendingPlay, PlayStats, PlayTally,
-    PlaylistSummary, RecentPlay, RemoteCover, RemoteSong, RemoteSource, RemoteSyncReport,
-    ScanTrack, ServerGain, SoundGenres, SourceSummary, StoredLoudness, StoredLyrics, Track,
-    TrackAnalysis, TrackListing,
+    PlaylistGroup, PlaylistSummary, RecentPlay, RemoteCover, RemoteSong, RemoteSource,
+    RemoteSyncReport, ScanTrack, ServerGain, SoundGenres, SourceSummary, StoredLoudness,
+    StoredLyrics, Track, TrackAnalysis, TrackListing,
 };
 use crate::repository::{LibraryRepository, ScanWrite};
 
@@ -215,6 +215,31 @@ fn unix_now() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+fn unix_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn map_playlist_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlaylistSummary> {
+    let pinned_at: Option<i64> = row.get(6)?;
+    Ok(PlaylistSummary {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        created_at: row.get(2)?,
+        track_count: row.get(3)?,
+        file_path: row.get(4)?,
+        cover_art_id: row.get(5)?,
+        pinned: pinned_at.is_some(),
+        pinned_at,
+        group_id: row.get(7)?,
+        source_id: row.get(8)?,
+        remote_id: row.get(9)?,
+        remote_synced_at: row.get(10)?,
+    })
 }
 
 fn compress_lyrics(text: &str) -> Vec<u8> {
@@ -2249,7 +2274,8 @@ impl LibraryRepository for SqliteLibrary {
             "DELETE FROM cover_art WHERE NOT EXISTS (SELECT 1 FROM albums WHERE albums.cover_art_id = cover_art.id)
              AND NOT EXISTS (SELECT 1 FROM tracks WHERE tracks.cover_art_id = cover_art.id)
              AND NOT EXISTS (SELECT 1 FROM media_items WHERE media_items.cover_art_id = cover_art.id)
-             AND NOT EXISTS (SELECT 1 FROM remote_tracks WHERE remote_tracks.cover_hash = cover_art.hash)",
+             AND NOT EXISTS (SELECT 1 FROM remote_tracks WHERE remote_tracks.cover_hash = cover_art.hash)
+             AND NOT EXISTS (SELECT 1 FROM playlists WHERE playlists.cover_art_id = cover_art.id)",
             [],
         )?;
         tx.commit()?;
@@ -3004,13 +3030,21 @@ impl LibraryRepository for SqliteLibrary {
                 p.name,
                 p.created_at,
                 COUNT(pt.track_id) AS track_count,
-                p.file_path
+                p.file_path,
+                p.cover_art_id,
+                p.pinned_at,
+                p.group_id,
+                p.source_id,
+                p.remote_id,
+                p.remote_synced_at
             FROM playlists p
             LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
             WHERE p.id != ?1
             GROUP BY p.id
             HAVING p.file_path IS NULL OR COUNT(pt.track_id) > 0
             ORDER BY
+                p.pinned_at IS NULL,
+                p.pinned_at ASC,
                 p.file_path IS NOT NULL,
                 CASE WHEN p.file_path IS NULL THEN p.created_at END,
                 CASE WHEN p.file_path IS NULL THEN p.id END,
@@ -3019,17 +3053,222 @@ impl LibraryRepository for SqliteLibrary {
                 p.id
             "#,
         )?;
-        let rows = stmt.query_map([self.liked_playlist_id], |row| {
-            Ok(PlaylistSummary {
+        let rows = stmt.query_map([self.liked_playlist_id], map_playlist_summary)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(LibraryError::Database)
+    }
+
+    fn playlist_cover_ids(&self) -> Result<HashMap<i64, Vec<i64>>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare_cached(
+            "SELECT pt.playlist_id, COALESCE(t.cover_art_id, m.cover_art_id) \
+             FROM playlist_tracks pt \
+             JOIN media_items m ON m.id = pt.track_id \
+             LEFT JOIN tracks t ON t.id = m.id \
+             WHERE pt.playlist_id != ?1 \
+               AND COALESCE(t.cover_art_id, m.cover_art_id) IS NOT NULL \
+             ORDER BY pt.playlist_id, pt.position",
+        )?;
+        let mut rows = stmt.query([self.liked_playlist_id])?;
+        let mut map: HashMap<i64, Vec<i64>> = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let playlist_id: i64 = row.get(0)?;
+            let cover_art_id: i64 = row.get(1)?;
+            let covers = map.entry(playlist_id).or_default();
+            if covers.len() < 4 && !covers.contains(&cover_art_id) {
+                covers.push(cover_art_id);
+            }
+        }
+        Ok(map)
+    }
+
+    fn set_playlist_cover(&self, id: i64, cover_art_id: Option<i64>) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE playlists SET cover_art_id = ?2 WHERE id = ?1 AND id != ?3",
+            rusqlite::params![id, cover_art_id, self.liked_playlist_id],
+        )?;
+        Ok(())
+    }
+
+    fn set_playlist_pinned(&self, id: i64, pinned: bool) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        if pinned {
+            let now = unix_now_ms();
+            let max_pinned: Option<i64> = conn
+                .query_row("SELECT MAX(pinned_at) FROM playlists", [], |row| row.get(0))
+                .optional()?
+                .flatten();
+            let next_stamp = max_pinned.map_or(now, |m| now.max(m.saturating_add(1)));
+            conn.execute(
+                "UPDATE playlists SET pinned_at = COALESCE(pinned_at, ?2) \
+                 WHERE id = ?1 AND id != ?3",
+                rusqlite::params![id, next_stamp, self.liked_playlist_id],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE playlists SET pinned_at = NULL WHERE id = ?1 AND id != ?2",
+                rusqlite::params![id, self.liked_playlist_id],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn playlist_groups(&self) -> Result<Vec<PlaylistGroup>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, name, position FROM playlist_groups ORDER BY position, id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(PlaylistGroup {
                 id: row.get(0)?,
                 name: row.get(1)?,
-                created_at: row.get(2)?,
-                track_count: row.get(3)?,
-                file_path: row.get(4)?,
+                position: row.get(2)?,
             })
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(LibraryError::Database)
+    }
+
+    fn create_playlist_group(&self, name: &str) -> Result<PlaylistGroup> {
+        let created_at = unix_now();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let position: i64 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_groups",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        tx.execute(
+            "INSERT INTO playlist_groups (name, position, created_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params![name, position, created_at],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(PlaylistGroup {
+            id,
+            name: name.to_string(),
+            position,
+        })
+    }
+
+    fn rename_playlist_group(&self, id: i64, name: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE playlist_groups SET name = ?2 WHERE id = ?1",
+            rusqlite::params![id, name],
+        )?;
+        Ok(())
+    }
+
+    fn delete_playlist_group(&self, id: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM playlist_groups WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    fn set_playlist_group(&self, playlist_id: i64, group_id: Option<i64>) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE playlists SET group_id = ?2 WHERE id = ?1 AND id != ?3",
+            rusqlite::params![playlist_id, group_id, self.liked_playlist_id],
+        )?;
+        Ok(())
+    }
+
+    fn find_playlist_by_remote(
+        &self,
+        source_id: i64,
+        remote_id: &str,
+    ) -> Result<Option<PlaylistSummary>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare_cached(
+            r#"
+            SELECT
+                p.id,
+                p.name,
+                p.created_at,
+                COUNT(pt.track_id) AS track_count,
+                p.file_path,
+                p.cover_art_id,
+                p.pinned_at,
+                p.group_id,
+                p.source_id,
+                p.remote_id,
+                p.remote_synced_at
+            FROM playlists p
+            LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
+            WHERE p.source_id = ?1 AND p.remote_id = ?2 AND p.id != ?3
+            GROUP BY p.id
+            "#,
+        )?;
+        stmt.query_row(
+            rusqlite::params![source_id, remote_id, self.liked_playlist_id],
+            map_playlist_summary,
+        )
+        .optional()
+        .map_err(LibraryError::Database)
+    }
+
+    fn link_playlist_remote(
+        &self,
+        playlist_id: i64,
+        source_id: i64,
+        remote_id: &str,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE playlists SET source_id = ?2, remote_id = ?3 \
+             WHERE id = ?1 AND id != ?4 AND file_path IS NULL",
+            rusqlite::params![playlist_id, source_id, remote_id, self.liked_playlist_id],
+        )?;
+        Ok(())
+    }
+
+    fn replace_playlist_tracks(
+        &self,
+        playlist_id: i64,
+        track_ids: &[i64],
+        synced_at: Option<i64>,
+    ) -> Result<()> {
+        if playlist_id == self.liked_playlist_id {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if is_file_playlist(&tx, playlist_id)? {
+            return Ok(());
+        }
+        tx.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id = ?1",
+            [playlist_id],
+        )?;
+        let mut seen = HashSet::new();
+        {
+            let mut insert = tx.prepare_cached(
+                "INSERT OR IGNORE INTO playlist_tracks (playlist_id, position, track_id) \
+                 SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM media_items WHERE id = ?3)",
+            )?;
+            let mut position: i64 = 0;
+            for &track_id in track_ids {
+                if !seen.insert(track_id) {
+                    continue;
+                }
+                if insert.execute(rusqlite::params![playlist_id, position, track_id])? > 0 {
+                    position += 1;
+                }
+            }
+        }
+        if let Some(synced_at) = synced_at {
+            tx.execute(
+                "UPDATE playlists SET remote_synced_at = ?2 WHERE id = ?1",
+                rusqlite::params![playlist_id, synced_at],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     fn add_track_to_playlist(&self, playlist_id: i64, track_id: i64) -> Result<()> {

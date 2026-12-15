@@ -271,6 +271,7 @@ impl ServerClient for Spotify {
             Ok::<_, RemoteError>(
                 readable(self.api.playlist_tracks(&playlist.id), &playlist.id)?.map(|list| {
                     RemotePlaylist {
+                        id: playlist.id.clone(),
                         name: playlist.name.clone(),
                         keys: list.into_iter().map(|track| track.id).collect(),
                     }
@@ -278,6 +279,16 @@ impl ServerClient for Spotify {
             )
         })?;
         Ok(fetched.into_iter().flatten().collect())
+    }
+
+    fn playlist_tracks(&self, playlist_id: &str) -> Result<Vec<String>, RemoteError> {
+        Ok(self
+            .api
+            .playlist_tracks(playlist_id)
+            .map_err(error)?
+            .into_iter()
+            .map(|track| track.id)
+            .collect())
     }
 
     fn forget(&self) {

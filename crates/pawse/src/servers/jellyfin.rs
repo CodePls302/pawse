@@ -77,6 +77,7 @@ impl ServerClient for Jellyfin {
             }
             match self.0.playlist_song_ids(&playlist.id) {
                 Ok(keys) => playlists.push(RemotePlaylist {
+                    id: playlist.id,
                     name: playlist.name,
                     keys,
                 }),
@@ -87,6 +88,10 @@ impl ServerClient for Jellyfin {
             }
         }
         Ok(playlists)
+    }
+
+    fn playlist_tracks(&self, playlist_id: &str) -> Result<Vec<String>, RemoteError> {
+        self.0.playlist_song_ids(playlist_id).map_err(error)
     }
 
     fn lyrics(&self, key: &str) -> Result<Option<lyrics::Lyrics>, RemoteError> {

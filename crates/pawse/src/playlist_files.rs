@@ -65,6 +65,7 @@ pub fn import_files(
             items: resolved.items,
             found: resolved.found,
             total: resolved.total,
+            remote: None,
         })
         .collect();
     let (report, touched) = copy_into_playlists(repo, found)?;

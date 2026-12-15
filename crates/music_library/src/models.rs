@@ -381,6 +381,20 @@ pub struct PlaylistSummary {
     pub created_at: i64,
     pub track_count: i64,
     pub file_path: Option<String>,
+    pub cover_art_id: Option<i64>,
+    pub pinned: bool,
+    pub pinned_at: Option<i64>,
+    pub group_id: Option<i64>,
+    pub source_id: Option<i64>,
+    pub remote_id: Option<String>,
+    pub remote_synced_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaylistGroup {
+    pub id: i64,
+    pub name: String,
+    pub position: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

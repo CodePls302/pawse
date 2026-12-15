@@ -112,9 +112,11 @@ impl PlaylistTracksView {
         let names = TrackNames::load(&library, &tracks_all);
         let haystacks = build_haystacks(&tracks_all, &names.artists);
         let prefs = TrackListPrefs::read(cx.global::<SettingsStore>());
+        let custom_cover_id = playlist_cover_id(source, &library);
         let hero = Hero::load(
             &tracks_all,
             &names.artists,
+            custom_cover_id,
             &mut services.cover_art_cache.borrow_mut(),
             &library,
         );
@@ -135,6 +137,11 @@ impl PlaylistTracksView {
                     if source == QueueSource::Playlist(*pid) =>
                 {
                     this.reload_tracks(cx);
+                }
+                LibraryEvent::PlaylistsChanged => {
+                    if let QueueSource::Playlist(pid) = source {
+                        this.reload_playlist_meta(pid, cx);
+                    }
                 }
                 LibraryEvent::CatalogChanged => {
                     this.reload_tracks(cx);
@@ -248,15 +255,35 @@ impl PlaylistTracksView {
         self.tracks_all = load_tracks(self.source, &library);
         self.names = TrackNames::load(&library, &self.tracks_all);
         self.haystacks = build_haystacks(&self.tracks_all, &self.names.artists);
+        let custom_cover_id = playlist_cover_id(self.source, &library);
         self.hero = Hero::load(
             &self.tracks_all,
             &self.names.artists,
+            custom_cover_id,
             &mut cx.global::<Services>().cover_art_cache.borrow_mut(),
             &library,
         );
         self.unavailable = unavailable_label(&self.tracks_all, self.prefs.unavailable);
         self.recompute_visible(cx);
         cx.notify();
+    }
+
+    fn reload_playlist_meta(&mut self, playlist_id: i64, cx: &mut Context<Self>) {
+        let services = cx.global::<Services>();
+        let library = services.library.clone();
+        if let Some(summary) = library
+            .playlists()
+            .into_iter()
+            .find(|p| p.id == playlist_id)
+        {
+            self.name = summary.name.into();
+            self.hero.set_custom_cover(
+                summary.cover_art_id,
+                &mut services.cover_art_cache.borrow_mut(),
+                &library,
+            );
+            cx.notify();
+        }
     }
 
     fn hero(&self, live: bool, colors: HeroColors) -> gpui::AnyElement {
@@ -411,6 +438,17 @@ impl Render for PlaylistTracksView {
             )
             .scrollbar(&self.scroll_handle, ScrollbarAxis::Vertical)
     }
+}
+
+fn playlist_cover_id(source: QueueSource, library: &LibraryService) -> Option<i64> {
+    let QueueSource::Playlist(pid) = source else {
+        return None;
+    };
+    library
+        .playlists()
+        .into_iter()
+        .find(|p| p.id == pid)
+        .and_then(|p| p.cover_art_id)
 }
 
 fn load_tracks(source: QueueSource, library: &LibraryService) -> Vec<Rc<music_library::Track>> {

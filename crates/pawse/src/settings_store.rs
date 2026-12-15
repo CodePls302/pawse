@@ -844,6 +844,42 @@ impl TorrentUpload {
     }
 }
 
+pub const PLAYLIST_SYNC_INTERVAL_CHOICES: [u32; 4] = [15, 30, 60, 360];
+pub const PLAYLIST_SYNC_INTERVAL_DEFAULT: u32 = 30;
+
+fn default_playlist_sync_interval() -> u32 {
+    PLAYLIST_SYNC_INTERVAL_DEFAULT
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaylistSyncSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_playlist_sync_interval")]
+    pub interval_minutes: u32,
+    #[serde(default)]
+    pub sources: Vec<String>,
+    #[serde(default)]
+    pub scope: crate::servers::PlaylistScope,
+}
+
+impl Default for PlaylistSyncSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interval_minutes: PLAYLIST_SYNC_INTERVAL_DEFAULT,
+            sources: Vec::new(),
+            scope: crate::servers::PlaylistScope::default(),
+        }
+    }
+}
+
+impl PlaylistSyncSettings {
+    pub fn clamped_interval_minutes(&self) -> u32 {
+        self.interval_minutes.clamp(15, 360)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserSettings {
     #[serde(default)]
@@ -874,6 +910,10 @@ pub struct UserSettings {
     pub playlists_enabled: bool,
     #[serde(default)]
     pub folder_playlists: bool,
+    #[serde(default)]
+    pub playlist_sync: PlaylistSyncSettings,
+    #[serde(default)]
+    pub collapsed_playlist_groups: Vec<i64>,
     #[serde(default)]
     pub genres_enabled: bool,
     #[serde(default)]
@@ -1069,6 +1109,8 @@ impl Default for UserSettings {
             liked_enabled: true,
             playlists_enabled: true,
             folder_playlists: false,
+            playlist_sync: PlaylistSyncSettings::default(),
+            collapsed_playlist_groups: Vec::new(),
             genres_enabled: false,
             genres_sort: music_library::GenreSort::default(),
             genres_sort_desc: false,
@@ -1767,6 +1809,8 @@ impl SettingsStore {
         kind: crate::servers::ServerKind,
         uri: &str,
     ) -> anyhow::Result<()> {
+        let key = crate::servers::source_key(kind, uri);
+        self.settings.playlist_sync.sources.retain(|k| k != &key);
         match kind {
             crate::servers::ServerKind::Subsonic => self.remove_subsonic_server(uri),
             crate::servers::ServerKind::Jellyfin => self.remove_jellyfin_server(uri),
@@ -2033,6 +2077,60 @@ impl SettingsStore {
 
     pub fn set_folder_playlists(&mut self, enabled: bool) -> anyhow::Result<()> {
         self.settings.folder_playlists = enabled;
+        self.save()
+    }
+
+    pub fn playlist_sync(&self) -> &PlaylistSyncSettings {
+        &self.settings.playlist_sync
+    }
+
+    pub fn set_playlist_sync_enabled(&mut self, enabled: bool) -> anyhow::Result<()> {
+        self.settings.playlist_sync.enabled = enabled;
+        self.save()
+    }
+
+    pub fn set_playlist_sync_interval(&mut self, minutes: u32) -> anyhow::Result<()> {
+        self.settings.playlist_sync.interval_minutes = minutes.clamp(15, 360);
+        self.save()
+    }
+
+    pub fn set_playlist_sync_scope(
+        &mut self,
+        scope: crate::servers::PlaylistScope,
+    ) -> anyhow::Result<()> {
+        self.settings.playlist_sync.scope = scope;
+        self.save()
+    }
+
+    pub fn set_playlist_sync_source(&mut self, key: String, enabled: bool) -> anyhow::Result<()> {
+        if enabled {
+            if !self.settings.playlist_sync.sources.contains(&key) {
+                self.settings.playlist_sync.sources.push(key);
+            }
+        } else {
+            self.settings.playlist_sync.sources.retain(|k| k != &key);
+        }
+        self.save()
+    }
+
+    pub fn collapsed_playlist_groups(&self) -> &[i64] {
+        &self.settings.collapsed_playlist_groups
+    }
+
+    pub fn set_playlist_group_collapsed(
+        &mut self,
+        group_id: i64,
+        collapsed: bool,
+    ) -> anyhow::Result<()> {
+        if collapsed {
+            if !self.settings.collapsed_playlist_groups.contains(&group_id) {
+                self.settings.collapsed_playlist_groups.push(group_id);
+            }
+        } else {
+            self.settings
+                .collapsed_playlist_groups
+                .retain(|&id| id != group_id);
+        }
         self.save()
     }
 
@@ -3133,6 +3231,8 @@ mod tests {
             liked_enabled: true,
             playlists_enabled: true,
             folder_playlists: true,
+            playlist_sync: PlaylistSyncSettings::default(),
+            collapsed_playlist_groups: Vec::new(),
             genres_enabled: true,
             genres_sort: music_library::GenreSort::Year,
             genres_sort_desc: true,
@@ -3728,5 +3828,46 @@ mod tests {
         assert!(
             (SpectrumSmoothing::Auto.octaves(SpectrumStyle::Braindance) - 1.0 / 6.0).abs() < 1e-6
         );
+    }
+
+    #[test]
+    fn playlist_sync_settings_defaults_and_round_trip() {
+        let empty: PlaylistSyncSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, PlaylistSyncSettings::default());
+        assert!(!empty.enabled);
+        assert_eq!(empty.interval_minutes, PLAYLIST_SYNC_INTERVAL_DEFAULT);
+        assert!(empty.sources.is_empty());
+        assert_eq!(empty.scope, crate::servers::PlaylistScope::Mine);
+
+        let own_alias: PlaylistSyncSettings =
+            serde_json::from_str(r#"{"scope":"own","interval_minutes":5}"#).unwrap();
+        assert_eq!(own_alias.scope, crate::servers::PlaylistScope::Mine);
+        assert_eq!(own_alias.clamped_interval_minutes(), 15);
+
+        let path = tmp_settings_path();
+        let mut store = SettingsStore::load_from(path.clone());
+        store.set_playlist_sync_enabled(true).unwrap();
+        store.set_playlist_sync_interval(60).unwrap();
+        store
+            .set_playlist_sync_scope(crate::servers::PlaylistScope::All)
+            .unwrap();
+        store
+            .set_playlist_sync_source("jellyfin:u@http://jf".into(), true)
+            .unwrap();
+        store.set_playlist_group_collapsed(42, true).unwrap();
+
+        let reloaded = SettingsStore::load_from(path.clone());
+        assert!(reloaded.playlist_sync().enabled);
+        assert_eq!(reloaded.playlist_sync().interval_minutes, 60);
+        assert_eq!(
+            reloaded.playlist_sync().scope,
+            crate::servers::PlaylistScope::All
+        );
+        assert_eq!(
+            reloaded.playlist_sync().sources,
+            vec!["jellyfin:u@http://jf".to_string()]
+        );
+        assert_eq!(reloaded.collapsed_playlist_groups(), &[42]);
+        cleanup(&path);
     }
 }
