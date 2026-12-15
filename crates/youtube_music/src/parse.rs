@@ -108,37 +108,53 @@ pub fn account(response: &Value) -> Option<Account> {
     })
 }
 
+pub fn browser_switcher(bytes: &[u8]) -> Vec<Account> {
+    let json = bytes.strip_prefix(b")]}'").unwrap_or(bytes);
+    serde_json::from_slice(json)
+        .map(|response| accounts_list(&response, 0))
+        .unwrap_or_default()
+}
+
 /// Parse every selectable account and Brand Account returned by `account/accounts_list`.
 pub fn accounts_list(response: &Value, default_auth_user: u32) -> Vec<Account> {
     let mut found = Vec::new();
-    let mut sections = Vec::new();
-    collect(response, "accountItemSectionRenderer", &mut sections);
-    if !sections.is_empty() {
-        for section in sections {
-            let email = section
-                .get("header")
-                .and_then(|h| h.get("googleAccountHeaderRenderer"))
-                .and_then(|g| g.get("email"))
-                .map(runs_text)
-                .filter(|email| !email.is_empty());
-            let mut items = Vec::new();
-            collect(section, "accountItemRenderer", &mut items);
-            for item in items {
-                if let Some(account) = account_item(item, email.as_deref(), default_auth_user) {
-                    found.push(account);
+    collect_accounts(response, None, default_auth_user, &mut found);
+    found
+}
+
+// The web switcher mixes accountItem entries and unrelated links. Keep the
+// section header scoped to its children, even in a nested menu response.
+fn collect_accounts(node: &Value, email: Option<&str>, auth_user: u32, out: &mut Vec<Account>) {
+    match node {
+        Value::Object(map) => {
+            for (key, value) in map {
+                match key.as_str() {
+                    "accountItemSectionRenderer" => {
+                        let header = value
+                            .pointer("/header/googleAccountHeaderRenderer/email")
+                            .or_else(|| {
+                                value.pointer("/header/accountItemSectionHeaderRenderer/title")
+                            })
+                            .map(runs_text)
+                            .filter(|text| !text.is_empty());
+                        collect_accounts(value, header.as_deref().or(email), auth_user, out);
+                    }
+                    "accountItem" | "accountItemRenderer" => {
+                        if let Some(account) = account_item(value, email, auth_user) {
+                            out.push(account);
+                        }
+                    }
+                    _ => collect_accounts(value, email, auth_user, out),
                 }
             }
         }
-    } else {
-        let mut items = Vec::new();
-        collect(response, "accountItemRenderer", &mut items);
-        for item in items {
-            if let Some(account) = account_item(item, None, default_auth_user) {
-                found.push(account);
+        Value::Array(items) => {
+            for item in items {
+                collect_accounts(item, email, auth_user, out);
             }
         }
+        _ => {}
     }
-    found
 }
 
 fn account_item(item: &Value, email: Option<&str>, default_auth_user: u32) -> Option<Account> {
@@ -196,8 +212,7 @@ fn account_item(item: &Value, email: Option<&str>, default_auth_user: u32) -> Op
             if datasync_page_id.is_none()
                 && let Some(raw) = token
                     .get("datasyncIdToken")
-                    .and_then(|t| t.get("datasyncIdToken"))
-                    .and_then(Value::as_str)
+                    .and_then(|t| t.as_str().or_else(|| t.get("datasyncIdToken")?.as_str()))
                 && let Some((left, right)) = raw.split_once("||")
                 && !left.is_empty()
                 && !right.is_empty()

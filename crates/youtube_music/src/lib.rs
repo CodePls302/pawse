@@ -91,21 +91,37 @@ pub struct Account {
 }
 
 impl Account {
-    /// Human-readable label for picking between multiple YouTube accounts.
+    /// Show both the channel and its Google account when the switcher provides them.
     pub fn label(&self) -> String {
-        let detail = self
+        let handle = self
             .handle
             .as_deref()
-            .filter(|s| !s.trim().is_empty() && *s != self.name)
-            .or_else(|| {
-                self.byline
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty() && *s != self.name)
-            });
-        match detail {
-            Some(detail) => format!("{} ({detail})", self.name),
-            None => self.name.clone(),
+            .filter(|s| !s.is_empty() && *s != self.name);
+        let detail = self.byline.as_deref().filter(|s| {
+            !s.is_empty()
+                && *s != self.name
+                && (handle.is_none() || s.contains('@'))
+                && Some(*s) != handle
+        });
+        match (handle, detail) {
+            (Some(handle), Some(detail)) => format!("{} ({handle} · {detail})", self.name),
+            (Some(detail), None) | (None, Some(detail)) => format!("{} ({detail})", self.name),
+            (None, None) => self.name.clone(),
         }
+    }
+
+    /// A session index can silently fall back to the primary account.
+    pub fn matches_identity(&self, other: &Self) -> bool {
+        if let (Some(a), Some(b)) = (&self.handle, &other.handle) {
+            return a.eq_ignore_ascii_case(b);
+        }
+        self.name == other.name
+            && match (&self.byline, &other.byline) {
+                (Some(a), Some(b)) if a.contains('@') && b.contains('@') => {
+                    a.eq_ignore_ascii_case(b)
+                }
+                _ => true,
+            }
     }
 }
 
@@ -145,57 +161,58 @@ impl Client {
         self.account_for(self.auth_user, self.page_id.as_deref())
     }
 
-    /// Discover every YouTube account and Brand Account signed into this cookie jar.
+    /// Look up the switcher separately from the currently active account.
     pub fn accounts(&self) -> Result<Vec<Account>, Error> {
-        if !self.jar.signed_in() {
-            return Err(Error::Auth);
-        }
         let primary = self.account_for(0, None)?;
-        let mut found = self
-            .post_for(0, None, "account/accounts_list", "", json!({}))
-            .map(|response| parse::accounts_list(&response, 0))
-            .unwrap_or_default();
-
-        if found.is_empty() {
-            found.push(primary.clone());
-        }
-
-        // If accounts_list didn't enumerate additional Google multi-login slots,
-        // probe X-Goog-AuthUser 1..=MAX_AUTH_USER_PROBE until an index fails or
-        // falls back to an already-probed personal account.
+        let mut found = self.switcher(0);
         if !found.iter().any(|account| account.auth_user > 0) {
-            let mut probed_personal = vec![(primary.name.clone(), primary.handle.clone())];
-            for idx in 1..=MAX_AUTH_USER_PROBE {
-                let Ok(extra) = self.account_for(idx, None) else {
-                    break;
-                };
-                let key = (extra.name.clone(), extra.handle.clone());
-                if probed_personal.contains(&key) {
-                    break;
-                }
-                probed_personal.push(key);
-                // If accounts_list already saw this account without an explicit
-                // authuser param, fix its auth_user instead of dropping it.
-                if let Some(existing) = found.iter_mut().find(|seen| {
-                    seen.auth_user == 0
-                        && seen.page_id.is_none()
-                        && seen.name == extra.name
-                        && seen.handle == extra.handle
-                        && (seen.name != primary.name || seen.handle != primary.handle)
-                }) {
-                    existing.auth_user = idx;
-                } else {
-                    found.push(extra);
-                }
-                if let Ok(response) =
-                    self.post_for(idx, None, "account/accounts_list", "", json!({}))
-                {
-                    found.extend(parse::accounts_list(&response, idx));
-                }
-            }
+            found.extend(self.browser_switcher());
         }
+        Ok(discover_accounts(
+            primary,
+            found,
+            |idx| self.account_for(idx, None),
+            |idx| self.switcher(idx),
+        ))
+    }
 
-        Ok(dedup_accounts(found))
+    fn switcher(&self, auth_user: u32) -> Vec<Account> {
+        self.post_for(
+            auth_user,
+            None,
+            "account/accounts_list",
+            "",
+            switcher_request(now_secs()),
+        )
+        .map(|response| parse::accounts_list(&response, auth_user))
+        .unwrap_or_default()
+    }
+
+    // Some sessions expose other Google sign-ins only in the browser menu.
+    // Keep this optional lookup on the same origin and never follow redirects.
+    fn browser_switcher(&self) -> Vec<Account> {
+        let response = self.transport.call(|agent| {
+            agent
+                .get("https://music.youtube.com/getAccountSwitcherEndpoint")
+                .header("User-Agent", USER_AGENT)
+                .header("Referer", "https://music.youtube.com/")
+                .header("Cookie", self.jar.header())
+                .config()
+                .max_redirects(0)
+                .timeout_global(Some(std::time::Duration::from_secs(5)))
+                .build()
+                .call()
+        });
+        let Ok(response) = response else {
+            return Vec::new();
+        };
+        if !response.status().is_success() {
+            return Vec::new();
+        }
+        let Ok(bytes) = server_http::read_capped(response.into_body(), 2 * 1024 * 1024) else {
+            return Vec::new();
+        };
+        parse::browser_switcher(&bytes)
     }
 
     fn account_for(&self, auth_user: u32, page_id: Option<&str>) -> Result<Account, Error> {
@@ -386,7 +403,9 @@ impl Client {
         query: &str,
         mut body: Value,
     ) -> Result<Value, Error> {
-        body["context"] = context(now_secs(), page_id);
+        if body.get("context").is_none() {
+            body["context"] = context(now_secs(), page_id);
+        }
         let separator = if query.is_empty() { "" } else { "&" };
         let url = format!("{API}/{endpoint}?prettyPrint=false{separator}{query}");
         let payload = body.to_string();
@@ -443,13 +462,70 @@ impl Client {
     }
 }
 
+fn switcher_request(now: u64) -> Value {
+    // The default request describes the active channel only. The full switcher
+    // is a WEB feature, separate from WEB_REMIX library and account-menu calls.
+    let mut ctx = context(now, None);
+    ctx["client"]["clientName"] = json!("WEB");
+    ctx["client"]["clientVersion"] = json!(client_version(now).replacen("1.", "2.", 1));
+    json!({
+        "context": ctx,
+        "requestType": "ACCOUNTS_LIST_REQUEST_TYPE_CHANNEL_SWITCHER",
+        "callCircumstance": "SWITCHING_USERS_FULL"
+    })
+}
+
+fn discover_accounts(
+    primary: Account,
+    mut found: Vec<Account>,
+    mut menu: impl FnMut(u32) -> Result<Account, Error>,
+    mut switcher: impl FnMut(u32) -> Vec<Account>,
+) -> Vec<Account> {
+    if !found
+        .iter()
+        .any(|a| a.auth_user == 0 && a.matches_identity(&primary))
+    {
+        found.insert(0, primary.clone());
+    }
+    if !found.iter().any(|a| a.auth_user > 0) {
+        let mut personal = vec![primary];
+        let mut misses = 0;
+        for idx in 1..=MAX_AUTH_USER_PROBE {
+            let extra = match menu(idx) {
+                Ok(extra) if !personal.iter().any(|a| a.matches_identity(&extra)) => extra,
+                Ok(_) | Err(Error::Auth | Error::NotFound(_)) => {
+                    // A signed-out slot or a fallback to the primary can precede
+                    // a valid account. Allow one gap without scanning indefinitely.
+                    misses += 1;
+                    if misses == 2 {
+                        break;
+                    }
+                    continue;
+                }
+                Err(_) => break,
+            };
+            misses = 0;
+            for seen in &mut found {
+                if seen.auth_user == 0 && seen.page_id.is_none() && seen.matches_identity(&extra) {
+                    seen.auth_user = idx;
+                }
+            }
+            personal.push(extra.clone());
+            found.push(extra);
+            found.extend(switcher(idx));
+        }
+    }
+    dedup_accounts(found)
+}
+
 fn dedup_accounts(accounts: Vec<Account>) -> Vec<Account> {
     let mut unique: Vec<Account> = Vec::new();
     for account in accounts {
-        if let Some(existing) = unique
-            .iter_mut()
-            .find(|seen| seen.auth_user == account.auth_user && seen.page_id == account.page_id)
-        {
+        if let Some(existing) = unique.iter_mut().find(|seen| {
+            seen.auth_user == account.auth_user
+                && seen.page_id == account.page_id
+                && seen.matches_identity(&account)
+        }) {
             if existing.handle.is_none() && account.handle.is_some() {
                 existing.handle = account.handle;
             }

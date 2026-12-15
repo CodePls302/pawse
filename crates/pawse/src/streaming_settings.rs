@@ -288,10 +288,8 @@ fn save_youtube_account(
 
 fn finish_youtube(
     sources: Entity<LibrarySources>,
-    inputs: StreamingInputs,
     jar: Result<youtube_music::Jar, youtube_music::Error>,
     browser: Option<youtube_music::Browser>,
-    handle: AnyWindowHandle,
     cx: &mut App,
 ) {
     cx.spawn(async move |cx| {
@@ -310,7 +308,7 @@ fn finish_youtube(
         })
         .await;
         cx.update(|cx| {
-            let (mut accounts, cookie) = match checked {
+            let (accounts, cookie) = match checked {
                 Ok(found) => found,
                 Err(e) => {
                     failed(
@@ -322,29 +320,37 @@ fn finish_youtube(
                     return;
                 }
             };
-            if accounts.len() == 1 {
-                let account = accounts.remove(0);
-                save_youtube_account(&sources, &inputs, account, cookie, browser, handle, cx);
-            } else {
-                set_connecting(
-                    &sources,
-                    ServerKind::YouTubeMusic,
-                    ConnectState::default(),
-                    cx,
-                );
-                set_youtube_choices(
-                    &sources,
-                    Some(YouTubeAccountChoices {
-                        cookie,
-                        browser,
-                        accounts,
-                    }),
-                    cx,
-                );
-            }
+            set_connecting(
+                &sources,
+                ServerKind::YouTubeMusic,
+                ConnectState::default(),
+                cx,
+            );
+            set_youtube_choices(
+                &sources,
+                Some(YouTubeAccountChoices {
+                    cookie,
+                    browser,
+                    accounts,
+                }),
+                cx,
+            );
         });
     })
     .detach();
+}
+
+fn confirms_youtube_choice(
+    picked: &youtube_music::Account,
+    verified: &youtube_music::Account,
+    choices: &[youtube_music::Account],
+) -> bool {
+    // The Music menu may omit both handle and email. A shared display name
+    // alone cannot tell us which of two Google accounts answered.
+    picked.matches_identity(verified)
+        && !choices
+            .iter()
+            .any(|other| !picked.matches_identity(other) && other.matches_identity(verified))
 }
 
 fn select_youtube_account(
@@ -356,28 +362,31 @@ fn select_youtube_account(
     window: &mut Window,
     cx: &mut App,
 ) {
-    set_youtube_choices(&sources, None, cx);
     connecting(&sources, ServerKind::YouTubeMusic, cx);
     let handle = window.window_handle();
     cx.spawn(async move |cx| {
-        let checked = net_runtime::unblock(move || {
-            let config = youtube_music::Config {
-                cookie: cookie.clone(),
-                auth_user: picked.auth_user,
-                page_id: picked.page_id.clone(),
-            };
-            let mut verified = youtube_music::Client::new(&config).account()?;
-            if verified.handle.is_none() {
-                verified.handle = picked.handle;
-            }
-            if verified.byline.is_none() {
-                verified.byline = picked.byline;
-            }
-            Ok::<_, youtube_music::Error>((verified, cookie))
-        })
-        .await;
+        let config = youtube_music::Config {
+            cookie: cookie.clone(),
+            auth_user: picked.auth_user,
+            page_id: picked.page_id.clone(),
+        };
+        let checked =
+            net_runtime::unblock(move || youtube_music::Client::new(&config).account()).await;
         cx.update(|cx| match checked {
-            Ok((account, cookie)) => {
+            Ok(mut account) => {
+                let confirmed = sources.read(cx).youtube_choices().is_some_and(|choices| {
+                    confirms_youtube_choice(&picked, &account, &choices.accounts)
+                });
+                if !confirmed {
+                    failed(
+                        &sources,
+                        ServerKind::YouTubeMusic,
+                        streaming_strings().youtube_wrong_account.clone(),
+                        cx,
+                    );
+                    return;
+                }
+                account.handle = account.handle.or(picked.handle);
                 save_youtube_account(&sources, &inputs, account, cookie, browser, handle, cx);
             }
             Err(e) => {
@@ -393,16 +402,9 @@ fn select_youtube_account(
     .detach();
 }
 
-fn import_youtube(
-    sources: Entity<LibrarySources>,
-    inputs: StreamingInputs,
-    browser: youtube_music::Browser,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn import_youtube(sources: Entity<LibrarySources>, browser: youtube_music::Browser, cx: &mut App) {
     set_youtube_choices(&sources, None, cx);
     connecting(&sources, ServerKind::YouTubeMusic, cx);
-    let handle = window.window_handle();
     cx.spawn(async move |cx| {
         let jar = net_runtime::unblock(move || {
             youtube_music::streams()
@@ -411,18 +413,13 @@ fn import_youtube(
         })
         .await;
         cx.update(|cx| {
-            finish_youtube(sources, inputs, jar, Some(browser), handle, cx);
+            finish_youtube(sources, jar, Some(browser), cx);
         });
     })
     .detach();
 }
 
-fn paste_youtube(
-    sources: Entity<LibrarySources>,
-    inputs: StreamingInputs,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn paste_youtube(sources: Entity<LibrarySources>, inputs: StreamingInputs, cx: &mut App) {
     let text = inputs.youtube_cookie.read(cx).value().to_string();
     let jar = youtube_music::Jar::parse(&text);
     if !jar.signed_in() {
@@ -436,8 +433,7 @@ fn paste_youtube(
     }
     set_youtube_choices(&sources, None, cx);
     connecting(&sources, ServerKind::YouTubeMusic, cx);
-    let handle = window.window_handle();
-    finish_youtube(sources, inputs, Ok(jar), None, handle, cx);
+    finish_youtube(sources, Ok(jar), None, cx);
 }
 
 fn error_line(error: Option<SharedString>, cx: &App) -> Option<gpui::AnyElement> {
@@ -587,20 +583,13 @@ pub fn youtube_music_group(
                     ),
                     |row, (ix, &browser)| {
                         let sources = sources.clone();
-                        let inputs = inputs.clone();
                         row.child(
                             Button::new(("ytmusic-browser", ix))
                                 .small()
                                 .label(browser.title())
                                 .disabled(state.connecting)
-                                .on_click(move |_, window, cx| {
-                                    import_youtube(
-                                        sources.clone(),
-                                        inputs.clone(),
-                                        browser,
-                                        window,
-                                        cx,
-                                    );
+                                .on_click(move |_, _, cx| {
+                                    import_youtube(sources.clone(), browser, cx);
                                 }),
                         )
                     },
@@ -608,6 +597,7 @@ pub fn youtube_music_group(
                 let choices = sources.read(cx).youtube_choices().cloned();
                 let chooser = choices.map(|choices| {
                     let cancel_sources = sources.clone();
+                    let single = choices.accounts.len() == 1;
                     let buttons = choices.accounts.into_iter().enumerate().fold(
                         h_flex().flex_wrap().gap_2().items_center(),
                         |row, (ix, account)| {
@@ -638,18 +628,24 @@ pub fn youtube_music_group(
                     );
                     v_flex()
                         .gap_1p5()
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(muted)
-                                .child(strings.youtube_choose_account.clone()),
-                        )
+                        .child(div().text_sm().text_color(muted).child(if single {
+                            strings.youtube_single_account.clone()
+                        } else {
+                            strings.youtube_choose_account.clone()
+                        }))
                         .child(
                             buttons.child(
                                 Button::new("ytmusic-choose-cancel")
                                     .small()
                                     .label(strings.spotify_cancel.clone())
+                                    .disabled(state.connecting)
                                     .on_click(move |_, _, cx| {
+                                        set_connecting(
+                                            &cancel_sources,
+                                            ServerKind::YouTubeMusic,
+                                            ConnectState::default(),
+                                            cx,
+                                        );
                                         set_youtube_choices(&cancel_sources, None, cx);
                                     }),
                             ),
@@ -657,43 +653,39 @@ pub fn youtube_music_group(
                 });
                 let for_paste = sources.clone();
                 let for_inputs = inputs.clone();
-                let form =
-                    v_flex()
-                        .gap_2()
-                        .child(browsers)
-                        .children(chooser)
-                        .child(
-                            h_flex()
-                                .flex_wrap()
-                                .gap_2()
-                                .child(div().flex_shrink_0().w(px(300.)).child(
+                let form = v_flex()
+                    .gap_2()
+                    .child(browsers)
+                    .children(chooser)
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                div().flex_shrink_0().w(px(300.)).child(
                                     Input::new(&inputs.youtube_cookie).small().mask_toggle(),
-                                ))
-                                .child(
-                                    Button::new("ytmusic-connect")
-                                        .small()
-                                        .label(strings.youtube_connect.clone())
-                                        .loading(state.connecting)
-                                        .disabled(state.connecting)
-                                        .on_click(move |_, window, cx| {
-                                            paste_youtube(
-                                                for_paste.clone(),
-                                                for_inputs.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        }),
                                 ),
-                        )
-                        .when(state.connecting, |form| {
-                            form.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child(strings.youtube_preparing.clone()),
                             )
-                        })
-                        .children(error_line(state.error, cx));
+                            .child(
+                                Button::new("ytmusic-connect")
+                                    .small()
+                                    .label(strings.youtube_connect.clone())
+                                    .loading(state.connecting)
+                                    .disabled(state.connecting)
+                                    .on_click(move |_, _, cx| {
+                                        paste_youtube(for_paste.clone(), for_inputs.clone(), cx);
+                                    }),
+                            ),
+                    )
+                    .when(state.connecting, |form| {
+                        form.child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(strings.youtube_preparing.clone()),
+                        )
+                    })
+                    .children(error_line(state.error, cx));
                 v_flex().gap_3().w_full().children(list).child(form)
             }))
             .description(strings.youtube_desc.clone()),
@@ -703,6 +695,27 @@ pub fn youtube_music_group(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn youtube_selection_rejects_another_account_and_ambiguous_names() {
+        let unnamed = youtube_music::Account {
+            name: "Alex".into(),
+            ..Default::default()
+        };
+        let primary = youtube_music::Account {
+            handle: Some("@first".into()),
+            ..unnamed.clone()
+        };
+        let second = youtube_music::Account {
+            auth_user: 1,
+            handle: Some("@second".into()),
+            ..unnamed.clone()
+        };
+        let choices = [primary.clone(), second.clone()];
+        assert!(confirms_youtube_choice(&second, &second, &choices));
+        assert!(!confirms_youtube_choice(&second, &primary, &choices));
+        assert!(!confirms_youtube_choice(&second, &unnamed, &choices));
+    }
 
     #[test]
     fn client_ids_are_plain_alphanumeric_tokens() {

@@ -18,6 +18,8 @@ pub struct StreamingStrings {
     pub youtube_not_signed_in: SharedString,
     pub youtube_preparing: SharedString,
     pub youtube_choose_account: SharedString,
+    pub youtube_single_account: SharedString,
+    pub youtube_wrong_account: SharedString,
     pub playback_note: SharedString,
 }
 
@@ -48,7 +50,7 @@ static EN: StreamingStrings = StreamingStrings {
          sign-in from that browser, or paste a Cookie header copied from it. Only YouTube \
          cookies are kept, sealed like your other passwords.",
     ),
-    youtube_import_from: SharedString::new_static("Import sign-in from"),
+    youtube_import_from: SharedString::new_static("Choose an account from"),
     youtube_cookie: SharedString::new_static("…or paste a Cookie header"),
     youtube_connect: SharedString::new_static("Connect"),
     youtube_fill_cookie: SharedString::new_static(
@@ -58,8 +60,12 @@ static EN: StreamingStrings = StreamingStrings {
         "No YouTube sign-in was found. Sign in at music.youtube.com in that browser first.",
     ),
     youtube_preparing: SharedString::new_static("Importing sign-in…"),
-    youtube_choose_account: SharedString::new_static(
-        "Multiple YouTube accounts found — choose one:",
+    youtube_choose_account: SharedString::new_static("Choose a YouTube Music account to connect"),
+    youtube_single_account: SharedString::new_static(
+        "YouTube returned one account. Select it to connect, or switch accounts at music.youtube.com and import again.",
+    ),
+    youtube_wrong_account: SharedString::new_static(
+        "Pawse couldn't confirm that account. Switch to it at music.youtube.com, then import again. Nothing was saved.",
     ),
     playback_note: SharedString::new_static(
         "Spotify tracks play from matched YouTube Music audio. Connecting a YouTube Music \

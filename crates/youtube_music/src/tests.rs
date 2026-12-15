@@ -592,7 +592,10 @@ fn accounts_list_parses_multiple_google_and_brand_accounts() {
     assert_eq!(accounts[0].handle.as_deref(), Some("@mainuser"));
     assert_eq!(accounts[0].auth_user, 0);
     assert_eq!(accounts[0].page_id, None);
-    assert_eq!(accounts[0].label(), "Main User (@mainuser)");
+    assert_eq!(
+        accounts[0].label(),
+        "Main User (@mainuser · main@example.com)"
+    );
 
     assert_eq!(accounts[1].name, "Music Brand");
     assert_eq!(accounts[1].auth_user, 0);
@@ -658,4 +661,102 @@ fn dedup_accounts_merges_metadata_for_same_identity() {
     assert_eq!(unique[0].handle.as_deref(), Some("@alt"));
     assert_eq!(unique[0].byline.as_deref(), Some("alt@example.com"));
     assert_eq!(unique[1].page_id.as_deref(), Some("10999"));
+}
+
+#[test]
+fn the_full_web_switcher_is_requested_separately_from_music() {
+    let request = switcher_request(1_797_206_400);
+    assert_eq!(
+        request["requestType"],
+        "ACCOUNTS_LIST_REQUEST_TYPE_CHANNEL_SWITCHER"
+    );
+    assert_eq!(request["callCircumstance"], "SWITCHING_USERS_FULL");
+    assert_eq!(request["context"]["client"]["clientName"], "WEB");
+    assert_eq!(
+        request["context"]["client"]["clientVersion"],
+        "2.20261214.01.00"
+    );
+    assert_eq!(
+        context(1_797_206_400, None)["client"]["clientName"],
+        "WEB_REMIX"
+    );
+}
+
+#[test]
+fn web_switcher_keeps_google_emails_separate_even_with_the_same_display_name() {
+    let section = |email: &str, handle: &str, index: u32| {
+        json!({
+            "accountItemSectionRenderer": {
+                "header": {"googleAccountHeaderRenderer": {"email": {"simpleText": email}}},
+                "contents": [
+                    {"accountItem": {
+                        "accountName": {"simpleText": "Alex"},
+                        "channelHandle": {"runs": [{"text": handle}]},
+                        "serviceEndpoint": {"selectActiveIdentityEndpoint": {"supportedTokens": [
+                            {"accountSigninToken": {"signinUrl": format!("/signin?action_handle_signin=true&authuser={index}&next=%2F")}},
+                            {"datasyncIdToken": {"datasyncIdToken": "123||"}}
+                        ]}}
+                    }},
+                    {"compactLinkRenderer": {"title": {"simpleText": "Add account"}}},
+                    {"accountItem": {"isDisabled": true, "accountName": {"simpleText": "Signed out"}}}
+                ]
+            }
+        })
+    };
+    let response = json!({"data": {"actions": [{"accountSectionListRenderer": {"contents": [
+        section("one@example.com", "@first", 0),
+        section("two@example.com", "@second", 2)
+    ]}}]}});
+    let raw = format!(")]}}'\n{response}");
+    let found = parse::browser_switcher(raw.as_bytes());
+    assert_eq!(found.len(), 2);
+    assert_eq!(found, parse::accounts_list(&response, 0));
+    let accounts = discover_accounts(found[0].clone(), found, |_| panic!(), |_| panic!());
+    assert_eq!(accounts[0].label(), "Alex (@first · one@example.com)");
+    assert_eq!(accounts[1].label(), "Alex (@second · two@example.com)");
+    assert_eq!(accounts[1].auth_user, 2);
+    assert!(!accounts[1].matches_identity(&accounts[0]));
+    assert!(parse::browser_switcher(b"<html>").is_empty());
+}
+
+#[test]
+fn missing_session_indexes_do_not_collapse_distinct_accounts() {
+    let response = json!({"contents": [
+        {"accountItem": {"accountName": {"simpleText": "First"}}},
+        {"accountItemRenderer": {"accountName": {"simpleText": "Second"}}}
+    ]});
+    let found = parse::accounts_list(&response, 0);
+    let primary = found[0].clone();
+    let extra = Account {
+        auth_user: 2,
+        ..found[1].clone()
+    };
+    let accounts = discover_accounts(
+        primary.clone(),
+        found,
+        |idx| match idx {
+            1 => Ok(primary.clone()),
+            2 => Ok(extra.clone()),
+            _ => Err(Error::Auth),
+        },
+        |_| vec![],
+    );
+    assert_eq!(accounts, vec![primary, extra]);
+}
+
+#[test]
+fn a_fallback_to_the_wrong_email_fails_identity_verification() {
+    let first = Account {
+        name: "Alex".into(),
+        byline: Some("first@example.com".into()),
+        ..Default::default()
+    };
+    let second = Account {
+        byline: Some("second@example.com".into()),
+        ..first.clone()
+    };
+    assert!(!second.matches_identity(&first));
+    assert_eq!(dedup_accounts(vec![first.clone(), second]).len(), 2);
+    let accounts = discover_accounts(first.clone(), vec![], |_| Err(Error::Auth), |_| panic!());
+    assert_eq!(accounts, vec![first]);
 }

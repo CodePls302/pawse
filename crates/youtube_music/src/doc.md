@@ -30,9 +30,15 @@ Not here: how tracks become library songs and how Spotify borrows the audio
 - Requests carry `Cookie`, `X-Goog-AuthUser` (multi-login slot index, `0` by default),
   optional `X-Goog-PageId` + `context.user.onBehalfOfUser` (for Brand Accounts),
   `Origin`/`X-Origin`, and `Authorization: SAPISIDHASH <ts>_<sha1(ts SAPISID origin)>` (plus
-  the 1P/3P variants when those cookies exist). `Client::accounts` enumerates all signed-in
-  Google accounts and Brand Accounts via `account/accounts_list` (with `X-Goog-AuthUser`
-  probing as a fallback) so the user can pick which account to connect.
+  the 1P/3P variants when those cookies exist).
+- `Client::accounts` requests the full `WEB` channel switcher from `account/accounts_list`.
+  It reads both `accountItem` and `accountItemRenderer` entries, including the Google
+  email from each section when available. If no additional session is listed, it tries
+  the same-origin browser switcher and checks other Google session indexes, allowing
+  one gap. YouTube may expose only the active account.
+- Import always asks the user to confirm a choice. Pawse checks the selected account
+  against the Music account menu before saving, since a stale session index may
+  silently return the primary account.
 - `Tool::import_browser_cookies` runs `yt-dlp --cookies-from-browser <b> --cookies <file>`
   against a URL it cannot handle: yt-dlp loads the browser's cookies, fails without any
   network request, and still writes its jar on exit. The file holds every site's cookies, so
