@@ -113,14 +113,7 @@ impl PlaylistTracksView {
         let haystacks = build_haystacks(&tracks_all, &names.artists);
         let prefs = TrackListPrefs::read(cx.global::<SettingsStore>());
         let custom_cover_id = playlist_cover_id(source, &library);
-        let hero = Hero::load(
-            &tracks_all,
-            &names.artists,
-            custom_cover_id,
-            &mut services.cover_art_cache.borrow_mut(),
-            &library,
-        );
-
+        let cover_cache = services.cover_art_cache.clone();
         let current_track_id = services
             .playback_queue
             .borrow()
@@ -129,6 +122,14 @@ impl PlaylistTracksView {
         let is_playing = services
             .is_playing
             .load(std::sync::atomic::Ordering::Relaxed);
+        let hero = Hero::load(
+            &tracks_all,
+            &names.artists,
+            custom_cover_id,
+            &mut cover_cache.borrow_mut(),
+            &library,
+            cx,
+        );
 
         let library_subscription = cx.subscribe(
             &library_event_bus,
@@ -251,7 +252,8 @@ impl PlaylistTracksView {
     }
 
     fn reload_tracks(&mut self, cx: &mut Context<Self>) {
-        let library = cx.global::<Services>().library.clone();
+        let services = cx.global::<Services>();
+        let (cover_cache, library) = (services.cover_art_cache.clone(), services.library.clone());
         self.tracks_all = load_tracks(self.source, &library);
         self.names = TrackNames::load(&library, &self.tracks_all);
         self.haystacks = build_haystacks(&self.tracks_all, &self.names.artists);
@@ -260,8 +262,9 @@ impl PlaylistTracksView {
             &self.tracks_all,
             &self.names.artists,
             custom_cover_id,
-            &mut cx.global::<Services>().cover_art_cache.borrow_mut(),
+            &mut cover_cache.borrow_mut(),
             &library,
+            cx,
         );
         self.unavailable = unavailable_label(&self.tracks_all, self.prefs.unavailable);
         self.recompute_visible(cx);
@@ -270,7 +273,7 @@ impl PlaylistTracksView {
 
     fn reload_playlist_meta(&mut self, playlist_id: i64, cx: &mut Context<Self>) {
         let services = cx.global::<Services>();
-        let library = services.library.clone();
+        let (cover_cache, library) = (services.cover_art_cache.clone(), services.library.clone());
         if let Some(summary) = library
             .playlists()
             .into_iter()
@@ -279,8 +282,9 @@ impl PlaylistTracksView {
             self.name = summary.name.into();
             self.hero.set_custom_cover(
                 summary.cover_art_id,
-                &mut services.cover_art_cache.borrow_mut(),
+                &mut cover_cache.borrow_mut(),
                 &library,
+                cx,
             );
             cx.notify();
         }

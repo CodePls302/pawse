@@ -282,7 +282,7 @@ pub fn sync_tracked_playlists_now(cx: &mut App) {
         .collect();
     let library = &cx.global::<Services>().library;
     for server in servers {
-        library.sync_tracked_playlists(server, sync.scope, true);
+        library.sync_tracked_playlists(server, sync.scope, true, true);
     }
 }
 
@@ -305,7 +305,7 @@ fn sync_tracked_playlists_periodic(cx: &mut App) {
         })
         .collect();
     for server in servers {
-        library.sync_tracked_playlists(server, sync.scope, true);
+        library.sync_tracked_playlists(server, sync.scope, true, false);
     }
 }
 
@@ -322,7 +322,7 @@ pub fn on_remote_sync_finished(key: &str, cx: &mut App) {
     };
     cx.global::<Services>()
         .library
-        .sync_tracked_playlists(server, sync.scope, false);
+        .sync_tracked_playlists(server, sync.scope, false, false);
 }
 
 pub fn watch_playlist_sync(cx: &mut App) {

@@ -372,6 +372,26 @@ fn notify_scan_event(event: &LibraryEvent, cx: &mut App) {
                     .title(strings.refresh_failed_title.clone()),
             }
         }
+        LibraryEvent::RemotePlaylistsTracked {
+            manual, outcome, ..
+        } => {
+            let strings = ui_resources::i18n::playlist_features_strings();
+            match outcome {
+                Ok(report) if report.playlists_created + report.playlists_updated > 0 => {
+                    Notification::success(strings.sync_summary(
+                        report.playlists_created,
+                        report.playlists_updated,
+                        report.total_tracks,
+                    ))
+                    .title(strings.sync_title.clone())
+                }
+                Ok(_) if *manual => Notification::info(strings.sync_up_to_date.clone())
+                    .title(strings.sync_title.clone()),
+                Ok(_) => return,
+                Err(err) => Notification::error(crate::library_sources::describe_error(err))
+                    .title(strings.sync_failed_title.clone()),
+            }
+        }
         _ => return,
     };
     let Some(handle) = crate::main_window(cx) else {

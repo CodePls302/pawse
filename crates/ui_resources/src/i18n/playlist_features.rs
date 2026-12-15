@@ -20,6 +20,7 @@ pub struct PlaylistFeaturesStrings {
     pub cover_failed_title: SharedString,
     pub cover_unreadable: SharedString,
     pub cover_bad_format: SharedString,
+    pub cover_save_failed: SharedString,
     pub save: SharedString,
     pub new_group_tooltip: SharedString,
     pub new_group_title: SharedString,
@@ -53,6 +54,10 @@ pub struct PlaylistFeaturesStrings {
     pub no_sources_hint: SharedString,
     pub sync_now: SharedString,
     pub sync_now_desc: SharedString,
+    pub sync_title: SharedString,
+    pub sync_summary_t: SharedString,
+    pub sync_up_to_date: SharedString,
+    pub sync_failed_title: SharedString,
 }
 
 impl PlaylistFeaturesStrings {
@@ -66,6 +71,17 @@ impl PlaylistFeaturesStrings {
 
     pub fn refresh_not_found(&self, name: &str) -> String {
         fill(&self.refresh_not_found_t, &[name])
+    }
+
+    pub fn sync_summary(&self, created: usize, updated: usize, tracks: usize) -> String {
+        fill(
+            &self.sync_summary_t,
+            &[
+                &created.to_string(),
+                &updated.to_string(),
+                &tracks.to_string(),
+            ],
+        )
     }
 }
 
@@ -93,6 +109,7 @@ static EN: PlaylistFeaturesStrings = PlaylistFeaturesStrings {
     cover_failed_title: SharedString::new_static("Could not load cover image"),
     cover_unreadable: SharedString::new_static("Failed to read the selected file."),
     cover_bad_format: SharedString::new_static("Choose a JPEG, PNG, or WebP image."),
+    cover_save_failed: SharedString::new_static("Failed to save the selected cover image."),
     save: SharedString::new_static("Save"),
     new_group_tooltip: SharedString::new_static("New playlist group"),
     new_group_title: SharedString::new_static("New playlist group"),
@@ -144,4 +161,8 @@ static EN: PlaylistFeaturesStrings = PlaylistFeaturesStrings {
     sync_now_desc: SharedString::new_static(
         "Refresh catalogs and update tracked playlists from all selected sources right away.",
     ),
+    sync_title: SharedString::new_static("Playlists synced"),
+    sync_summary_t: SharedString::new_static("Created: {} · Updated: {} · Tracks: {}"),
+    sync_up_to_date: SharedString::new_static("Tracked playlists are already up to date."),
+    sync_failed_title: SharedString::new_static("Could not sync playlists"),
 };

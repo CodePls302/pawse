@@ -37,7 +37,7 @@ struct PlaylistEditView {
     initial_name: String,
     file_backed: bool,
     name_input: Entity<InputState>,
-    existing_custom_cover: Option<Arc<Image>>,
+    existing_custom_cover: Option<Arc<RenderImage>>,
     auto_covers: Vec<Arc<Image>>,
     cover_edit: CoverEdit,
     cover_preview: Option<Arc<RenderImage>>,
@@ -56,11 +56,8 @@ impl PlaylistEditView {
         let file_backed = playlist.file_path.is_some();
         let existing_custom_cover = playlist.cover_art_id.and_then(|id| {
             let services = cx.global::<Services>();
-            let library = services.library.clone();
-            services
-                .cover_art_cache
-                .borrow_mut()
-                .get_small(Some(id), &library)
+            let (cache, library) = (services.cover_art_cache.clone(), services.library.clone());
+            cache.borrow_mut().get_large(Some(id), &library, cx)
         });
         let name_input = cx.new(|cx| {
             let mut input = InputState::new(window, cx).placeholder(tr().playlist_name.clone());
@@ -104,7 +101,7 @@ impl PlaylistEditView {
     }
 
     fn can_save(&self, cx: &App) -> bool {
-        self.file_backed || !self.name_input.read(cx).value().trim().is_empty()
+        !self.picking && (self.file_backed || !self.name_input.read(cx).value().trim().is_empty())
     }
 
     fn pick_cover(&mut self, cx: &mut Context<Self>) {
@@ -115,7 +112,10 @@ impl PlaylistEditView {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let picked = rfd::AsyncFileDialog::new()
-                .add_filter("Image", &["jpg", "jpeg", "png", "webp"])
+                .add_filter(
+                    "Image",
+                    &["jpg", "jpeg", "png", "webp", "JPG", "JPEG", "PNG", "WEBP"],
+                )
                 .pick_file()
                 .await;
             let Some(handle) = picked else {
@@ -192,6 +192,9 @@ impl PlaylistEditView {
     }
 
     fn save(&self, cx: &mut Context<Self>) -> bool {
+        if self.picking {
+            return false;
+        }
         let new_name = self.name_input.read(cx).value().trim().to_string();
         if !self.file_backed && new_name.is_empty() {
             return false;
@@ -214,6 +217,12 @@ impl PlaylistEditView {
                         if let Some(cover_id) = library.save_cover_art(&bytes, &source_path, false)
                         {
                             library.set_playlist_cover(playlist_id, Some(cover_id));
+                        } else {
+                            let strings = playlist_features_strings();
+                            diagnostics::notify_error(
+                                strings.cover_failed_title.to_string(),
+                                strings.cover_save_failed.to_string(),
+                            );
                         }
                     })
                     .detach();
@@ -245,13 +254,10 @@ impl Render for PlaylistEditView {
             (CoverEdit::Replace { .. }, Some(tile)) => {
                 cover_tile(Some(tile), PREVIEW_SIZE, 8., placeholder_bg, muted_fg)
             }
-            (CoverEdit::Keep, _) => cover_mosaic(
+            (CoverEdit::Keep, _) if self.existing_custom_cover.is_some() => cover_tile(
                 self.existing_custom_cover.as_ref(),
-                &self.auto_covers,
                 PREVIEW_SIZE,
-                2.,
                 8.,
-                4.,
                 placeholder_bg,
                 muted_fg,
             ),

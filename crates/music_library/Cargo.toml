@@ -8,7 +8,7 @@ publish = false
 rusqlite = { version = "0.41", features = ["bundled"] }
 thiserror = "2.0"
 dirs = "6.0"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

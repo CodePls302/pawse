@@ -357,20 +357,22 @@ pub fn copy_into_playlists(
         if playlist.items.is_empty() || name.is_empty() {
             continue;
         }
-        let (id, created, linked) = match local.get(name) {
-            Some(&(id, linked)) => (id, false, linked),
-            None => {
-                let id = repo.create_playlist(name)?;
-                local.insert(name.to_string(), (id, playlist.remote.is_some()));
-                (id, true, false)
-            }
+        let existing_remote = match &playlist.remote {
+            Some((source_id, remote_id)) => repo.find_playlist_by_remote(*source_id, remote_id)?,
+            None => None,
         };
-        if !linked
-            && let Some((source_id, remote_id)) = &playlist.remote
-            && repo
-                .find_playlist_by_remote(*source_id, remote_id)?
-                .is_none()
-        {
+        let (id, created, linked) = match existing_remote {
+            Some(summary) => (summary.id, false, true),
+            None => match local.get(name) {
+                Some(&(id, linked)) => (id, false, linked),
+                None => {
+                    let id = repo.create_playlist(name)?;
+                    local.insert(name.to_string(), (id, playlist.remote.is_some()));
+                    (id, true, false)
+                }
+            },
+        };
+        if !linked && let Some((source_id, remote_id)) = &playlist.remote {
             repo.link_playlist_remote(id, *source_id, remote_id)?;
             if let Some(entry) = local.get_mut(name) {
                 entry.1 = true;
@@ -433,6 +435,9 @@ pub fn sync_tracked_playlists(
         let (playlist_id, created, existing_synced) = match existing {
             Some(summary) => (summary.id, false, summary.remote_synced_at),
             None => {
+                if track_ids.is_empty() {
+                    continue;
+                }
                 let key = name.to_lowercase();
                 if let Some(id) = unlinked_by_name.remove(&key) {
                     if !rp.id.is_empty() {
@@ -440,9 +445,6 @@ pub fn sync_tracked_playlists(
                     }
                     (id, false, None)
                 } else {
-                    if track_ids.is_empty() {
-                        continue;
-                    }
                     let id = repo.create_playlist(name)?;
                     if !rp.id.is_empty() {
                         repo.link_playlist_remote(id, source_id, &rp.id)?;
@@ -477,83 +479,128 @@ pub fn sync_tracked_playlists(
     Ok((report, touched))
 }
 
-pub fn sync_remote_playlists(
-    repo: &dyn LibraryRepository,
-    source_id: i64,
-    config: &RemoteConfig,
-    scope: PlaylistScope,
-) -> Result<(PlaylistSyncReport, Vec<i64>), RemoteError> {
-    let remote = config.client().playlists(scope)?;
-    Ok(sync_tracked_playlists(repo, source_id, remote)?)
+struct CatalogSyncResult {
+    result: Result<bool, RemoteError>,
+    moved: Option<RemoteConfig>,
 }
 
 fn sync_catalog_for_refresh(
     repo: &dyn LibraryRepository,
     source_id: i64,
     config: &RemoteConfig,
-) -> Result<bool, RemoteError> {
+) -> CatalogSyncResult {
     let mut outcome = sync_server(repo, source_id, config);
-    outcome.result?;
+    let moved = outcome.moved.take();
+    if let Err(err) = outcome.result {
+        return CatalogSyncResult {
+            result: Err(err),
+            moved,
+        };
+    }
     let mut changed = outcome.changed;
     if let Some(covers) = outcome.covers.take() {
         changed |= fetch_covers(repo, covers, &|_, _| {});
     }
-    Ok(changed)
+    CatalogSyncResult {
+        result: Ok(changed),
+        moved,
+    }
 }
 
-pub fn refresh_linked_playlist(
+fn fetch_playlist_keys(
+    config: &RemoteConfig,
+    remote_id: &str,
+    fallback_keys: Option<Vec<String>>,
+) -> Result<Option<Vec<String>>, RemoteError> {
+    if remote_id.is_empty() {
+        return Ok(fallback_keys);
+    }
+    let client = config.client();
+    match client.playlist_tracks(remote_id) {
+        Ok(keys) => Ok(Some(keys)),
+        Err(RemoteError::Unsupported) => {
+            if fallback_keys.is_some() {
+                return Ok(fallback_keys);
+            }
+            let all = client.playlists(PlaylistScope::All)?;
+            Ok(all.into_iter().find(|p| p.id == remote_id).map(|p| p.keys))
+        }
+        Err(RemoteError::NotFound(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn apply_refreshed_playlist(
     repo: &dyn LibraryRepository,
     playlist_id: i64,
     playlist_name: String,
     source_id: i64,
-    remote_id: &str,
-    config: &RemoteConfig,
-) -> Result<(PlaylistRefreshOutcome, bool), RemoteError> {
-    let catalog_changed = sync_catalog_for_refresh(repo, source_id, config)?;
-    let client = config.client();
-    let keys = match client.playlist_tracks(remote_id) {
-        Ok(keys) => keys,
-        Err(RemoteError::Unsupported) => {
-            let all = client.playlists(PlaylistScope::All)?;
-            match all.into_iter().find(|p| p.id == remote_id) {
-                Some(found) => found.keys,
-                None => {
-                    return Ok((
-                        PlaylistRefreshOutcome::NotFound { playlist_name },
-                        catalog_changed,
-                    ));
-                }
-            }
-        }
-        Err(RemoteError::NotFound(_)) => {
-            return Ok((
-                PlaylistRefreshOutcome::NotFound { playlist_name },
-                catalog_changed,
-            ));
-        }
-        Err(e) => return Err(e),
-    };
-    let items_map = repo.items_by_remote_key(source_id, &keys)?;
-    let (track_ids, _) = resolve_keys_in_order(&items_map, &keys);
+    link_remote_id: Option<&str>,
+    keys: &[String],
+) -> music_library::Result<PlaylistRefreshOutcome> {
+    if let Some(remote_id) = link_remote_id
+        && !remote_id.is_empty()
+        && repo
+            .find_playlist_by_remote(source_id, remote_id)?
+            .is_none()
+    {
+        repo.link_playlist_remote(playlist_id, source_id, remote_id)?;
+    }
+    let items_map = repo.items_by_remote_key(source_id, keys)?;
+    let (track_ids, _) = resolve_keys_in_order(&items_map, keys);
     repo.replace_playlist_tracks(playlist_id, &track_ids, Some(unix_now_ms()))?;
-    Ok((
-        PlaylistRefreshOutcome::Updated {
-            playlist_name,
-            track_count: track_ids.len(),
-        },
-        catalog_changed,
-    ))
+    Ok(PlaylistRefreshOutcome::Updated {
+        playlist_name,
+        track_count: track_ids.len(),
+    })
 }
 
-pub fn refresh_unlinked_playlist(
+pub struct LinkedPlaylist<'a> {
+    pub id: i64,
+    pub name: String,
+    pub source_id: i64,
+    pub remote_id: &'a str,
+}
+
+pub fn refresh_linked_playlist<G>(
     repo: &dyn LibraryRepository,
-    playlist_id: i64,
-    playlist_name: String,
-    servers: &[RemoteServer],
+    target: LinkedPlaylist<'_>,
+    server: &RemoteServer,
+    claim_server: impl FnOnce(&str) -> Result<G, RemoteError>,
+    on_moved: impl FnOnce(RemoteConfig),
 ) -> Result<(PlaylistRefreshOutcome, bool), RemoteError> {
+    let _claim = claim_server(&server.key())?;
+    let cat = sync_catalog_for_refresh(repo, target.source_id, &server.config);
+    if let Some(moved) = cat.moved {
+        on_moved(moved);
+    }
+    let catalog_changed = cat.result?;
+    let Some(keys) = fetch_playlist_keys(&server.config, target.remote_id, None)? else {
+        return Ok((
+            PlaylistRefreshOutcome::NotFound {
+                playlist_name: target.name,
+            },
+            catalog_changed,
+        ));
+    };
+    let outcome =
+        apply_refreshed_playlist(repo, target.id, target.name, target.source_id, None, &keys)?;
+    Ok((outcome, catalog_changed))
+}
+
+struct MatchedRemotePlaylist<'a> {
+    server: &'a RemoteServer,
+    source_id: i64,
+    playlist: RemotePlaylist,
+}
+
+fn find_unlinked_remote_playlist<'a>(
+    repo: &dyn LibraryRepository,
+    playlist_name: &str,
+    servers: &'a [RemoteServer],
+) -> Result<Option<MatchedRemotePlaylist<'a>>, RemoteError> {
     let ids = source_ids(repo);
     let wanted = playlist_name.trim();
-    let mut catalog_changed = false;
     let mut any_succeeded = false;
     let mut last_error: Option<RemoteError> = None;
 
@@ -564,14 +611,6 @@ pub fn refresh_unlinked_playlist(
         let Some(&source_id) = ids.get(&server.key()) else {
             continue;
         };
-        match sync_catalog_for_refresh(repo, source_id, &server.config) {
-            Ok(changed) => catalog_changed |= changed,
-            Err(e) => {
-                log::warn!("Refresh playlist: syncing {} failed: {e:?}", server.key());
-                last_error = Some(e);
-                continue;
-            }
-        }
         let playlists = match server.config.client().playlists(PlaylistScope::All) {
             Ok(list) => {
                 any_succeeded = true;
@@ -590,34 +629,58 @@ pub fn refresh_unlinked_playlist(
             .into_iter()
             .find(|p| p.name.trim().eq_ignore_ascii_case(wanted))
         {
-            if !found.id.is_empty()
-                && repo
-                    .find_playlist_by_remote(source_id, &found.id)?
-                    .is_none()
-            {
-                repo.link_playlist_remote(playlist_id, source_id, &found.id)?;
-            }
-            let items_map = repo.items_by_remote_key(source_id, &found.keys)?;
-            let (track_ids, _) = resolve_keys_in_order(&items_map, &found.keys);
-            repo.replace_playlist_tracks(playlist_id, &track_ids, Some(unix_now_ms()))?;
-            return Ok((
-                PlaylistRefreshOutcome::Updated {
-                    playlist_name,
-                    track_count: track_ids.len(),
-                },
-                catalog_changed,
-            ));
+            return Ok(Some(MatchedRemotePlaylist {
+                server,
+                source_id,
+                playlist: found,
+            }));
         }
     }
 
     if !any_succeeded && let Some(err) = last_error {
         return Err(err);
     }
+    Ok(None)
+}
 
-    Ok((
-        PlaylistRefreshOutcome::NotFound { playlist_name },
-        catalog_changed,
-    ))
+pub fn refresh_unlinked_playlist<G>(
+    repo: &dyn LibraryRepository,
+    playlist_id: i64,
+    playlist_name: String,
+    servers: &[RemoteServer],
+    claim_server: impl FnOnce(&str) -> Result<G, RemoteError>,
+    on_moved: impl FnOnce(RemoteConfig),
+) -> Result<(PlaylistRefreshOutcome, bool), RemoteError> {
+    let Some(matched) = find_unlinked_remote_playlist(repo, &playlist_name, servers)? else {
+        return Ok((PlaylistRefreshOutcome::NotFound { playlist_name }, false));
+    };
+    let _claim = claim_server(&matched.server.key())?;
+    let cat = sync_catalog_for_refresh(repo, matched.source_id, &matched.server.config);
+    if let Some(moved) = cat.moved {
+        on_moved(moved);
+    }
+    let catalog_changed = cat.result?;
+    let Some(keys) = fetch_playlist_keys(
+        &matched.server.config,
+        &matched.playlist.id,
+        Some(matched.playlist.keys),
+    )?
+    else {
+        return Ok((
+            PlaylistRefreshOutcome::NotFound { playlist_name },
+            catalog_changed,
+        ));
+    };
+    let link_id = (!matched.playlist.id.is_empty()).then_some(matched.playlist.id.as_str());
+    let outcome = apply_refreshed_playlist(
+        repo,
+        playlist_id,
+        playlist_name,
+        matched.source_id,
+        link_id,
+        &keys,
+    )?;
+    Ok((outcome, catalog_changed))
 }
 
 pub fn fetch_covers(
@@ -1565,7 +1628,20 @@ mod tests {
         let (&source_id, _) = configs.iter().next().unwrap();
 
         let pid = repo.create_playlist("road").unwrap();
-        let (outcome, _) = refresh_unlinked_playlist(&repo, pid, "road".into(), &servers).unwrap();
+        let claimed = std::sync::Mutex::new(Vec::new());
+        let (outcome, _) = refresh_unlinked_playlist(
+            &repo,
+            pid,
+            "road".into(),
+            &servers,
+            |key| {
+                claimed.lock().unwrap().push(key.to_string());
+                Ok(())
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(claimed.into_inner().unwrap(), vec![servers[0].key()]);
         assert_eq!(
             outcome,
             PlaylistRefreshOutcome::Updated {
@@ -1585,11 +1661,15 @@ mod tests {
         // Linked refresh works directly via playlist_tracks().
         let (outcome2, _) = refresh_linked_playlist(
             &repo,
-            pid,
-            "road".into(),
-            source_id,
-            "p1",
-            &servers[0].config,
+            LinkedPlaylist {
+                id: pid,
+                name: "road".into(),
+                source_id,
+                remote_id: "p1",
+            },
+            &servers[0],
+            |_| Ok(()),
+            |_| {},
         )
         .unwrap();
         assert_eq!(
@@ -1600,16 +1680,144 @@ mod tests {
             }
         );
 
-        // Unmatched name returns NotFound.
+        // Unmatched name returns NotFound WITHOUT claiming/syncing any server catalog.
         let missing_id = repo.create_playlist("No Such Playlist").unwrap();
-        let (missing, _) =
-            refresh_unlinked_playlist(&repo, missing_id, "No Such Playlist".into(), &servers)
-                .unwrap();
+        let claimed_missing = std::sync::Mutex::new(Vec::new());
+        let (missing, catalog_changed) = refresh_unlinked_playlist(
+            &repo,
+            missing_id,
+            "No Such Playlist".into(),
+            &servers,
+            |key| {
+                claimed_missing.lock().unwrap().push(key.to_string());
+                Ok(())
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert!(claimed_missing.into_inner().unwrap().is_empty());
+        assert!(!catalog_changed);
         assert_eq!(
             missing,
             PlaylistRefreshOutcome::NotFound {
                 playlist_name: "No Such Playlist".into(),
             }
         );
+    }
+
+    #[test]
+    fn copy_into_playlists_matches_by_remote_id_after_local_rename() {
+        let repo = temp_db("copy-remote-rename");
+        repo.reconcile_local_sources(&[LocalFolder {
+            path: "/music".into(),
+            available: true,
+        }])
+        .unwrap();
+        scan_local(&repo, vec![local_track()]);
+        let url = stub_server();
+        let servers = vec![server(&url)];
+        let (configs, _) = reconcile(&repo, &servers);
+        let (&source_id, _) = configs.iter().next().unwrap();
+        sync(&repo, source_id, &servers[0].config).result.unwrap();
+        scan_local(&repo, vec![local_track()]);
+
+        let tracks = repo.all_tracks().unwrap();
+        let id_of = |path: &str| tracks.iter().find(|t| t.path == path).unwrap().id;
+        let local = id_of("/music/x/a.flac");
+        let remote = id_of(&music_library::remote::locator(source_id, "s2", "mp3"));
+
+        let (first_report, first_touched) = copy_into_playlists(
+            &repo,
+            vec![FoundPlaylist {
+                name: "Road".into(),
+                items: vec![local],
+                found: 1,
+                total: 1,
+                remote: Some((source_id, "rp-road".into())),
+            }],
+        )
+        .unwrap();
+        assert_eq!((first_report.playlists, first_report.added), (1, 1));
+        let pid = first_touched[0];
+
+        // Rename locally; re-importing the same remote playlist must update it,
+        // NOT create a duplicate playlist named "Road".
+        repo.rename_playlist(pid, "Highway Mix").unwrap();
+        let (second_report, second_touched) = copy_into_playlists(
+            &repo,
+            vec![FoundPlaylist {
+                name: "Road".into(),
+                items: vec![local, remote],
+                found: 2,
+                total: 2,
+                remote: Some((source_id, "rp-road".into())),
+            }],
+        )
+        .unwrap();
+        assert_eq!((second_report.playlists, second_report.added), (1, 1));
+        assert_eq!(second_touched, vec![pid]);
+
+        let playlists = repo.playlists().unwrap();
+        assert_eq!(playlists.len(), 1);
+        assert_eq!(playlists[0].id, pid);
+        assert_eq!(playlists[0].name, "Highway Mix");
+        let entries: Vec<i64> = repo
+            .tracks_for_playlist(pid)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(entries, vec![local, remote]);
+    }
+
+    #[test]
+    fn sync_tracked_playlists_does_not_link_or_wipe_unlinked_playlist_when_remote_is_empty() {
+        let repo = temp_db("tracked-no-wipe");
+        repo.reconcile_local_sources(&[LocalFolder {
+            path: "/music".into(),
+            available: true,
+        }])
+        .unwrap();
+        scan_local(&repo, vec![local_track()]);
+        let url = stub_server();
+        let servers = vec![server(&url)];
+        let (configs, _) = reconcile(&repo, &servers);
+        let (&source_id, _) = configs.iter().next().unwrap();
+
+        let local_id = repo.all_tracks().unwrap()[0].id;
+        let pid = repo.create_playlist("Chill").unwrap();
+        repo.add_tracks_to_playlist(pid, &[local_id]).unwrap();
+
+        // Remote playlist shares the name "Chill" but resolves to 0 local/synced tracks.
+        let (report, touched) = sync_tracked_playlists(
+            &repo,
+            source_id,
+            vec![RemotePlaylist {
+                id: "rp-chill".into(),
+                name: "Chill".into(),
+                keys: vec!["not-in-library".into()],
+            }],
+        )
+        .unwrap();
+
+        assert_eq!(report.playlists_created, 0);
+        assert_eq!(report.playlists_updated, 0);
+        assert!(touched.is_empty());
+
+        let summary = repo
+            .playlists()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == pid)
+            .unwrap();
+        assert_eq!(summary.source_id, None);
+        assert_eq!(summary.remote_id, None);
+        let entries: Vec<i64> = repo
+            .tracks_for_playlist(pid)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(entries, vec![local_id]);
     }
 }

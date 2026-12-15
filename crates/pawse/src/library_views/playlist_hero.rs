@@ -8,11 +8,11 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, FontWeight, Hsla, Image, IntoElement, ParentElement, SharedString, Styled, div, px,
-    rems,
+    AnyElement, App, FontWeight, Hsla, Image, IntoElement, ParentElement, RenderImage,
+    SharedString, Styled, div, px, rems,
 };
 use gpui_component::{h_flex, v_flex};
-use ui_components::cover_thumb::{cover_mosaic, cover_thumb};
+use ui_components::cover_thumb::{cover_mosaic, cover_thumb, cover_tile};
 
 use crate::cover_art_cache::CoverArtCache;
 use crate::library_service::LibraryService;
@@ -34,7 +34,7 @@ pub(crate) struct Hero {
     tracks: usize,
     total_ms: i64,
     top_artists: SharedString,
-    custom_cover: Option<Arc<Image>>,
+    custom_cover: Option<Arc<RenderImage>>,
     covers: Vec<Arc<Image>>,
 }
 
@@ -45,8 +45,10 @@ impl Hero {
         custom_cover_id: Option<i64>,
         cover_cache: &mut CoverArtCache,
         library: &LibraryService,
+        cx: &mut App,
     ) -> Self {
-        let custom_cover = custom_cover_id.and_then(|id| cover_cache.get_small(Some(id), library));
+        let custom_cover =
+            custom_cover_id.and_then(|id| cover_cache.get_large(Some(id), library, cx));
         let covers = distinct_ids(tracks.iter().map(|t| t.cover_art_id), MAX_COVERS)
             .into_iter()
             .filter_map(|id| cover_cache.get_small(Some(id), library))
@@ -68,8 +70,10 @@ impl Hero {
         custom_cover_id: Option<i64>,
         cover_cache: &mut CoverArtCache,
         library: &LibraryService,
+        cx: &mut App,
     ) {
-        self.custom_cover = custom_cover_id.and_then(|id| cover_cache.get_small(Some(id), library));
+        self.custom_cover =
+            custom_cover_id.and_then(|id| cover_cache.get_large(Some(id), library, cx));
     }
 }
 
@@ -124,9 +128,25 @@ pub(crate) struct HeroColors {
     pub placeholder_fg: Hsla,
 }
 
-fn mosaic(custom: Option<&Arc<Image>>, covers: &[Arc<Image>], colors: HeroColors) -> AnyElement {
+fn mosaic(
+    custom: Option<&Arc<RenderImage>>,
+    covers: &[Arc<Image>],
+    colors: HeroColors,
+) -> AnyElement {
+    if let Some(custom) = custom {
+        return div()
+            .flex_shrink_0()
+            .child(cover_tile(
+                Some(custom),
+                MOSAIC,
+                8.,
+                colors.placeholder_bg,
+                colors.placeholder_fg,
+            ))
+            .into_any_element();
+    }
     cover_mosaic(
-        custom,
+        None,
         covers,
         MOSAIC,
         MOSAIC_GAP,

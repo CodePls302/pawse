@@ -92,6 +92,7 @@ pub static ID: Strings = lang! {
     server_fill_fields: "Isi alamat dan nama pengguna",
     server_not_synced: "Server belum disinkronkan",
     server_still_syncing: "Server masih disinkronkan; coba lagi setelah selesai",
+    server_unsupported: "Tidak didukung oleh server ini",
     torrents: "Torrent",
     torrents_desc: "Sinkronisasi pertama bisa memakan waktu: Pawse harus menemukan peer dan membaca tag setiap file.",
     torrent_magnet: "Tautan magnet",

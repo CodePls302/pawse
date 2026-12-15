@@ -169,6 +169,7 @@ pub struct Strings {
     pub server_fill_fields: SharedString,
     pub server_not_synced: SharedString,
     pub server_still_syncing: SharedString,
+    pub server_unsupported: SharedString,
     pub torrents: SharedString,
     pub torrents_desc: SharedString,
     pub torrent_magnet: SharedString,

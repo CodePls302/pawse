@@ -92,6 +92,7 @@ pub static VI: Strings = lang! {
     server_fill_fields: "Nhập địa chỉ và tên người dùng",
     server_not_synced: "Máy chủ chưa được đồng bộ",
     server_still_syncing: "Máy chủ vẫn đang đồng bộ, hãy thử lại khi hoàn tất",
+    server_unsupported: "Máy chủ này không hỗ trợ",
     torrents: "Torrent",
     torrents_desc: "Lần đồng bộ đầu tiên có thể mất một lúc: Pawse cần tìm peer và đọc thẻ của từng tệp.",
     torrent_magnet: "Liên kết magnet",

@@ -141,6 +141,43 @@ pub fn sync_folder(
     repo.apply_file_playlists(&upsert, &remove)
 }
 
+pub fn refresh_single_file(
+    repo: &dyn LibraryRepository,
+    path: &Path,
+) -> music_library::Result<FilePlaylistChanges> {
+    let Ok(meta) = std::fs::metadata(path) else {
+        log::warn!("Failed to stat playlist {}", path.display());
+        return Ok(FilePlaylistChanges::default());
+    };
+    let playlist = match playlist_file::read(path) {
+        Ok(playlist) => playlist,
+        Err(e) => {
+            log::warn!("Failed to read playlist {}: {e}", path.display());
+            return Ok(FilePlaylistChanges::default());
+        }
+    };
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let size = meta.len() as i64;
+    let resolved = resolve(repo, std::slice::from_ref(&playlist), false)?;
+    let items = resolved
+        .into_iter()
+        .next()
+        .map_or_else(Vec::new, |r| r.items);
+    let fp = FilePlaylist {
+        path: path_key(path),
+        name: playlist.name,
+        mtime,
+        size,
+        items,
+    };
+    repo.apply_file_playlists(&[fp], &[])
+}
+
 fn resolve(
     repo: &dyn LibraryRepository,
     playlists: &[Playlist],
@@ -467,5 +504,65 @@ mod tests {
                 .iter()
                 .all(|playlist| playlist.file_path.is_none())
         );
+    }
+
+    #[test]
+    fn refreshing_one_file_playlist_preserves_other_file_playlists_and_metadata() {
+        let fx = Fixture::new(&["A/01.flac", "A/02.flac", "B/03.flac"]);
+        let first_path = fx.write("A/first.m3u", "01.flac\n");
+        let second_path = fx.write("B/second.m3u", "03.flac\n");
+
+        let created = sync_folder(&fx.repo, &fx.walk(), &[], true).unwrap();
+        assert!(created.listing);
+
+        let playlists = fx.repo.playlists().unwrap();
+        assert_eq!(playlists.len(), 2);
+        let first = playlists
+            .iter()
+            .find(|p| p.file_path.as_deref() == Some(path_key(&first_path).as_str()))
+            .unwrap()
+            .clone();
+        let second = playlists
+            .iter()
+            .find(|p| p.file_path.as_deref() == Some(path_key(&second_path).as_str()))
+            .unwrap()
+            .clone();
+
+        // Give the second file-backed playlist custom cover, pin, and group metadata.
+        let mut png = Vec::new();
+        image::RgbImage::from_pixel(4, 4, image::Rgb([10, 200, 10]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let cover_id = fx.repo.save_cover_art(&png, "/custom.png", false).unwrap();
+        let group = fx.repo.create_playlist_group("Folder Mixes").unwrap();
+        fx.repo
+            .set_playlist_cover(second.id, Some(cover_id))
+            .unwrap();
+        fx.repo.set_playlist_pinned(second.id, true).unwrap();
+        fx.repo
+            .set_playlist_group(second.id, Some(group.id))
+            .unwrap();
+
+        // Edit the first file and refresh ONLY that single file.
+        std::fs::write(&first_path, "01.flac\n02.flac\n").unwrap();
+        let changes = refresh_single_file(&fx.repo, &first_path).unwrap();
+        assert_eq!(changes.tracks, vec![first.id]);
+        assert_eq!(
+            fx.entries(first.id),
+            vec![fx.id("A/01.flac"), fx.id("A/02.flac")]
+        );
+
+        // The other file-backed playlist and all its custom metadata must remain intact.
+        let after = fx.repo.playlists().unwrap();
+        assert_eq!(after.len(), 2);
+        let second_after = after.iter().find(|p| p.id == second.id).unwrap();
+        assert_eq!(
+            second_after.file_path.as_deref(),
+            Some(path_key(&second_path).as_str())
+        );
+        assert_eq!(second_after.cover_art_id, Some(cover_id));
+        assert!(second_after.pinned);
+        assert_eq!(second_after.group_id, Some(group.id));
+        assert_eq!(fx.entries(second.id), vec![fx.id("B/03.flac")]);
     }
 }
