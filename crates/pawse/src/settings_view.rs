@@ -1312,6 +1312,62 @@ fn cover_view_group() -> SettingGroup {
                 }),
             )
             .description(tr().cover_controls_desc.clone()),
+        )
+        .item(
+            SettingItem::new(
+                SharedString::new_static("3D song art"),
+                SettingField::render(|_window, cx: &mut App| {
+                    let enabled = cx.global::<SettingsStore>().cover_art_3d_enabled();
+                    h_flex().items_center().justify_end().child(
+                        Switch::new("cover-art-3d-toggle").checked(enabled).on_click(
+                            |new_val, _, cx| {
+                                if let Err(e) = cx
+                                    .global_mut::<SettingsStore>()
+                                    .set_cover_art_3d_enabled(*new_val)
+                                {
+                                    notify_save_error(cx, e);
+                                }
+                            },
+                        ),
+                    )
+                }),
+            )
+            .description(SharedString::new_static(
+                "Render album artwork as an interactive 3D object that spins and pulses to the beat.",
+            )),
+        )
+        .item(
+            SettingItem::new(
+                SharedString::new_static("3D art object"),
+                SettingField::render(|_window, cx: &mut App| {
+                    let current = cx.global::<SettingsStore>().cover_art_3d_style();
+                    let mut row = h_flex().flex_wrap().gap_1();
+                    for (ix, style) in crate::settings_store::CoverArt3DStyle::ALL
+                        .into_iter()
+                        .enumerate()
+                    {
+                        row = row.child(
+                            Button::new(("cover-art-3d-style", ix))
+                                .small()
+                                .label(SharedString::new_static(style.label()))
+                                .selected(style == current)
+                                .on_click(move |_, _, cx| {
+                                    if let Err(e) = cx
+                                        .global_mut::<SettingsStore>()
+                                        .set_cover_art_3d_style(style)
+                                    {
+                                        notify_save_error(cx, e);
+                                    }
+                                }),
+                        );
+                    }
+                    row
+                }),
+            )
+            .layout(gpui::Axis::Vertical)
+            .description(SharedString::new_static(
+                "Choose between CD Jewel Case, Vinyl Record, Floppy Disk, 3D Cube, or Cassette Tape.",
+            )),
         );
     if cfg!(target_os = "macos") {
         return group;

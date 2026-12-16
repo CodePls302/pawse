@@ -7,6 +7,7 @@ use gpui::{
     ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage,
     Subscription, Window, canvas, div, img, prelude::FluentBuilder, px,
 };
+use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_component::{ActiveTheme, h_flex, v_flex};
 
 use crate::library_service::LibraryEvent;
@@ -463,6 +464,35 @@ impl Render for NowPlaying {
                             )
                             .absolute()
                             .inset_0(),
+                        )
+                    })
+                    .context_menu(|menu, _window, cx| {
+                        let art_3d = cx.global::<SettingsStore>().cover_art_3d_enabled();
+                        menu.item(
+                            PopupMenuItem::new("Detect Chords & Notes (MIDI)…").on_click(
+                                |_, window, cx| {
+                                    window.dispatch_action(
+                                        Box::new(crate::tools::OpenChordDetector),
+                                        cx,
+                                    );
+                                },
+                            ),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::new(if art_3d {
+                                "Disable 3D Song Art"
+                            } else {
+                                "Enable 3D Song Art"
+                            })
+                            .on_click(move |_, _, cx| {
+                                if let Err(e) = cx
+                                    .global_mut::<SettingsStore>()
+                                    .set_cover_art_3d_enabled(!art_3d)
+                                {
+                                    crate::settings_store::notify_save_error(cx, e);
+                                }
+                            }),
                         )
                     }),
             )

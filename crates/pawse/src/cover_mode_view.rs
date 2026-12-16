@@ -10,9 +10,11 @@ use gpui::{
     Styled, StyledImage, Subscription, Task, Transformation, Window, canvas, div, ease_out_quint,
     img, point, px, quadratic, size, svg,
 };
+use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_component::{ActiveTheme, h_flex, tooltip::Tooltip};
 use ui_components::cyber;
 
+use crate::cover_art_3d::CoverArt3DView;
 use crate::cover_art_cache::drop_atlas_tile;
 use crate::cover_backdrop;
 use crate::cover_volume::CoverVolume;
@@ -22,7 +24,7 @@ use crate::localization::tr;
 use crate::now_playing::{NavigateToAlbumRequested, NavigateToArtistRequested};
 use crate::playback_status::StatusChanged;
 use crate::services::Services;
-use crate::settings_store::{SettingsStore, SpectrumStyle};
+use crate::settings_store::{CoverArt3DStyle, SettingsStore, SpectrumStyle, notify_save_error};
 use crate::spectrum_view::{self, Placement, SpectrumView};
 use crate::theme_colors::Colors;
 use crate::track_progress_slider::TrackProgressSlider;
@@ -89,11 +91,13 @@ pub struct CoverModeView {
     show_controls: bool,
     show_spectrum: bool,
     spectrum_style: SpectrumStyle,
+    cover_art_3d_enabled: bool,
     show_lyrics: bool,
     show_queue: bool,
     controls_held: bool,
     cm_play_hovered: bool,
     spectrum: Entity<SpectrumView>,
+    art_3d: Entity<CoverArt3DView>,
     ink_thumb: Option<usize>,
     cover_volume: Entity<CoverVolume>,
     progress: Entity<TrackProgressSlider>,
@@ -456,6 +460,7 @@ impl CoverModeView {
         let show_controls = settings.cover_show_controls();
         let show_spectrum = effective.visible;
         let spectrum_style = effective.style;
+        let cover_art_3d_enabled = settings.cover_art_3d_enabled();
         let sync_prefs = |this: &mut Self, cx: &mut Context<Self>| {
             let settings = cx.global::<SettingsStore>();
             let effective = crate::playlist_appearance::effective_spectrum(cx);
@@ -465,6 +470,7 @@ impl CoverModeView {
                 settings.cover_show_controls(),
                 effective.visible,
                 effective.style,
+                settings.cover_art_3d_enabled(),
             );
             let current = (
                 this.show_artist,
@@ -472,6 +478,7 @@ impl CoverModeView {
                 this.show_controls,
                 this.show_spectrum,
                 this.spectrum_style,
+                this.cover_art_3d_enabled,
             );
             if vals != current {
                 (
@@ -480,6 +487,7 @@ impl CoverModeView {
                     this.show_controls,
                     this.show_spectrum,
                     this.spectrum_style,
+                    this.cover_art_3d_enabled,
                 ) = vals;
                 cx.notify();
             }
@@ -488,6 +496,7 @@ impl CoverModeView {
         let appearance_subscription =
             cx.observe_global::<crate::playlist_appearance::ActivePlaylistAppearance>(sync_prefs);
         let spectrum = cx.new(|cx| SpectrumView::new(window, cx));
+        let art_3d = cx.new(|cx| CoverArt3DView::new(spectrum.clone(), cx));
 
         let is_playing = cx
             .global::<Services>()
@@ -527,11 +536,13 @@ impl CoverModeView {
             show_controls,
             show_spectrum,
             spectrum_style,
+            cover_art_3d_enabled,
             show_lyrics: false,
             show_queue: false,
             controls_held: false,
             cm_play_hovered: false,
             spectrum,
+            art_3d,
             ink_thumb: None,
             cover_volume,
             progress,
@@ -758,6 +769,8 @@ impl CoverModeView {
             self.end_kiroshi_lock();
             self.spectrum
                 .update(cx, |spectrum, cx| spectrum.set_wanted(false, cx));
+            self.art_3d
+                .update(cx, |art, cx| art.sync_state(false, false, None, cx));
         }
         cx.notify();
     }
@@ -1289,6 +1302,15 @@ impl Render for CoverModeView {
         let wanted = self.active && spectrum != SpectrumSlot::Off;
         self.spectrum
             .update(cx, |spectrum, cx| spectrum.set_wanted(wanted, cx));
+        let art_cover_src = full_img.as_ref().or(thumb_img.as_ref());
+        self.art_3d.update(cx, |art, cx| {
+            art.sync_state(
+                self.active && self.cover_art_3d_enabled,
+                self.is_playing,
+                art_cover_src,
+                cx,
+            );
+        });
 
         let cyber_chrome = cyber::chrome(cx);
         let mono_family = cx.theme().mono_font_family.clone();
@@ -1383,7 +1405,15 @@ impl Render for CoverModeView {
                 .child(self.spectrum.clone())
         });
 
-        let cover_square = if self.sliding {
+        let cover_square = if self.cover_art_3d_enabled {
+            let stage_side = cover_w.max(cover_h);
+            div()
+                .relative()
+                .w(px(stage_side))
+                .h(px(stage_side))
+                .child(self.art_3d.clone())
+                .into_any_element()
+        } else if self.sliding {
             let forward = self.slide_forward;
             let slide_gap = (avail_w - cover_w) / 2. + COVER_SLIDE_GAP;
             let page = cover_w + slide_gap;
@@ -1413,29 +1443,34 @@ impl Render for CoverModeView {
             } else {
                 (incoming, outgoing)
             };
-            div().relative().w(px(cover_w)).h(px(cover_h)).child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .h(px(cover_h))
-                    .flex()
-                    .flex_row()
-                    .gap(px(slide_gap))
-                    .child(first.flex_shrink_0())
-                    .child(second.flex_shrink_0())
-                    .with_animation(
-                        ("cm-cover-slide", seq),
-                        Animation::new(COVER_SLIDE).with_easing(ease_out_quint()),
-                        move |strip, delta| {
-                            let left = if forward {
-                                -page * delta
-                            } else {
-                                -page * (1.0 - delta)
-                            };
-                            strip.left(px(left))
-                        },
-                    ),
-            )
+            div()
+                .relative()
+                .w(px(cover_w))
+                .h(px(cover_h))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .h(px(cover_h))
+                        .flex()
+                        .flex_row()
+                        .gap(px(slide_gap))
+                        .child(first.flex_shrink_0())
+                        .child(second.flex_shrink_0())
+                        .with_animation(
+                            ("cm-cover-slide", seq),
+                            Animation::new(COVER_SLIDE).with_easing(ease_out_quint()),
+                            move |strip, delta| {
+                                let left = if forward {
+                                    -page * delta
+                                } else {
+                                    -page * (1.0 - delta)
+                                };
+                                strip.left(px(left))
+                            },
+                        ),
+                )
+                .into_any_element()
         } else {
             cover_layer(
                 thumb_img,
@@ -1446,7 +1481,51 @@ impl Render for CoverModeView {
                 placeholder_bg,
                 placeholder_fg,
             )
+            .id("cm_cover_2d")
             .shadow(shadow)
+            .context_menu(|menu, _window, cx| {
+                let current_style = cx.global::<SettingsStore>().cover_art_3d_style();
+                let mut m = menu.item(PopupMenuItem::new("Enable 3D Song Art").on_click(
+                    |_, _, cx| {
+                        if let Err(e) = cx
+                            .global_mut::<SettingsStore>()
+                            .set_cover_art_3d_enabled(true)
+                        {
+                            notify_save_error(cx, e);
+                        }
+                    },
+                ));
+                m = m.separator();
+                for candidate in CoverArt3DStyle::ALL {
+                    m = m.item(
+                        PopupMenuItem::new(SharedString::from(format!(
+                            "3D Art: {}",
+                            candidate.label()
+                        )))
+                        .checked(candidate == current_style)
+                        .on_click(move |_, _, cx| {
+                            if let Err(e) = cx
+                                .global_mut::<SettingsStore>()
+                                .set_cover_art_3d_style(candidate)
+                                .and_then(|()| {
+                                    cx.global_mut::<SettingsStore>()
+                                        .set_cover_art_3d_enabled(true)
+                                })
+                            {
+                                notify_save_error(cx, e);
+                            }
+                        }),
+                    );
+                }
+                m.separator().item(
+                    PopupMenuItem::new("Detect Chords & Notes (MIDI)…").on_click(
+                        |_, window, cx| {
+                            window.dispatch_action(Box::new(crate::tools::OpenChordDetector), cx);
+                        },
+                    ),
+                )
+            })
+            .into_any_element()
         };
 
         div()

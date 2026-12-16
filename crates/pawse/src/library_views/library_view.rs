@@ -153,7 +153,7 @@ impl LibraryView {
         let albums_view = cx.new(|cx| AlbumsView::new(window, cx));
         let artists_view = cx.new(|cx| ArtistsView::new(window, cx));
         let liked_view = cx.new(|cx| LikedView::new(window, cx));
-        let playlists_view = cx.new(|cx| PlaylistsView::new(window, cx));
+        let playlists_view = cx.new(|cx| PlaylistsView::new(mini_slot.clone(), window, cx));
 
         let album_subscription =
             cx.subscribe(&albums_view, |this, _, event: &AlbumSelectedEvent, cx| {

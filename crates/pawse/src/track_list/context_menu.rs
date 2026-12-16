@@ -87,6 +87,7 @@ pub(crate) enum Entry {
     GoToArtist,
     GoToAlbum,
     Details,
+    DetectChords,
     EditTags,
     Reveal,
     RemoveFromPlaylist,
@@ -134,6 +135,7 @@ pub(crate) fn entries(f: &MenuFacts) -> Vec<Entry> {
         ],
         &[
             (true, Entry::Details),
+            (true, Entry::DetectChords),
             (f.tag_editor_enabled && f.local, Entry::EditTags),
             (f.local, Entry::Reveal),
         ],
@@ -262,6 +264,21 @@ fn build_menu(
                         .icon(icon("icons/info.svg"))
                         .on_click(move |_, window, cx| {
                             crate::track_details::open(track.clone(), window, cx)
+                        }),
+                )
+            }
+            Entry::DetectChords => {
+                let track = track.clone();
+                popup.item(
+                    PopupMenuItem::new("Detect Chords & Notes (MIDI)…")
+                        .icon(icon("icons/s1-spectrum.svg"))
+                        .on_click(move |_, _, cx| {
+                            emit_nav(
+                                AnalyzeChordsRequested {
+                                    track: track.clone(),
+                                },
+                                cx,
+                            );
                         }),
                 )
             }
@@ -478,12 +495,19 @@ fn playlist_submenu(
         .scrollable(true)
 }
 
-/// Carries the menu's Go to artist / album to `MainView`, which routes them like the
-/// now-playing links. A global rather than a field of `Services`: only `MainView` listens.
+/// Carries the menu's Go to artist / album / Chord detection to `MainView`, which
+/// routes them like the now-playing links. A global rather than a field of `Services`:
+/// only `MainView` listens.
+#[derive(Clone, Debug)]
+pub struct AnalyzeChordsRequested {
+    pub track: Rc<Track>,
+}
+
 pub struct TrackNavBus;
 
 impl EventEmitter<NavigateToAlbumRequested> for TrackNavBus {}
 impl EventEmitter<NavigateToArtistRequested> for TrackNavBus {}
+impl EventEmitter<AnalyzeChordsRequested> for TrackNavBus {}
 
 struct TrackNavGlobal(Entity<TrackNavBus>);
 
@@ -568,6 +592,7 @@ mod tests {
                 GoToAlbum,
                 Separator,
                 Details,
+                DetectChords,
                 EditTags,
                 Reveal,
             ]
@@ -668,7 +693,10 @@ mod tests {
         f.has_artist = false;
         f.has_album = false;
         f.local = false;
-        assert_eq!(entries(&f), [Play, AddToQueue, Separator, Details]);
+        assert_eq!(
+            entries(&f),
+            [Play, AddToQueue, Separator, Details, DetectChords]
+        );
     }
 
     #[test]
