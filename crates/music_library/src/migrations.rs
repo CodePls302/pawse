@@ -607,4 +607,11 @@ pub const MIGRATIONS: &[(i32, &str)] = &[
         ALTER TABLE playlists ADD COLUMN position INTEGER;
         "#,
     ),
+    (
+        22,
+        r#"
+        ALTER TABLE playlists ADD COLUMN theme_override TEXT;
+        ALTER TABLE playlists ADD COLUMN spectrum_override TEXT;
+        "#,
+    ),
 ];

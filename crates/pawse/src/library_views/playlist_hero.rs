@@ -190,6 +190,7 @@ fn shelf(covers: &[Arc<Image>], colors: HeroColors) -> AnyElement {
 pub(crate) fn render(
     name: SharedString,
     unavailable: Option<SharedString>,
+    appearance_action: Option<AnyElement>,
     hero: &Hero,
     mini: Option<MiniSlot>,
     colors: HeroColors,
@@ -232,7 +233,8 @@ pub(crate) fn render(
                     .whitespace_nowrap()
                     .child(hero.top_artists.clone()),
             )
-        });
+        })
+        .children(appearance_action);
     let pane = div()
         .flex_1()
         .min_w(px(0.))

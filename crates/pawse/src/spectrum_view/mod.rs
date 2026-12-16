@@ -211,6 +211,7 @@ pub struct SpectrumView {
     latency_at: Option<Instant>,
     frames: Option<Task<()>>,
     _settings_subscription: Subscription,
+    _appearance_subscription: Subscription,
     _visibility_subscription: Subscription,
     _activation_subscription: Subscription,
     _engine_subscription: Subscription,
@@ -221,6 +222,10 @@ impl SpectrumView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings_subscription =
             cx.observe_global::<SettingsStore>(|this: &mut Self, cx| this.apply_settings(cx));
+        let appearance_subscription = cx
+            .observe_global::<crate::playlist_appearance::ActivePlaylistAppearance>(
+                |this: &mut Self, cx| this.apply_settings(cx),
+            );
         let visibility_subscription =
             cx.observe_window_visibility(window, |this: &mut Self, visibility, _, cx| {
                 this.set_window_visible(visibility.is_visible(), cx);
@@ -275,6 +280,7 @@ impl SpectrumView {
             latency_at: None,
             frames: None,
             _settings_subscription: settings_subscription,
+            _appearance_subscription: appearance_subscription,
             _visibility_subscription: visibility_subscription,
             _activation_subscription: activation_subscription,
             _engine_subscription: engine_subscription,
@@ -525,20 +531,20 @@ impl SpectrumView {
     }
 
     fn apply_settings(&mut self, cx: &mut Context<Self>) {
-        let store = cx.global::<SettingsStore>();
-        let style = store.spectrum_style();
+        let effective = crate::playlist_appearance::effective_spectrum(cx);
+        let style = effective.style;
         let active_style = effective_style(style, cx);
         let settings = Settings {
-            smoothing_octaves: store.spectrum_smoothing().octaves(active_style),
-            tilt_db_per_octave: store.spectrum_tilt().db_per_octave(),
+            smoothing_octaves: effective.smoothing.octaves(active_style),
+            tilt_db_per_octave: effective.tilt.db_per_octave(),
             release_seconds: release_seconds(active_style),
         };
-        self.period = match store.spectrum_frame_rate() {
+        self.period = match effective.frame_rate {
             SpectrumFrameRate::HighRefresh => frame_grid::FASTEST,
             SpectrumFrameRate::Smooth => frame_grid::FAST,
             SpectrumFrameRate::Efficient => frame_grid::SLOW,
         };
-        let (color, gain) = (store.spectrum_color(), store.spectrum_gain());
+        let (color, gain) = (effective.color, effective.gain);
         if (color, gain) != (self.color, self.gain) {
             self.color = color;
             self.gain = gain;
@@ -752,10 +758,10 @@ impl Render for SpectrumView {
             self.readout = None;
         }
         let style = effective_style(self.style, cx);
-        let store = cx.global::<SettingsStore>();
+        let effective = crate::playlist_appearance::effective_spectrum(cx);
         let expected_settings = Settings {
-            smoothing_octaves: store.spectrum_smoothing().octaves(style),
-            tilt_db_per_octave: store.spectrum_tilt().db_per_octave(),
+            smoothing_octaves: effective.smoothing.octaves(style),
+            tilt_db_per_octave: effective.tilt.db_per_octave(),
             release_seconds: release_seconds(style),
         };
         if expected_settings != self.settings {

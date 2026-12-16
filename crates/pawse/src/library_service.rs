@@ -827,6 +827,16 @@ impl LibraryService {
         self.repo.track_artists_map(track_ids).unwrap_or_default()
     }
 
+    pub fn track_album_artists_map(&self, track_ids: &[i64]) -> HashMap<i64, Vec<String>> {
+        self.repo
+            .track_album_artists_map(track_ids)
+            .unwrap_or_default()
+    }
+
+    pub fn track_genres_map(&self, track_ids: &[i64]) -> HashMap<i64, Vec<String>> {
+        self.repo.track_genres_map(track_ids).unwrap_or_default()
+    }
+
     pub fn artists(&self, grouping: ArtistGrouping) -> Vec<music_library::ArtistSummary> {
         self.repo.artists(grouping).unwrap_or_default()
     }
@@ -1109,6 +1119,43 @@ impl LibraryService {
             return;
         }
         let _ = self.event_tx.send(LibraryEvent::PlaylistsChanged);
+    }
+
+    pub fn set_playlist_appearance(
+        &self,
+        playlist_id: i64,
+        theme_override: Option<&str>,
+        spectrum_override: Option<&str>,
+    ) {
+        if let Err(e) =
+            self.repo
+                .set_playlist_appearance(playlist_id, theme_override, spectrum_override)
+        {
+            log::error!("Failed to set appearance for playlist {playlist_id}: {e}");
+            return;
+        }
+        let _ = self.event_tx.send(LibraryEvent::PlaylistsChanged);
+    }
+
+    pub fn create_merged_playlist(
+        &self,
+        name: &str,
+        track_ids: &[i64],
+        delete_source_ids: &[i64],
+    ) -> Option<i64> {
+        match self
+            .repo
+            .create_merged_playlist(name, track_ids, delete_source_ids)
+        {
+            Ok(id) => {
+                let _ = self.event_tx.send(LibraryEvent::PlaylistsChanged);
+                Some(id)
+            }
+            Err(e) => {
+                log::error!("Failed to create merged playlist '{name}': {e}");
+                None
+            }
+        }
     }
 
     pub fn set_playlist_pinned(&self, playlist_id: i64, pinned: bool) {

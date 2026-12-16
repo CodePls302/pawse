@@ -306,6 +306,7 @@ pub struct TrackSpectrumPreview {
     hide_task: Option<Task<()>>,
     _library_sub: Subscription,
     _settings_sub: Subscription,
+    _appearance_sub: Subscription,
 }
 
 impl TrackSpectrumPreview {
@@ -337,13 +338,18 @@ impl TrackSpectrumPreview {
                     }
                 },
             );
-            let settings_sub = cx.observe_global::<SettingsStore>(|this: &mut Self, cx| {
-                if !cx.global::<SettingsStore>().track_spectrum_preview() {
+            let sync_enabled = |this: &mut Self, cx: &mut Context<Self>| {
+                if !crate::playlist_appearance::effective_spectrum(cx).track_spectrum_preview {
                     this.clear_now(cx);
                 } else {
                     cx.notify();
                 }
-            });
+            };
+            let settings_sub = cx.observe_global::<SettingsStore>(sync_enabled);
+            let appearance_sub = cx
+                .observe_global::<crate::playlist_appearance::ActivePlaylistAppearance>(
+                    sync_enabled,
+                );
             Self {
                 controller: HighlightController::new(),
                 lru: SpectrogramLru::new(LRU_CAPACITY),
@@ -354,6 +360,7 @@ impl TrackSpectrumPreview {
                 hide_task: None,
                 _library_sub: library_sub,
                 _settings_sub: settings_sub,
+                _appearance_sub: appearance_sub,
             }
         })
     }
@@ -384,7 +391,7 @@ impl TrackSpectrumPreview {
         source: HighlightSource,
         cx: &mut Context<Self>,
     ) {
-        if !cx.global::<SettingsStore>().track_spectrum_preview() {
+        if !crate::playlist_appearance::effective_spectrum(cx).track_spectrum_preview {
             return;
         }
         self.hide_task = None;

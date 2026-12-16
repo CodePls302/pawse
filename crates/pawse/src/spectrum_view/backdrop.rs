@@ -12,7 +12,7 @@ use gpui::{
 
 use super::paint::{self, hue};
 use super::{SpectrumView, effective_style};
-use crate::settings_store::{SettingsStore, SpectrumColor, SpectrumStyle};
+use crate::settings_store::{SpectrumColor, SpectrumStyle};
 
 const FADE: Duration = Duration::from_millis(280);
 /// Below this a bar is not painted (a settled or paused spectrum is invisible).
@@ -282,6 +282,7 @@ pub struct SpectrumBackdrop {
     last_blur: f32,
     last_style: SpectrumStyle,
     _observe: Subscription,
+    _appearance_sub: Subscription,
 }
 
 impl SpectrumBackdrop {
@@ -289,6 +290,10 @@ impl SpectrumBackdrop {
         let observe = cx.observe(&spectrum, |this: &mut Self, _, cx| {
             this.on_feed_frame(cx);
         });
+        let appearance_sub = cx
+            .observe_global::<crate::playlist_appearance::ActivePlaylistAppearance>(|_, cx| {
+                cx.notify()
+            });
         Self {
             spectrum,
             fade: Fade::new(false, Instant::now(), FADE),
@@ -299,6 +304,7 @@ impl SpectrumBackdrop {
             last_blur: 0.,
             last_style: SpectrumStyle::default(),
             _observe: observe,
+            _appearance_sub: appearance_sub,
         }
     }
 
@@ -333,7 +339,7 @@ impl SpectrumBackdrop {
             cx.notify();
             return;
         }
-        let blur = cx.global::<SettingsStore>().spectrum_backdrop_blur();
+        let blur = crate::playlist_appearance::effective_spectrum(cx).backdrop_blur;
         if !self.fold_into_scratch(width, blur, cx) {
             return;
         }
@@ -385,10 +391,10 @@ impl Render for SpectrumBackdrop {
             window.request_animation_frame();
         }
         let width = f32::from(window.viewport_size().width);
-        let store = cx.global::<SettingsStore>();
-        let blur = store.spectrum_backdrop_blur();
+        let effective = crate::playlist_appearance::effective_spectrum(cx);
+        let blur = effective.backdrop_blur;
         let presence = self.fade.level(now);
-        let strength = store.spectrum_backdrop_opacity() / 100. * presence;
+        let strength = effective.backdrop_opacity / 100. * presence;
         let spectrum = self.spectrum.read(cx);
         let style = effective_style(spectrum.style(), cx);
         let color = spectrum.color();

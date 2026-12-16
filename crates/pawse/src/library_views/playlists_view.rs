@@ -10,7 +10,7 @@ use gpui::{
     Size, StatefulInteractiveElement, Styled, Subscription, Window, div, px, size, svg,
 };
 use gpui_component::{
-    Icon, Selectable, Sizable, VirtualListScrollHandle,
+    Disableable, Icon, Selectable, Sizable, VirtualListScrollHandle,
     button::{Button, ButtonVariants},
     h_flex,
     input::{self, Input, InputEvent, InputState},
@@ -26,6 +26,7 @@ use ui_resources::i18n::{playlist_features_strings, playlist_import_strings};
 use crate::cover_art_cache::CoverArtCache;
 use crate::fuzzy::fuzzy_sorted;
 use crate::library_service::{LibraryEvent, LibraryService};
+use crate::library_views::playlist_appearance_dialog::open_playlist_appearance_dialog;
 use crate::library_views::playlist_context_menu::{
     PlaylistMenu, group_header_context_menu, playlist_context_menu,
 };
@@ -33,7 +34,9 @@ use crate::library_views::playlist_edit_dialog::{
     open_create_group_dialog, open_edit_playlist_dialog,
 };
 use crate::library_views::playlist_import::{self, PlaylistImport};
+use crate::library_views::playlist_merge_dialog::open_merge_playlists_dialog;
 use crate::localization::tr;
+use crate::playlist_appearance::describe_overrides;
 use crate::services::Services;
 use crate::settings_store::SettingsStore;
 use crate::theme_colors::Colors;
@@ -530,7 +533,8 @@ impl Render for PlaylistsView {
             placeholder_bg: Colors::secondary(cx),
             icon_btn_hover: Colors::accent(cx),
         };
-        let actions = actions_row(self.folder_playlists, cx);
+        let can_merge = self.playlists_all.len() >= 2;
+        let actions = actions_row(self.folder_playlists, can_merge, cx);
 
         let has_list_rows = self.items.iter().any(|item| {
             matches!(
@@ -604,7 +608,11 @@ impl Render for PlaylistsView {
     }
 }
 
-fn actions_row(folder_playlists: bool, cx: &mut Context<PlaylistsView>) -> gpui::AnyElement {
+fn actions_row(
+    folder_playlists: bool,
+    can_merge: bool,
+    cx: &mut Context<PlaylistsView>,
+) -> gpui::AnyElement {
     let strings = playlist_import_strings();
     let feature_strings = playlist_features_strings();
     let folder_tooltip = if folder_playlists {
@@ -620,6 +628,17 @@ fn actions_row(folder_playlists: bool, cx: &mut Context<PlaylistsView>) -> gpui:
         .gap_1()
         .items_center()
         .justify_end()
+        .child(
+            Button::new("playlists-merge")
+                .ghost()
+                .rounded_full()
+                .disabled(!can_merge)
+                .icon(Icon::default().path("icons/merge.svg"))
+                .tooltip(feature_strings.merge_playlists_tooltip.clone())
+                .on_click(|_, window, cx| {
+                    open_merge_playlists_dialog(None, window, cx);
+                }),
+        )
         .child(
             Button::new("playlists-new-group")
                 .ghost()
@@ -990,6 +1009,13 @@ fn playlist_row(
         p.muted_fg,
     );
 
+    let appearance_desc = describe_overrides(
+        row.summary.theme_override.as_deref(),
+        row.summary.spectrum_override.as_deref(),
+    );
+    let summary_for_appearance = row.summary.clone();
+    let primary_color = Colors::primary(cx);
+
     let title_line = h_flex()
         .gap_1p5()
         .items_center()
@@ -1007,6 +1033,32 @@ fn playlist_row(
                     .size(px(12.))
                     .flex_shrink_0()
                     .text_color(p.muted_fg),
+            )
+        })
+        .when_some(appearance_desc, |line, desc| {
+            let tip: SharedString = desc.into();
+            line.child(
+                div()
+                    .id(ElementId::NamedInteger(
+                        "pl-theme-badge".into(),
+                        playlist_id as u64,
+                    ))
+                    .flex_shrink_0()
+                    .p(px(2.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.icon_btn_hover))
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, window, cx| {
+                        open_playlist_appearance_dialog(summary_for_appearance.clone(), window, cx);
+                    })
+                    .child(
+                        svg()
+                            .path("icons/palette.svg")
+                            .size(px(12.))
+                            .text_color(primary_color),
+                    ),
             )
         });
 

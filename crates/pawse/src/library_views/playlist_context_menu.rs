@@ -6,10 +6,12 @@ use gpui_component::Icon;
 use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use ui_resources::i18n::playlist_features_strings;
 
+use crate::library_views::playlist_appearance_dialog::open_playlist_appearance_dialog;
 use crate::library_views::playlist_edit_dialog::{
     open_create_group_dialog, open_delete_group_dialog, open_delete_playlist_dialog,
     open_edit_playlist_dialog, open_rename_group_dialog,
 };
+use crate::library_views::playlist_merge_dialog::open_merge_playlists_dialog;
 use crate::remote_settings::{has_playlist_import_sources, refresh_playlist};
 use crate::services::Services;
 use crate::settings_store::SettingsStore;
@@ -25,6 +27,8 @@ pub struct PlaylistMenu {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PlaylistMenuEntry {
     EditNameAndCover,
+    ThemeAndSpectrum,
+    MergeWith,
     Pin,
     Unpin,
     MoveToGroup,
@@ -46,6 +50,8 @@ pub(crate) fn entries(f: &PlaylistMenuFacts) -> Vec<PlaylistMenuEntry> {
     let groups: [&[(bool, PlaylistMenuEntry)]; 2] = [
         &[
             (true, PlaylistMenuEntry::EditNameAndCover),
+            (true, PlaylistMenuEntry::ThemeAndSpectrum),
+            (true, PlaylistMenuEntry::MergeWith),
             (!f.pinned, PlaylistMenuEntry::Pin),
             (f.pinned, PlaylistMenuEntry::Unpin),
             (true, PlaylistMenuEntry::MoveToGroup),
@@ -119,6 +125,23 @@ fn build_playlist_menu(
                         }),
                 )
             }
+            PlaylistMenuEntry::ThemeAndSpectrum => {
+                let summary = summary.clone();
+                popup.item(
+                    PopupMenuItem::new(strings.theme_and_spectrum.clone())
+                        .icon(icon("icons/palette.svg"))
+                        .on_click(move |_, window, cx| {
+                            open_playlist_appearance_dialog(summary.clone(), window, cx);
+                        }),
+                )
+            }
+            PlaylistMenuEntry::MergeWith => popup.item(
+                PopupMenuItem::new(strings.merge_with.clone())
+                    .icon(icon("icons/merge.svg"))
+                    .on_click(move |_, window, cx| {
+                        open_merge_playlists_dialog(Some(playlist_id), window, cx);
+                    }),
+            ),
             PlaylistMenuEntry::Pin | PlaylistMenuEntry::Unpin => {
                 let next_pinned = entry == PlaylistMenuEntry::Pin;
                 let label = if next_pinned {
@@ -267,6 +290,8 @@ mod tests {
             got,
             vec![
                 PlaylistMenuEntry::EditNameAndCover,
+                PlaylistMenuEntry::ThemeAndSpectrum,
+                PlaylistMenuEntry::MergeWith,
                 PlaylistMenuEntry::Pin,
                 PlaylistMenuEntry::MoveToGroup,
                 PlaylistMenuEntry::Separator,
@@ -287,6 +312,8 @@ mod tests {
             got,
             vec![
                 PlaylistMenuEntry::EditNameAndCover,
+                PlaylistMenuEntry::ThemeAndSpectrum,
+                PlaylistMenuEntry::MergeWith,
                 PlaylistMenuEntry::Unpin,
                 PlaylistMenuEntry::MoveToGroup,
                 PlaylistMenuEntry::Refresh,
@@ -308,6 +335,8 @@ mod tests {
             got,
             vec![
                 PlaylistMenuEntry::EditNameAndCover,
+                PlaylistMenuEntry::ThemeAndSpectrum,
+                PlaylistMenuEntry::MergeWith,
                 PlaylistMenuEntry::Pin,
                 PlaylistMenuEntry::MoveToGroup,
                 PlaylistMenuEntry::Refresh,
@@ -329,6 +358,8 @@ mod tests {
             got,
             vec![
                 PlaylistMenuEntry::EditNameAndCover,
+                PlaylistMenuEntry::ThemeAndSpectrum,
+                PlaylistMenuEntry::MergeWith,
                 PlaylistMenuEntry::Pin,
                 PlaylistMenuEntry::MoveToGroup,
                 PlaylistMenuEntry::Refresh,

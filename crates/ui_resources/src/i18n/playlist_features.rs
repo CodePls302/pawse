@@ -66,6 +66,35 @@ pub struct PlaylistFeaturesStrings {
     pub sort_longest_first: SharedString,
     pub sort_low_to_high: SharedString,
     pub sort_high_to_low: SharedString,
+    pub merge_playlists_tooltip: SharedString,
+    pub merge_with: SharedString,
+    pub merge_dialog_title: SharedString,
+    pub merge_need_two_playlists: SharedString,
+    pub merge_playlist_a: SharedString,
+    pub merge_playlist_b: SharedString,
+    pub merge_swap_tooltip: SharedString,
+    pub merge_new_name: SharedString,
+    pub merge_after_creating: SharedString,
+    pub merge_keep_originals: SharedString,
+    pub merge_delete_originals: SharedString,
+    pub merge_delete_warning: SharedString,
+    pub merge_delete_warning_file: SharedString,
+    pub merge_filters_heading: SharedString,
+    pub merge_reset_filters: SharedString,
+    pub merge_search_placeholder: SharedString,
+    pub merge_select_all: SharedString,
+    pub merge_deselect_all: SharedString,
+    pub merge_no_matching_tracks: SharedString,
+    pub merge_tracks_will_be_added_t: SharedString,
+    pub merge_confirm_create: SharedString,
+    pub merge_confirm_delete: SharedString,
+    pub merge_created_t: SharedString,
+    pub theme_and_spectrum: SharedString,
+    pub appearance_dialog_title: SharedString,
+    pub appearance_hint: SharedString,
+    pub appearance_app_default: SharedString,
+    pub appearance_reset: SharedString,
+    pub appearance_section_label: SharedString,
 }
 
 impl PlaylistFeaturesStrings {
@@ -90,6 +119,14 @@ impl PlaylistFeaturesStrings {
                 &tracks.to_string(),
             ],
         )
+    }
+
+    pub fn merge_tracks_will_be_added(&self, count: usize) -> String {
+        fill(&self.merge_tracks_will_be_added_t, &[&count.to_string()])
+    }
+
+    pub fn merge_created_message(&self, name: &str, count: usize) -> String {
+        fill(&self.merge_created_t, &[name, &count.to_string()])
     }
 }
 
@@ -181,4 +218,41 @@ static EN: PlaylistFeaturesStrings = PlaylistFeaturesStrings {
     sort_longest_first: SharedString::new_static("Longest first"),
     sort_low_to_high: SharedString::new_static("Low to high"),
     sort_high_to_low: SharedString::new_static("High to low"),
+    merge_playlists_tooltip: SharedString::new_static("Merge two playlists…"),
+    merge_with: SharedString::new_static("Merge with…"),
+    merge_dialog_title: SharedString::new_static("Merge playlists"),
+    merge_need_two_playlists: SharedString::new_static(
+        "Create at least two playlists before merging.",
+    ),
+    merge_playlist_a: SharedString::new_static("Playlist A"),
+    merge_playlist_b: SharedString::new_static("Playlist B"),
+    merge_swap_tooltip: SharedString::new_static("Swap playlists A and B"),
+    merge_new_name: SharedString::new_static("New playlist name"),
+    merge_after_creating: SharedString::new_static("Original playlists"),
+    merge_keep_originals: SharedString::new_static("Keep originals"),
+    merge_delete_originals: SharedString::new_static("Delete originals after creating"),
+    merge_delete_warning: SharedString::new_static(
+        "The two original playlists will be deleted after the merged playlist is saved.",
+    ),
+    merge_delete_warning_file: SharedString::new_static(
+        "Library playlists will be deleted after saving. Folder playlist files (.m3u, .pls) stay on disk.",
+    ),
+    merge_filters_heading: SharedString::new_static("Filters"),
+    merge_reset_filters: SharedString::new_static("Reset"),
+    merge_search_placeholder: SharedString::new_static("Title, artist, album, genre…"),
+    merge_select_all: SharedString::new_static("Select all visible"),
+    merge_deselect_all: SharedString::new_static("Deselect all visible"),
+    merge_no_matching_tracks: SharedString::new_static("No tracks match the current filters."),
+    merge_tracks_will_be_added_t: SharedString::new_static("{} tracks will be added"),
+    merge_confirm_create: SharedString::new_static("Create merged playlist"),
+    merge_confirm_delete: SharedString::new_static("Merge & delete originals"),
+    merge_created_t: SharedString::new_static("Created \"{}\" ({} tracks)."),
+    theme_and_spectrum: SharedString::new_static("Theme & spectrum…"),
+    appearance_dialog_title: SharedString::new_static("Playlist theme & spectrum"),
+    appearance_hint: SharedString::new_static(
+        "Applied automatically while this playlist is playing. When playback pauses, stops, or switches away, Pawse returns to your normal settings.",
+    ),
+    appearance_app_default: SharedString::new_static("App default (no override)"),
+    appearance_reset: SharedString::new_static("Reset to app default"),
+    appearance_section_label: SharedString::new_static("Playback appearance"),
 };

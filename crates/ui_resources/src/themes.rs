@@ -31,10 +31,18 @@ const BUNDLED_THEMES: &[(&str, &str)] = &[
         include_str!("../themes/mellifluous.json"),
     ),
     ("molokai.json", include_str!("../themes/molokai.json")),
+    (
+        "monochrome-noir.json",
+        include_str!("../themes/monochrome-noir.json"),
+    ),
     ("solarized.json", include_str!("../themes/solarized.json")),
     ("spaceduck.json", include_str!("../themes/spaceduck.json")),
     ("tokyonight.json", include_str!("../themes/tokyonight.json")),
     ("twilight.json", include_str!("../themes/twilight.json")),
+    (
+        "vintage-paper.json",
+        include_str!("../themes/vintage-paper.json"),
+    ),
 ];
 
 fn stage_bundled_themes() -> anyhow::Result<PathBuf> {

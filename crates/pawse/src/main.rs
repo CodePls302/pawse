@@ -59,7 +59,9 @@ pub mod play_button;
 pub mod playback_opener;
 pub mod playback_queue;
 pub mod playback_status;
+pub mod playlist_appearance;
 pub mod playlist_files;
+pub mod playlist_merge;
 pub mod playlist_popup;
 pub mod prev_button;
 pub mod queue_view;
@@ -303,7 +305,12 @@ fn main() {
         }
 
         ui_resources::themes::register_bundled_themes(cx, |cx| {
-            let choice = cx.global::<crate::settings_store::SettingsStore>().theme();
+            let choice = if cx.has_global::<crate::playlist_appearance::ActivePlaylistAppearance>()
+            {
+                crate::playlist_appearance::effective_theme(cx)
+            } else {
+                cx.global::<crate::settings_store::SettingsStore>().theme()
+            };
             if let crate::settings_store::ThemeChoice::Named(name) = choice {
                 crate::settings_store::apply_named_theme(&name, cx);
             }
@@ -436,6 +443,7 @@ fn main() {
         crate::sleep_timer::setup(cx);
         crate::similar_tracks::setup(cx);
         crate::normalization::setup(cx);
+        crate::playlist_appearance::setup(cx);
         #[cfg(not(target_os = "macos"))]
         crate::tray_bridge::setup(cx);
 

@@ -2781,7 +2781,7 @@ pub fn apply_app_font(font: AppFont, cx: &mut App) {
     match font.family() {
         Some(family) => Theme::global_mut(cx).font_family = family.into(),
         None => {
-            let theme = cx.global::<SettingsStore>().theme();
+            let theme = crate::playlist_appearance::effective_theme(cx);
             match &theme {
                 ThemeChoice::System => Theme::sync_system_appearance(None, cx),
                 ThemeChoice::Named(name) => apply_named_theme(name, cx),
@@ -3825,6 +3825,93 @@ mod tests {
             assert!(contrast(primary, bg) >= 4.5);
             assert!(contrast(primary_fg, primary) >= 4.5);
             assert!(distance(fg, primary) >= 0.2);
+        }
+    }
+
+    #[test]
+    fn vintage_paper_and_monochrome_noir_bundles_are_valid_and_accessible() {
+        use gpui_component::theme::ThemeSet;
+
+        let parse_rgb = |hex: &str| -> (u8, u8, u8) {
+            let h = hex.trim_start_matches('#');
+            let r = u8::from_str_radix(&h[0..2], 16).unwrap();
+            let g = u8::from_str_radix(&h[2..4], 16).unwrap();
+            let b = u8::from_str_radix(&h[4..6], 16).unwrap();
+            (r, g, b)
+        };
+        let luma = |(r, g, b): (u8, u8, u8)| -> f32 {
+            let lin = |c: u8| {
+                let f = c as f32 / 255.;
+                if f <= 0.04045 {
+                    f / 12.92
+                } else {
+                    ((f + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+        };
+        let contrast = |a: &str, b: &str| -> f32 {
+            let (la, lb) = (luma(parse_rgb(a)), luma(parse_rgb(b)));
+            (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+        };
+
+        // 1. Vintage Paper (warm aged-paper light theme)
+        let vp_raw = include_str!("../../ui_resources/themes/vintage-paper.json");
+        let vp_set: ThemeSet = serde_json::from_str(vp_raw).expect("valid Vintage Paper ThemeSet");
+        assert_eq!(vp_set.themes.len(), 1);
+        assert_eq!(vp_set.themes[0].name.as_ref(), "Vintage Paper");
+        assert!(!vp_set.themes[0].mode.is_dark());
+        let vp_json: serde_json::Value = serde_json::from_str(vp_raw).unwrap();
+        let vp_colors = &vp_json["themes"][0]["colors"];
+        let vp_bg = vp_colors["background"].as_str().unwrap();
+        let vp_fg = vp_colors["foreground"].as_str().unwrap();
+        let vp_muted = vp_colors["muted.foreground"].as_str().unwrap();
+        let vp_primary = vp_colors["primary.background"].as_str().unwrap();
+        let vp_primary_fg = vp_colors["primary.foreground"].as_str().unwrap();
+        assert!(contrast(vp_fg, vp_bg) >= 10.0);
+        assert!(contrast(vp_muted, vp_bg) >= 4.5);
+        assert!(contrast(vp_primary, vp_bg) >= 4.5);
+        assert!(contrast(vp_primary_fg, vp_primary) >= 4.5);
+        let (r, g, b) = parse_rgb(vp_bg);
+        assert!(
+            r > g && g > b,
+            "Vintage Paper background should be warm parchment"
+        );
+
+        // 2. Monochrome Noir (strictly achromatic black-and-white dark theme)
+        let mn_raw = include_str!("../../ui_resources/themes/monochrome-noir.json");
+        let mn_set: ThemeSet =
+            serde_json::from_str(mn_raw).expect("valid Monochrome Noir ThemeSet");
+        assert_eq!(mn_set.themes.len(), 1);
+        assert_eq!(mn_set.themes[0].name.as_ref(), "Monochrome Noir");
+        assert!(mn_set.themes[0].mode.is_dark());
+        let mn_json: serde_json::Value = serde_json::from_str(mn_raw).unwrap();
+        let mn_colors = mn_json["themes"][0]["colors"].as_object().unwrap();
+        for (key, val) in mn_colors {
+            let hex = val.as_str().unwrap();
+            let (r, g, b) = parse_rgb(hex);
+            assert_eq!(
+                (r, g),
+                (g, b),
+                "Monochrome Noir color '{key}' ({hex}) must be purely achromatic"
+            );
+        }
+        let mn_bg = mn_colors["background"].as_str().unwrap();
+        let mn_fg = mn_colors["foreground"].as_str().unwrap();
+        let mn_muted = mn_colors["muted.foreground"].as_str().unwrap();
+        let mn_primary = mn_colors["primary.background"].as_str().unwrap();
+        let mn_primary_fg = mn_colors["primary.foreground"].as_str().unwrap();
+        assert!(contrast(mn_fg, mn_bg) >= 15.0);
+        assert!(contrast(mn_muted, mn_bg) >= 6.0);
+        assert!(contrast(mn_primary, mn_bg) >= 14.0);
+        assert!(contrast(mn_primary_fg, mn_primary) >= 14.0);
+
+        // 3. Serialization round-trip via ThemeChoice
+        for name in ["Vintage Paper", "Monochrome Noir"] {
+            let choice = ThemeChoice::Named(name.into());
+            let json = serde_json::to_string(&choice).unwrap();
+            let back: ThemeChoice = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, choice);
         }
     }
 

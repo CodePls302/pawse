@@ -61,6 +61,7 @@ pub struct Footer {
     sleep_timer: Option<Entity<crate::sleep_timer::SleepTimer>>,
     _sleep_timer_observe: Option<Subscription>,
     _settings_subscription: Subscription,
+    _appearance_subscription: Subscription,
     _np_album_subscription: Subscription,
     _np_artist_subscription: Subscription,
     _np_cover_subscription: Subscription,
@@ -102,20 +103,23 @@ impl EventEmitter<ToggleCoverModeRequested> for Footer {}
 
 impl Footer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (show_repeat_shuffle, show_track_spectrum) = {
-            let store = cx.global::<SettingsStore>();
-            (store.show_repeat_shuffle(), store.track_spectrum_preview())
-        };
-        let settings_subscription = cx.observe_global::<SettingsStore>(|this: &mut Self, cx| {
+        let show_repeat_shuffle = cx.global::<SettingsStore>().show_repeat_shuffle();
+        let show_track_spectrum =
+            crate::playlist_appearance::effective_spectrum(cx).track_spectrum_preview;
+        let sync_footer = |this: &mut Self, cx: &mut Context<Self>| {
             let store = cx.global::<SettingsStore>();
             let new_repeat = store.show_repeat_shuffle();
-            let new_spectrum = store.track_spectrum_preview();
+            let new_spectrum =
+                crate::playlist_appearance::effective_spectrum(cx).track_spectrum_preview;
             if new_repeat != this.show_repeat_shuffle || new_spectrum != this.show_track_spectrum {
                 this.show_repeat_shuffle = new_repeat;
                 this.show_track_spectrum = new_spectrum;
                 cx.notify();
             }
-        });
+        };
+        let settings_subscription = cx.observe_global::<SettingsStore>(sync_footer);
+        let appearance_subscription =
+            cx.observe_global::<crate::playlist_appearance::ActivePlaylistAppearance>(sync_footer);
 
         let sleep_timer = crate::sleep_timer::timer(cx);
         let sleep_timer_observe = sleep_timer
@@ -166,6 +170,7 @@ impl Footer {
             sleep_timer,
             _sleep_timer_observe: sleep_timer_observe,
             _settings_subscription: settings_subscription,
+            _appearance_subscription: appearance_subscription,
             _np_album_subscription: np_album_subscription,
             _np_artist_subscription: np_artist_subscription,
             _np_cover_subscription: np_cover_subscription,
