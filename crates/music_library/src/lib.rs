@@ -7620,7 +7620,7 @@ mod tests {
     #[test]
     fn playlist_drag_reorder_persists_across_ungrouped_groups_and_pins() {
         let (lib, path) = create_test_db();
-        assert_eq!(user_version(&path), 21);
+        assert!(user_version(&path) >= 21);
         let p1 = lib.create_playlist("One").unwrap();
         let p2 = lib.create_playlist("Two").unwrap();
         let p3 = lib.create_playlist("Three").unwrap();

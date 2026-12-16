@@ -28,6 +28,7 @@ use ui_components::cover_thumb::cover_thumb;
 
 use crate::fuzzy::fuzzy_sorted;
 use crate::library_service::{LibraryEvent, LibraryService};
+use crate::library_views::playlist_appearance_dialog::open_playlist_appearance_dialog;
 use crate::library_views::playlist_hero::{self, Hero, HeroColors};
 use crate::library_views::track_row::{
     CoverTrackRow, NAME_SHARE, TITLE_MIN_WIDTH, TITLE_SHARE, TrackListPrefs, TrackNames,
@@ -35,6 +36,7 @@ use crate::library_views::track_row::{
 };
 use crate::localization::{LangChanged, tr};
 use crate::playback_queue::QueueSource;
+use crate::playlist_appearance::describe_overrides;
 use crate::services::Services;
 use crate::settings_store::SettingsStore;
 use crate::spectrum_view::mini::{self, MiniSlot};
@@ -320,10 +322,80 @@ impl PlaylistTracksView {
         }
     }
 
-    fn hero(&self, live: bool, colors: HeroColors) -> gpui::AnyElement {
+    fn hero(&self, live: bool, colors: HeroColors, cx: &gpui::App) -> gpui::AnyElement {
+        let appearance_action = match self.source {
+            QueueSource::Playlist(pid) => cx
+                .global::<Services>()
+                .library
+                .playlists()
+                .into_iter()
+                .find(|p| p.id == pid)
+                .map(|summary| {
+                    let custom = describe_overrides(
+                        summary.theme_override.as_deref(),
+                        summary.spectrum_override.as_deref(),
+                    );
+                    let has_custom = custom.is_some();
+                    let label: SharedString = custom.map(Into::into).unwrap_or_else(|| {
+                        ui_resources::i18n::playlist_features_strings()
+                            .theme_and_spectrum
+                            .clone()
+                    });
+                    let border = Colors::border(cx);
+                    let primary = Colors::primary(cx);
+                    let hover_bg = Colors::list_hover(cx);
+                    h_flex()
+                        .id("playlist-hero-appearance")
+                        .mt(px(2.))
+                        .px_2()
+                        .py(px(2.))
+                        .gap_1p5()
+                        .items_center()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(if has_custom {
+                            primary.opacity(0.55)
+                        } else {
+                            border
+                        })
+                        .bg(if has_custom {
+                            primary.opacity(0.10)
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_click(move |_, window, cx| {
+                            open_playlist_appearance_dialog(summary.clone(), window, cx);
+                        })
+                        .child(
+                            svg()
+                                .path("icons/palette.svg")
+                                .size(px(12.))
+                                .flex_shrink_0()
+                                .text_color(if has_custom { primary } else { colors.muted_fg }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(if has_custom {
+                                    colors.foreground
+                                } else {
+                                    colors.muted_fg
+                                })
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(label),
+                        )
+                        .into_any_element()
+                }),
+            _ => None,
+        };
         playlist_hero::render(
             self.name.clone(),
             self.unavailable.clone(),
+            appearance_action,
             &self.hero,
             live.then(|| self.mini_slot.clone()),
             colors,
@@ -489,7 +561,7 @@ impl Render for PlaylistTracksView {
             return v_flex()
                 .size_full()
                 .pt(px(TOP_PADDING))
-                .child(self.hero(live, hero_colors))
+                .child(self.hero(live, hero_colors, cx))
                 .child(div().px_4().pt_2().text_color(muted_fg).child(message));
         }
 
@@ -522,7 +594,7 @@ impl Render for PlaylistTracksView {
                                 Item::TopPadding => {
                                     div().w_full().h(px(TOP_PADDING)).into_any_element()
                                 }
-                                Item::Header => view.hero(live, hero_colors),
+                                Item::Header => view.hero(live, hero_colors, cx),
                                 Item::ColumnHeader => all_tracks_column_header(view, &p),
                                 Item::Track(track_ix) => playlist_track_row(view, track_ix, &p, cx),
                             })

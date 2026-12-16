@@ -106,6 +106,7 @@ pub struct CoverModeView {
     _status_subscription: Subscription,
     _library_subscription: Subscription,
     _settings_subscription: Subscription,
+    _appearance_subscription: Subscription,
 }
 
 #[derive(Clone, Copy)]
@@ -449,19 +450,21 @@ impl CoverModeView {
         let progress = cx.new(|cx| TrackProgressSlider::new(window, cx));
 
         let settings = cx.global::<SettingsStore>();
+        let effective = crate::playlist_appearance::effective_spectrum(cx);
         let show_artist = settings.cover_show_artist();
         let show_progress = settings.cover_show_progress();
         let show_controls = settings.cover_show_controls();
-        let show_spectrum = settings.spectrum_visible();
-        let spectrum_style = settings.spectrum_style();
-        let settings_subscription = cx.observe_global::<SettingsStore>(|this: &mut Self, cx| {
+        let show_spectrum = effective.visible;
+        let spectrum_style = effective.style;
+        let sync_prefs = |this: &mut Self, cx: &mut Context<Self>| {
             let settings = cx.global::<SettingsStore>();
+            let effective = crate::playlist_appearance::effective_spectrum(cx);
             let vals = (
                 settings.cover_show_artist(),
                 settings.cover_show_progress(),
                 settings.cover_show_controls(),
-                settings.spectrum_visible(),
-                settings.spectrum_style(),
+                effective.visible,
+                effective.style,
             );
             let current = (
                 this.show_artist,
@@ -480,7 +483,10 @@ impl CoverModeView {
                 ) = vals;
                 cx.notify();
             }
-        });
+        };
+        let settings_subscription = cx.observe_global::<SettingsStore>(sync_prefs);
+        let appearance_subscription =
+            cx.observe_global::<crate::playlist_appearance::ActivePlaylistAppearance>(sync_prefs);
         let spectrum = cx.new(|cx| SpectrumView::new(window, cx));
 
         let is_playing = cx
@@ -538,6 +544,7 @@ impl CoverModeView {
             _status_subscription: status_subscription,
             _library_subscription: library_subscription,
             _settings_subscription: settings_subscription,
+            _appearance_subscription: appearance_subscription,
         }
     }
 

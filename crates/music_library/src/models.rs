@@ -441,6 +441,14 @@ pub struct PlaylistSummary {
     pub source_id: Option<i64>,
     pub remote_id: Option<String>,
     pub remote_synced_at: Option<i64>,
+    pub theme_override: Option<String>,
+    pub spectrum_override: Option<String>,
+}
+
+impl PlaylistSummary {
+    pub fn has_custom_appearance(&self) -> bool {
+        self.theme_override.is_some() || self.spectrum_override.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

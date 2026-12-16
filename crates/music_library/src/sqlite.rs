@@ -287,6 +287,8 @@ fn map_playlist_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlaylistSum
         source_id: row.get(9)?,
         remote_id: row.get(10)?,
         remote_synced_at: row.get(11)?,
+        theme_override: row.get(12)?,
+        spectrum_override: row.get(13)?,
     })
 }
 
@@ -3068,6 +3070,59 @@ impl LibraryRepository for SqliteLibrary {
         Ok(conn.last_insert_rowid())
     }
 
+    fn create_merged_playlist(
+        &self,
+        name: &str,
+        track_ids: &[i64],
+        delete_source_ids: &[i64],
+    ) -> Result<i64> {
+        let created_at = unix_now();
+        let mut conn = self.conn.lock().unwrap();
+
+        // Transaction 1: atomically create the merged playlist and insert its ordered tracks.
+        let new_playlist_id = {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            tx.execute(
+                "INSERT INTO playlists (name, created_at) VALUES (?1, ?2)",
+                rusqlite::params![name, created_at],
+            )?;
+            let playlist_id = tx.last_insert_rowid();
+            let mut seen = HashSet::with_capacity(track_ids.len());
+            let mut pos = 0i64;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "INSERT INTO playlist_tracks (playlist_id, position, track_id) VALUES (?1, ?2, ?3)",
+                )?;
+                for &track_id in track_ids {
+                    if !seen.insert(track_id) {
+                        continue;
+                    }
+                    stmt.execute(rusqlite::params![playlist_id, pos, track_id])?;
+                    pos += 1;
+                }
+            }
+            tx.commit()?;
+            playlist_id
+        };
+
+        // Transaction 2: delete original playlists ONLY after the new playlist transaction committed.
+        if !delete_source_ids.is_empty() {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            for &src_id in delete_source_ids {
+                if src_id == new_playlist_id || src_id == self.liked_playlist_id {
+                    continue;
+                }
+                tx.execute(
+                    "DELETE FROM playlists WHERE id = ?1 AND file_path IS NULL",
+                    [src_id],
+                )?;
+            }
+            tx.commit()?;
+        }
+
+        Ok(new_playlist_id)
+    }
+
     fn delete_playlist(&self, playlist_id: i64) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -3102,7 +3157,9 @@ impl LibraryRepository for SqliteLibrary {
                 p.position,
                 p.source_id,
                 p.remote_id,
-                p.remote_synced_at
+                p.remote_synced_at,
+                p.theme_override,
+                p.spectrum_override
             FROM playlists p
             LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
             WHERE p.id != ?1
@@ -3155,6 +3212,26 @@ impl LibraryRepository for SqliteLibrary {
         conn.execute(
             "UPDATE playlists SET cover_art_id = ?2 WHERE id = ?1 AND id != ?3",
             rusqlite::params![id, cover_art_id, self.liked_playlist_id],
+        )?;
+        Ok(())
+    }
+
+    fn set_playlist_appearance(
+        &self,
+        playlist_id: i64,
+        theme_override: Option<&str>,
+        spectrum_override: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE playlists SET theme_override = ?2, spectrum_override = ?3 \
+             WHERE id = ?1 AND id != ?4",
+            rusqlite::params![
+                playlist_id,
+                theme_override,
+                spectrum_override,
+                self.liked_playlist_id
+            ],
         )?;
         Ok(())
     }
@@ -3433,7 +3510,9 @@ impl LibraryRepository for SqliteLibrary {
                 p.position,
                 p.source_id,
                 p.remote_id,
-                p.remote_synced_at
+                p.remote_synced_at,
+                p.theme_override,
+                p.spectrum_override
             FROM playlists p
             LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
             WHERE p.source_id = ?1 AND p.remote_id = ?2 AND p.id != ?3
@@ -3837,6 +3916,54 @@ impl LibraryRepository for SqliteLibrary {
              SELECT m.id, m.artist, 0 FROM media_items m \
              WHERE m.id IN (SELECT id FROM ids) AND m.artist <> '' \
              AND NOT EXISTS (SELECT 1 FROM track_artists x WHERE x.track_id = m.id) \
+             ORDER BY 1, 3",
+        )?;
+        let rows = stmt.query_map([ids], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut map: HashMap<i64, Vec<String>> = HashMap::new();
+        for row in rows {
+            let (id, name) = row.map_err(LibraryError::Database)?;
+            map.entry(id).or_default().push(name);
+        }
+        Ok(map)
+    }
+
+    fn track_album_artists_map(&self, track_ids: &[i64]) -> Result<HashMap<i64, Vec<String>>> {
+        if track_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let ids = json_ids(track_ids);
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare_cached(
+            "WITH ids(id) AS (SELECT value FROM json_each(?1)) \
+             SELECT taa.track_id, a.name, taa.position FROM track_album_artists taa \
+             JOIN artists a ON a.id = taa.artist_id \
+             WHERE taa.track_id IN (SELECT id FROM ids) \
+             ORDER BY 1, 3",
+        )?;
+        let rows = stmt.query_map([ids], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut map: HashMap<i64, Vec<String>> = HashMap::new();
+        for row in rows {
+            let (id, name) = row.map_err(LibraryError::Database)?;
+            map.entry(id).or_default().push(name);
+        }
+        Ok(map)
+    }
+
+    fn track_genres_map(&self, track_ids: &[i64]) -> Result<HashMap<i64, Vec<String>>> {
+        if track_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let ids = json_ids(track_ids);
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare_cached(
+            "WITH ids(id) AS (SELECT value FROM json_each(?1)) \
+             SELECT tg.track_id, g.name, tg.position FROM track_genres tg \
+             JOIN genres g ON g.id = tg.genre_id \
+             WHERE tg.track_id IN (SELECT id FROM ids) \
              ORDER BY 1, 3",
         )?;
         let rows = stmt.query_map([ids], |row| {
@@ -5841,5 +5968,140 @@ mod tests {
             .unwrap()
         };
         assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn test_playlist_appearance_override_crud() {
+        let lib = open_test_lib();
+        let pid = lib.create_playlist("Late Night Reading").unwrap();
+
+        let initial = lib
+            .playlists()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == pid)
+            .unwrap();
+        assert_eq!(initial.theme_override, None);
+        assert_eq!(initial.spectrum_override, None);
+        assert!(!initial.has_custom_appearance());
+
+        let spec = r#"{"style":"monstercat","color":"cyan","backdrop":false}"#;
+        lib.set_playlist_appearance(pid, Some("Vintage Paper"), Some(spec))
+            .unwrap();
+        let updated = lib
+            .playlists()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == pid)
+            .unwrap();
+        assert_eq!(updated.theme_override.as_deref(), Some("Vintage Paper"));
+        assert_eq!(updated.spectrum_override.as_deref(), Some(spec));
+        assert!(updated.has_custom_appearance());
+
+        lib.set_playlist_appearance(pid, None, None).unwrap();
+        let cleared = lib
+            .playlists()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == pid)
+            .unwrap();
+        assert_eq!(cleared.theme_override, None);
+        assert_eq!(cleared.spectrum_override, None);
+        assert!(!cleared.has_custom_appearance());
+    }
+
+    #[test]
+    fn test_create_merged_playlist_keep_and_delete_originals() {
+        let lib = open_test_lib();
+        let mut track_ids = Vec::new();
+        for i in 1..=4 {
+            let tid = lib
+                .upsert_track(
+                    &NewTrack {
+                        path: format!("/music/track-{i}.flac"),
+                        title: Some(format!("Track {i}")),
+                        ..Default::default()
+                    },
+                    None,
+                    &[],
+                )
+                .unwrap();
+            track_ids.push(tid);
+        }
+
+        let pa = lib.create_playlist("Playlist A").unwrap();
+        let pb = lib.create_playlist("Playlist B").unwrap();
+        lib.add_tracks_to_playlist(pa, &[track_ids[0], track_ids[1]])
+            .unwrap();
+        lib.add_tracks_to_playlist(pb, &[track_ids[1], track_ids[2], track_ids[3]])
+            .unwrap();
+
+        // 1. Merge keeping originals (with duplicate ID passed defensively)
+        let merged_keep = lib
+            .create_merged_playlist(
+                "A + B (Keep)",
+                &[track_ids[0], track_ids[2], track_ids[0], track_ids[3]],
+                &[],
+            )
+            .unwrap();
+        let keep_tracks: Vec<i64> = lib
+            .tracks_for_playlist(merged_keep)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(keep_tracks, vec![track_ids[0], track_ids[2], track_ids[3]]);
+        let all_ids: Vec<i64> = lib.playlists().unwrap().into_iter().map(|p| p.id).collect();
+        assert!(all_ids.contains(&pa));
+        assert!(all_ids.contains(&pb));
+        assert!(all_ids.contains(&merged_keep));
+
+        // 2. Merge deleting originals after creation commits
+        let merged_del = lib
+            .create_merged_playlist("A + B (Replace)", &[track_ids[3], track_ids[0]], &[pa, pb])
+            .unwrap();
+        let del_tracks: Vec<i64> = lib
+            .tracks_for_playlist(merged_del)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(del_tracks, vec![track_ids[3], track_ids[0]]);
+        let remaining_ids: Vec<i64> = lib.playlists().unwrap().into_iter().map(|p| p.id).collect();
+        assert!(!remaining_ids.contains(&pa));
+        assert!(!remaining_ids.contains(&pb));
+        assert!(remaining_ids.contains(&merged_del));
+        assert!(remaining_ids.contains(&merged_keep));
+    }
+
+    #[test]
+    fn test_track_genres_and_album_artists_maps() {
+        let lib = open_test_lib();
+        let a1 = lib.upsert_artist("Miles Davis").unwrap();
+        let tid = lib
+            .upsert_track(
+                &NewTrack {
+                    path: "/music/so-what.flac".into(),
+                    title: Some("So What".into()),
+                    ..Default::default()
+                },
+                None,
+                &[(a1, 0)],
+            )
+            .unwrap();
+        lib.set_track_album_artists(tid, &[(a1, 0)]).unwrap();
+        lib.set_track_genres(tid, &["Jazz".into(), "Modal Jazz".into()])
+            .unwrap();
+
+        let genres = lib.track_genres_map(&[tid]).unwrap();
+        assert_eq!(
+            genres.get(&tid).cloned(),
+            Some(vec!["Jazz".to_string(), "Modal Jazz".to_string()])
+        );
+        let album_artists = lib.track_album_artists_map(&[tid]).unwrap();
+        assert_eq!(
+            album_artists.get(&tid).cloned(),
+            Some(vec!["Miles Davis".to_string()])
+        );
     }
 }
