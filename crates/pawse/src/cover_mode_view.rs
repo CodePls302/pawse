@@ -1302,8 +1302,10 @@ impl Render for CoverModeView {
         let wanted = self.active && spectrum != SpectrumSlot::Off;
         self.spectrum
             .update(cx, |spectrum, cx| spectrum.set_wanted(wanted, cx));
+        let stage_side = cover_w.max(cover_h);
         let art_cover_src = full_img.as_ref().or(thumb_img.as_ref());
         self.art_3d.update(cx, |art, cx| {
+            art.set_stage_side(stage_side);
             art.sync_state(
                 self.active && self.cover_art_3d_enabled,
                 self.is_playing,
@@ -1406,7 +1408,6 @@ impl Render for CoverModeView {
         });
 
         let cover_square = if self.cover_art_3d_enabled {
-            let stage_side = cover_w.max(cover_h);
             div()
                 .relative()
                 .w(px(stage_side))
