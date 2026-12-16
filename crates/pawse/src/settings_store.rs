@@ -265,6 +265,47 @@ pub enum AlbumsArtistDisplay {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
+pub enum CoverArt3DStyle {
+    #[default]
+    CdJewelCase,
+    Vinyl,
+    FloppyDisk,
+    Cube,
+    Cassette,
+}
+
+impl CoverArt3DStyle {
+    pub const ALL: [CoverArt3DStyle; 5] = [
+        CoverArt3DStyle::CdJewelCase,
+        CoverArt3DStyle::Vinyl,
+        CoverArt3DStyle::FloppyDisk,
+        CoverArt3DStyle::Cube,
+        CoverArt3DStyle::Cassette,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CoverArt3DStyle::CdJewelCase => "CD Case",
+            CoverArt3DStyle::Vinyl => "Vinyl",
+            CoverArt3DStyle::FloppyDisk => "Floppy Disk",
+            CoverArt3DStyle::Cube => "3D Cube",
+            CoverArt3DStyle::Cassette => "Cassette",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            CoverArt3DStyle::CdJewelCase => CoverArt3DStyle::Vinyl,
+            CoverArt3DStyle::Vinyl => CoverArt3DStyle::FloppyDisk,
+            CoverArt3DStyle::FloppyDisk => CoverArt3DStyle::Cube,
+            CoverArt3DStyle::Cube => CoverArt3DStyle::Cassette,
+            CoverArt3DStyle::Cassette => CoverArt3DStyle::CdJewelCase,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum SpectrumStyle {
     Cover,
     #[default]
@@ -275,6 +316,21 @@ pub enum SpectrumStyle {
     SoundCloud,
     Gutter,
     Braindance,
+    #[serde(rename = "wavetrain_3d")]
+    Wavetrain3D,
+    #[serde(rename = "wavetrain_ribbon_3d")]
+    WavetrainRibbon3D,
+    #[serde(rename = "wavetrain_mesh_3d")]
+    WavetrainMesh3D,
+}
+
+impl SpectrumStyle {
+    pub fn is_wavetrain(self) -> bool {
+        matches!(
+            self,
+            Self::Wavetrain3D | Self::WavetrainRibbon3D | Self::WavetrainMesh3D
+        )
+    }
 }
 
 /// Colour of the spectrum; `Theme` follows the theme accent (SoundCloud keeps
@@ -488,9 +544,12 @@ impl SpectrumSmoothing {
             SpectrumSmoothing::Auto => match style {
                 SpectrumStyle::Cover | SpectrumStyle::Silhouette => 1.0 / 3.0,
                 SpectrumStyle::Zones | SpectrumStyle::Analyzer => 1.0 / 6.0,
-                SpectrumStyle::Monstercat | SpectrumStyle::Gutter | SpectrumStyle::Braindance => {
-                    1.0 / 6.0
-                }
+                SpectrumStyle::Monstercat
+                | SpectrumStyle::Gutter
+                | SpectrumStyle::Braindance
+                | SpectrumStyle::Wavetrain3D
+                | SpectrumStyle::WavetrainRibbon3D
+                | SpectrumStyle::WavetrainMesh3D => 1.0 / 6.0,
                 SpectrumStyle::SoundCloud => 1.0 / 12.0,
             },
             SpectrumSmoothing::Third => 1.0 / 3.0,
@@ -945,6 +1004,10 @@ pub struct UserSettings {
     #[serde(default = "default_true")]
     pub cover_show_controls: bool,
     #[serde(default)]
+    pub cover_art_3d_enabled: bool,
+    #[serde(default)]
+    pub cover_art_3d_style: CoverArt3DStyle,
+    #[serde(default)]
     pub full_screen_mode: FullScreenMode,
     #[serde(default)]
     pub spectrum_visible: bool,
@@ -1132,6 +1195,8 @@ impl Default for UserSettings {
             cover_show_artist: true,
             cover_show_progress: true,
             cover_show_controls: true,
+            cover_art_3d_enabled: false,
+            cover_art_3d_style: CoverArt3DStyle::default(),
             full_screen_mode: FullScreenMode::default(),
             spectrum_visible: false,
             spectrum_style: SpectrumStyle::default(),
@@ -2301,6 +2366,24 @@ impl SettingsStore {
         self.save()
     }
 
+    pub fn cover_art_3d_enabled(&self) -> bool {
+        self.settings.cover_art_3d_enabled
+    }
+
+    pub fn set_cover_art_3d_enabled(&mut self, enabled: bool) -> anyhow::Result<()> {
+        self.settings.cover_art_3d_enabled = enabled;
+        self.save()
+    }
+
+    pub fn cover_art_3d_style(&self) -> CoverArt3DStyle {
+        self.settings.cover_art_3d_style
+    }
+
+    pub fn set_cover_art_3d_style(&mut self, style: CoverArt3DStyle) -> anyhow::Result<()> {
+        self.settings.cover_art_3d_style = style;
+        self.save()
+    }
+
     pub fn full_screen_mode(&self) -> FullScreenMode {
         self.settings.full_screen_mode
     }
@@ -3283,6 +3366,8 @@ mod tests {
             cover_show_artist: true,
             cover_show_progress: true,
             cover_show_controls: true,
+            cover_art_3d_enabled: true,
+            cover_art_3d_style: CoverArt3DStyle::Vinyl,
             full_screen_mode: FullScreenMode::System,
             spectrum_visible: true,
             spectrum_style: SpectrumStyle::Analyzer,
@@ -4031,6 +4116,49 @@ mod tests {
             reloaded.all_tracks_sort(),
             (music_library::AllTracksSort::Duration, true)
         );
+        cleanup(&path);
+    }
+
+    #[test]
+    fn wavetrain_styles_and_3d_cover_art_settings_round_trip() {
+        for (style, expected_json) in [
+            (SpectrumStyle::Wavetrain3D, "\"wavetrain_3d\""),
+            (SpectrumStyle::WavetrainRibbon3D, "\"wavetrain_ribbon_3d\""),
+            (SpectrumStyle::WavetrainMesh3D, "\"wavetrain_mesh_3d\""),
+        ] {
+            assert!(style.is_wavetrain());
+            let json = serde_json::to_string(&style).unwrap();
+            assert_eq!(json, expected_json);
+            let parsed: SpectrumStyle = serde_json::from_str(&json).unwrap();
+            assert_eq!(parsed, style);
+            assert!((SpectrumSmoothing::Auto.octaves(style) - 1.0 / 6.0).abs() < 1e-6);
+        }
+
+        for style in CoverArt3DStyle::ALL {
+            let json = serde_json::to_string(&style).unwrap();
+            let parsed: CoverArt3DStyle = serde_json::from_str(&json).unwrap();
+            assert_eq!(parsed, style);
+        }
+
+        // Old settings.json without new keys cleanly defaults to 2D CD Case.
+        let path = tmp_settings_path();
+        fs::write(&path, r#"{"music_folders": []}"#).unwrap();
+        let mut store = SettingsStore::load_from(path.clone());
+        assert!(!store.cover_art_3d_enabled());
+        assert_eq!(store.cover_art_3d_style(), CoverArt3DStyle::CdJewelCase);
+
+        store.set_cover_art_3d_enabled(true).unwrap();
+        store
+            .set_cover_art_3d_style(CoverArt3DStyle::FloppyDisk)
+            .unwrap();
+        store
+            .set_spectrum_style(SpectrumStyle::WavetrainRibbon3D)
+            .unwrap();
+
+        let reloaded = SettingsStore::load_from(path.clone());
+        assert!(reloaded.cover_art_3d_enabled());
+        assert_eq!(reloaded.cover_art_3d_style(), CoverArt3DStyle::FloppyDisk);
+        assert_eq!(reloaded.spectrum_style(), SpectrumStyle::WavetrainRibbon3D);
         cleanup(&path);
     }
 }

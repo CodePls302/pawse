@@ -1,5 +1,6 @@
 use gpui::{
-    App, AppContext, Context, Entity, ParentElement, SharedString, Styled, Subscription, div, px,
+    App, AppContext, Axis, Context, Entity, ParentElement, SharedString, Styled, Subscription, div,
+    px,
 };
 use gpui_component::{
     Selectable, Sizable,
@@ -18,7 +19,7 @@ use crate::settings_store::{
     SpectrumStyle, SpectrumTilt, notify_save_error,
 };
 
-pub(crate) const STYLES: [SpectrumStyle; 7] = [
+pub(crate) const STYLES: [SpectrumStyle; 10] = [
     SpectrumStyle::Cover,
     SpectrumStyle::Silhouette,
     SpectrumStyle::Zones,
@@ -26,8 +27,11 @@ pub(crate) const STYLES: [SpectrumStyle; 7] = [
     SpectrumStyle::Monstercat,
     SpectrumStyle::SoundCloud,
     SpectrumStyle::Gutter,
+    SpectrumStyle::Wavetrain3D,
+    SpectrumStyle::WavetrainRibbon3D,
+    SpectrumStyle::WavetrainMesh3D,
 ];
-pub(crate) const STYLES_CYBER: [SpectrumStyle; 8] = [
+pub(crate) const STYLES_CYBER: [SpectrumStyle; 11] = [
     SpectrumStyle::Cover,
     SpectrumStyle::Silhouette,
     SpectrumStyle::Zones,
@@ -35,6 +39,9 @@ pub(crate) const STYLES_CYBER: [SpectrumStyle; 8] = [
     SpectrumStyle::Monstercat,
     SpectrumStyle::SoundCloud,
     SpectrumStyle::Gutter,
+    SpectrumStyle::Wavetrain3D,
+    SpectrumStyle::WavetrainRibbon3D,
+    SpectrumStyle::WavetrainMesh3D,
     SpectrumStyle::Braindance,
 ];
 
@@ -74,6 +81,9 @@ pub(crate) fn style_label(style: SpectrumStyle) -> SharedString {
         SpectrumStyle::SoundCloud => SharedString::new_static("SoundCloud"),
         SpectrumStyle::Gutter => SharedString::new_static("Dubstep Gutter"),
         SpectrumStyle::Braindance => SharedString::new_static("Braindance"),
+        SpectrumStyle::Wavetrain3D => SharedString::new_static("3D Wavetrain"),
+        SpectrumStyle::WavetrainRibbon3D => SharedString::new_static("3D Ribbon"),
+        SpectrumStyle::WavetrainMesh3D => SharedString::new_static("3D Mesh"),
     }
 }
 
@@ -224,15 +234,26 @@ pub fn settings_group(
                     let current =
                         super::effective_style(cx.global::<SettingsStore>().spectrum_style(), cx);
                     let styles = available_styles(cx);
-                    h_flex().items_center().justify_end().child(choice(
-                        "spectrum-style",
-                        styles,
-                        current,
-                        style_label,
-                        SettingsStore::set_spectrum_style,
-                    ))
+                    let mut row = h_flex().flex_wrap().gap_1();
+                    for (ix, &option) in styles.iter().enumerate() {
+                        row = row.child(
+                            Button::new(("spectrum-style", ix))
+                                .small()
+                                .label(style_label(option))
+                                .selected(option == current)
+                                .on_click(move |_, _, cx| {
+                                    if let Err(e) =
+                                        cx.global_mut::<SettingsStore>().set_spectrum_style(option)
+                                    {
+                                        notify_save_error(cx, e);
+                                    }
+                                }),
+                        );
+                    }
+                    row
                 }),
             )
+            .layout(Axis::Vertical)
             .description(s.style_desc.clone()),
         )
         .item(

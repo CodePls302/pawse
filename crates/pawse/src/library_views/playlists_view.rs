@@ -2,12 +2,14 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
+use audio_engine::EngineEvent;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AppContext, Context, ElementId, Entity, EventEmitter, FontWeight, Hsla, Image,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
-    Size, StatefulInteractiveElement, Styled, Subscription, Window, div, px, size, svg,
+    Size, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, px, size, svg,
 };
 use gpui_component::{
     Disableable, Icon, Selectable, Sizable, VirtualListScrollHandle,
@@ -36,9 +38,15 @@ use crate::library_views::playlist_edit_dialog::{
 use crate::library_views::playlist_import::{self, PlaylistImport};
 use crate::library_views::playlist_merge_dialog::open_merge_playlists_dialog;
 use crate::localization::tr;
+use crate::playback_queue::QueueSource;
+use crate::playback_status::StatusChanged;
 use crate::playlist_appearance::describe_overrides;
 use crate::services::Services;
 use crate::settings_store::SettingsStore;
+use crate::spectrum_view::mini::{self, MiniSlot};
+use crate::spectrum_view::playlist_waveform::{
+    self, PlaylistWaveformState, WAVEFORM_HEIGHT, WAVEFORM_WIDTH, resolve_playlist_waveform_state,
+};
 use crate::theme_colors::Colors;
 use crate::track_list::LIKE_ROW_GROUP;
 
@@ -175,14 +183,28 @@ pub struct PlaylistsView {
     scroll_handle: VirtualListScrollHandle,
     folder_playlists: bool,
     import: Entity<PlaylistImport>,
+    mini_slot: MiniSlot,
+    queue_source: QueueSource,
+    has_current_track: bool,
+    is_playing: bool,
     _subscription: Subscription,
+    _engine_subscription: Subscription,
+    _status_subscription: Subscription,
     _create_subscription: Subscription,
     _settings_observer: Subscription,
 }
 
 impl PlaylistsView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let library_event_bus = cx.global::<Services>().library_event_bus.clone();
+    pub fn new(mini_slot: MiniSlot, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let services = cx.global::<Services>();
+        let library_event_bus = services.library_event_bus.clone();
+        let engine_event_bus = services.engine_event_bus.clone();
+        let playback_status = services.playback_status.clone();
+        let (queue_source, has_current_track) = {
+            let queue = services.playback_queue.borrow();
+            (queue.source(), queue.current_track().is_some())
+        };
+        let is_playing = services.is_playing.load(Ordering::Relaxed);
 
         let create_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr().new_playlist_name.clone()));
@@ -237,8 +259,30 @@ impl PlaylistsView {
             );
             if refresh {
                 this.reload_from_library(cx);
+            } else if matches!(event, LibraryEvent::QueueChanged) {
+                this.sync_playback_state(cx);
             }
         });
+
+        let engine_subscription =
+            cx.subscribe(&engine_event_bus, |this, _, event: &EngineEvent, cx| {
+                if matches!(
+                    event,
+                    EngineEvent::Playing
+                        | EngineEvent::Paused
+                        | EngineEvent::Stopped
+                        | EngineEvent::TrackEnded
+                        | EngineEvent::Loaded { .. }
+                        | EngineEvent::Error(_)
+                ) {
+                    this.sync_playback_state(cx);
+                }
+            });
+
+        let status_subscription =
+            cx.subscribe(&playback_status, |this, _, _: &StatusChanged, cx| {
+                this.sync_playback_state(cx);
+            });
 
         let settings_observer = cx.observe_global::<SettingsStore>(|this: &mut Self, cx| {
             let store = cx.global::<SettingsStore>();
@@ -281,12 +325,35 @@ impl PlaylistsView {
             scroll_handle: VirtualListScrollHandle::new(),
             folder_playlists,
             import,
+            mini_slot,
+            queue_source,
+            has_current_track,
+            is_playing,
             _subscription: subscription,
+            _engine_subscription: engine_subscription,
+            _status_subscription: status_subscription,
             _create_subscription: create_subscription,
             _settings_observer: settings_observer,
         };
         this.recompute_visible(cx);
         this
+    }
+
+    fn sync_playback_state(&mut self, cx: &mut Context<Self>) {
+        let services = cx.global::<Services>();
+        let (source, has_track) = {
+            let queue = services.playback_queue.borrow();
+            (queue.source(), queue.current_track().is_some())
+        };
+        let playing = services.is_playing.load(Ordering::Relaxed);
+        if (source, has_track, playing)
+            != (self.queue_source, self.has_current_track, self.is_playing)
+        {
+            self.queue_source = source;
+            self.has_current_track = has_track;
+            self.is_playing = playing;
+            cx.notify();
+        }
     }
 
     fn reload_from_library(&mut self, cx: &mut Context<Self>) {
@@ -570,41 +637,47 @@ impl Render for PlaylistsView {
         }
 
         let item_sizes = self.item_sizes.clone();
-        v_flex().size_full().child(actions).child(
-            v_flex()
-                .relative()
-                .flex_1()
-                .child(
-                    v_virtual_list(
-                        cx.entity().clone(),
-                        "playlists_list",
-                        item_sizes,
-                        move |view, visible_range, _window, cx| {
-                            visible_range
-                                .map(|ix| match view.items[ix] {
-                                    PlaylistItem::NewPlaylist => {
-                                        new_playlist_row(view, &params, cx)
-                                    }
-                                    PlaylistItem::AllTracks => all_tracks_row(view, &params, cx),
-                                    PlaylistItem::Gap => {
-                                        div().w_full().h(px(PLAYLISTS_GAP)).into_any_element()
-                                    }
-                                    PlaylistItem::GroupHeader(group_ix) => {
-                                        group_header_row(view, group_ix, &params, cx)
-                                    }
-                                    PlaylistItem::Playlist { row_ix, indented } => {
-                                        playlist_row(view, ix, row_ix, indented, &params, cx)
-                                    }
-                                    PlaylistItem::DropEnd => drop_end_row(cx),
-                                })
-                                .collect::<Vec<_>>()
-                        },
+        v_flex()
+            .size_full()
+            .child(mini::clear_on_prepaint(self.mini_slot.clone()))
+            .child(actions)
+            .child(
+                v_flex()
+                    .relative()
+                    .flex_1()
+                    .child(
+                        v_virtual_list(
+                            cx.entity().clone(),
+                            "playlists_list",
+                            item_sizes,
+                            move |view, visible_range, _window, cx| {
+                                visible_range
+                                    .map(|ix| match view.items[ix] {
+                                        PlaylistItem::NewPlaylist => {
+                                            new_playlist_row(view, &params, cx)
+                                        }
+                                        PlaylistItem::AllTracks => {
+                                            all_tracks_row(view, &params, cx)
+                                        }
+                                        PlaylistItem::Gap => {
+                                            div().w_full().h(px(PLAYLISTS_GAP)).into_any_element()
+                                        }
+                                        PlaylistItem::GroupHeader(group_ix) => {
+                                            group_header_row(view, group_ix, &params, cx)
+                                        }
+                                        PlaylistItem::Playlist { row_ix, indented } => {
+                                            playlist_row(view, ix, row_ix, indented, &params, cx)
+                                        }
+                                        PlaylistItem::DropEnd => drop_end_row(cx),
+                                    })
+                                    .collect::<Vec<_>>()
+                            },
+                        )
+                        .track_scroll(&self.scroll_handle)
+                        .flex_1(),
                     )
-                    .track_scroll(&self.scroll_handle)
-                    .flex_1(),
-                )
-                .scrollbar(&self.scroll_handle, ScrollbarAxis::Vertical),
-        )
+                    .scrollbar(&self.scroll_handle, ScrollbarAxis::Vertical),
+            )
     }
 }
 
@@ -1154,6 +1227,36 @@ fn playlist_row(
                 .text_color(p.foreground),
         );
 
+    let waveform_state = resolve_playlist_waveform_state(
+        playlist_id,
+        view.queue_source,
+        view.has_current_track,
+        view.is_playing,
+    );
+    let waveform_el = waveform_state.map(|state| {
+        let live = state == PlaylistWaveformState::Playing && mini::available(cx);
+        let slot = view.mini_slot.clone();
+        let inner = if live {
+            mini::waveform_placeholder(slot).into_any_element()
+        } else {
+            let is_playing_static = state == PlaylistWaveformState::Playing;
+            canvas(
+                |_, _, _| {},
+                move |bounds, (), window, cx| {
+                    playlist_waveform::paint_settled(is_playing_static, bounds, window, cx);
+                },
+            )
+            .size_full()
+            .into_any_element()
+        };
+        div()
+            .w(px(WAVEFORM_WIDTH))
+            .h(px(WAVEFORM_HEIGHT))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .child(inner)
+    });
+
     let left_pad = if indented { 16. + GROUP_INDENT } else { 16. };
     let row_el = h_flex()
         .group(LIKE_ROW_GROUP)
@@ -1168,7 +1271,15 @@ fn playlist_row(
         .hover(|s| s.bg(p.list_hover))
         .child(cover)
         .child(name)
-        .child(div().text_sm().text_color(p.muted_fg).child(count_label))
+        .children(waveform_el)
+        .child(
+            div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .text_sm()
+                .text_color(p.muted_fg)
+                .child(count_label),
+        )
         .when(pending_delete, |row| {
             let pid = playlist_id;
             row.child(

@@ -31,6 +31,7 @@ const MONSTERCAT_RANGE: (f32, f32) = (-14., -70.);
 const SOUNDCLOUD_RANGE: (f32, f32) = (-16., -72.);
 const GUTTER_RANGE: (f32, f32) = (-14., -68.);
 const BRAINDANCE_RANGE: (f32, f32) = (-14., -76.);
+const WAVETRAIN_RANGE: (f32, f32) = (-14., -74.);
 const BRAINDANCE_RULER: f32 = 16.;
 /// Bars cover this band; the outer octaves are mostly empty and would only
 /// add dead bars at the edges.
@@ -117,6 +118,7 @@ impl Batch {
 
 pub struct Frame<'a> {
     pub analyzer: &'a Analyzer,
+    pub wavetrain: &'a super::wavetrain::WavetrainHistory,
     /// Moves the top of the scale for the non-measuring styles (bars reach
     /// higher with a positive value).
     pub gain_db: f32,
@@ -302,6 +304,9 @@ fn range(style: SpectrumStyle) -> (f32, f32) {
         SpectrumStyle::SoundCloud => SOUNDCLOUD_RANGE,
         SpectrumStyle::Gutter => GUTTER_RANGE,
         SpectrumStyle::Braindance => BRAINDANCE_RANGE,
+        SpectrumStyle::Wavetrain3D
+        | SpectrumStyle::WavetrainRibbon3D
+        | SpectrumStyle::WavetrainMesh3D => WAVETRAIN_RANGE,
     }
 }
 
@@ -322,9 +327,12 @@ fn plot(style: SpectrumStyle, width: f32, height: f32) -> Plot {
             width - ANALYZER_GUTTER,
             height - ANALYZER_PLOT.0 - ANALYZER_PLOT.1,
         ),
-        SpectrumStyle::Monstercat | SpectrumStyle::SoundCloud | SpectrumStyle::Gutter => {
-            (0., 0., width, height)
-        }
+        SpectrumStyle::Monstercat
+        | SpectrumStyle::SoundCloud
+        | SpectrumStyle::Gutter
+        | SpectrumStyle::Wavetrain3D
+        | SpectrumStyle::WavetrainRibbon3D
+        | SpectrumStyle::WavetrainMesh3D => (0., 0., width, height),
         SpectrumStyle::Braindance => (0., 2., width, height - BRAINDANCE_RULER - 2.),
     };
     let (top_db, bottom_db) = range(style);
@@ -363,6 +371,11 @@ pub fn draw(frame: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut
         SpectrumStyle::SoundCloud => soundcloud(frame, origin, plot, window),
         SpectrumStyle::Gutter => gutter(frame, origin, plot, window),
         SpectrumStyle::Braindance => braindance(frame, origin, plot, height, window, cx),
+        SpectrumStyle::Wavetrain3D
+        | SpectrumStyle::WavetrainRibbon3D
+        | SpectrumStyle::WavetrainMesh3D => {
+            super::wavetrain::draw(frame, frame.wavetrain, origin, width, height, window);
+        }
     }
 }
 

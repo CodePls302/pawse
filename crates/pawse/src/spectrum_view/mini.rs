@@ -16,11 +16,19 @@ use gpui::{
     Render, Styled, Subscription, Window, canvas, div,
 };
 
+use super::playlist_waveform::WAVEFORM_MIN_WIDTH;
 use super::{SpectrumView, effective_style, shared};
 use crate::settings_store::SpectrumStyle;
 
 /// Narrower than this the mini spectrum paints nothing (a squeezed header).
 pub const MIN_WIDTH: f32 = 120.;
+
+/// What a [`MiniSlot`] renders when active.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotKind {
+    HeroSpectrum,
+    PlaylistWaveform,
+}
 
 /// The style the mini spectrum draws for the user's `style`: the ones with
 /// label rows, scales or a cover to sit on become the plain silhouette, the
@@ -32,7 +40,12 @@ pub fn mini_style(style: SpectrumStyle) -> SpectrumStyle {
         | SpectrumStyle::Zones
         | SpectrumStyle::Analyzer => SpectrumStyle::Silhouette,
         SpectrumStyle::Gutter => SpectrumStyle::Monstercat,
-        SpectrumStyle::Monstercat | SpectrumStyle::SoundCloud | SpectrumStyle::Braindance => style,
+        SpectrumStyle::Monstercat
+        | SpectrumStyle::SoundCloud
+        | SpectrumStyle::Braindance
+        | SpectrumStyle::Wavetrain3D
+        | SpectrumStyle::WavetrainRibbon3D
+        | SpectrumStyle::WavetrainMesh3D => style,
     }
 }
 
@@ -48,11 +61,12 @@ pub fn available(cx: &App) -> bool {
             .has_signal_tap()
 }
 
-/// Screen bounds and clip mask of the currently visible playlist hero slot.
+/// Screen bounds and clip mask of the currently visible playlist hero or row slot.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SlotTarget {
     pub bounds: Bounds<Pixels>,
     pub mask: ContentMask<Pixels>,
+    pub kind: SlotKind,
 }
 
 /// Shared hand-off between `LibraryView` (cached) and [`MiniSpectrumOverlay`]
@@ -67,7 +81,11 @@ impl MiniSlot {
     }
 
     pub fn record(&self, bounds: Bounds<Pixels>, mask: ContentMask<Pixels>) {
-        *self.0.borrow_mut() = Some(SlotTarget { bounds, mask });
+        self.record_kind(bounds, mask, SlotKind::HeroSpectrum);
+    }
+
+    pub fn record_kind(&self, bounds: Bounds<Pixels>, mask: ContentMask<Pixels>, kind: SlotKind) {
+        *self.0.borrow_mut() = Some(SlotTarget { bounds, mask, kind });
     }
 
     pub fn get(&self) -> Option<SlotTarget> {
@@ -103,13 +121,31 @@ pub fn placeholder(slot: MiniSlot) -> impl IntoElement {
     .size_full()
 }
 
+/// Placed inside the currently playing playlist row between the playlist name
+/// and track count: records the waveform's bounds and scroll clip mask for
+/// [`MiniSpectrumOverlay`] to paint smoothly without invalidating `LibraryView`.
+pub fn waveform_placeholder(slot: MiniSlot) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            slot.record_kind(bounds, window.content_mask(), SlotKind::PlaylistWaveform);
+        },
+        |_, (), _, _| {},
+    )
+    .size_full()
+}
+
 /// Whether the recorded slot should keep the feed consumer active.
 pub(crate) fn active_width(host_visible: bool, target: Option<SlotTarget>) -> Option<f32> {
     if !host_visible {
         return None;
     }
-    let width = f32::from(target?.bounds.size.width);
-    (width >= MIN_WIDTH).then_some(width)
+    let target = target?;
+    let width = f32::from(target.bounds.size.width);
+    let min_width = match target.kind {
+        SlotKind::HeroSpectrum => MIN_WIDTH,
+        SlotKind::PlaylistWaveform => WAVEFORM_MIN_WIDTH,
+    };
+    (width >= min_width).then_some(width)
 }
 
 /// Sibling overlay owned by `MainView` (outside `LibraryView`'s cache).
@@ -206,13 +242,24 @@ impl Render for MiniSpectrumOverlay {
                     let Some(target) = slot_paint.get() else {
                         return;
                     };
-                    if f32::from(target.bounds.size.width) < MIN_WIDTH {
+                    let min_width = match target.kind {
+                        SlotKind::HeroSpectrum => MIN_WIDTH,
+                        SlotKind::PlaylistWaveform => WAVEFORM_MIN_WIDTH,
+                    };
+                    if f32::from(target.bounds.size.width) < min_width {
                         return;
                     }
                     window.with_content_mask(Some(target.mask), |window| {
                         feed_paint.update(cx, |feed, cx| {
                             if feed.has_demand() {
-                                feed.paint_into(style, target.bounds, window, cx);
+                                match target.kind {
+                                    SlotKind::HeroSpectrum => {
+                                        feed.paint_into(style, target.bounds, window, cx);
+                                    }
+                                    SlotKind::PlaylistWaveform => {
+                                        feed.paint_playlist_waveform(target.bounds, window, cx);
+                                    }
+                                }
                             }
                         });
                     });
@@ -233,6 +280,7 @@ mod tests {
         SlotTarget {
             bounds,
             mask: ContentMask { bounds },
+            kind: SlotKind::HeroSpectrum,
         }
     }
 
@@ -251,9 +299,29 @@ mod tests {
             SpectrumStyle::Monstercat,
             SpectrumStyle::SoundCloud,
             SpectrumStyle::Braindance,
+            SpectrumStyle::Wavetrain3D,
+            SpectrumStyle::WavetrainRibbon3D,
+            SpectrumStyle::WavetrainMesh3D,
         ] {
             assert_eq!(mini_style(style), style);
         }
+    }
+
+    #[test]
+    fn playlist_waveform_slot_uses_smaller_min_width() {
+        let slot = MiniSlot::default();
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(96.), px(24.)));
+        slot.record_kind(bounds, ContentMask { bounds }, SlotKind::PlaylistWaveform);
+        assert_eq!(active_width(true, slot.get()), Some(96.));
+        assert_eq!(active_width(false, slot.get()), None);
+
+        let tiny = Bounds::new(point(px(0.), px(0.)), size(px(20.), px(24.)));
+        slot.record_kind(
+            tiny,
+            ContentMask { bounds: tiny },
+            SlotKind::PlaylistWaveform,
+        );
+        assert_eq!(active_width(true, slot.get()), None);
     }
 
     #[test]
