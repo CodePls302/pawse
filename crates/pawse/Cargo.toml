@@ -28,6 +28,7 @@ audio_engine = { path = "../audio_engine" }
 cast = { path = "../cast" }
 audio_output = { path = "../audio_output" }
 spectrum = { path = "../spectrum" }
+transcription = { path = "../transcription" }
 text_blur = { path = "../text_blur" }
 music_library = { path = "../music_library" }
 net_runtime = { path = "../net_runtime" }

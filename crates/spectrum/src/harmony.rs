@@ -162,6 +162,160 @@ pub struct DetectedNote {
     pub velocity: u8,
 }
 
+/// MIDI channel (0-based) reserved for General MIDI percussion (1-based Channel 10).
+pub const GM_DRUM_CHANNEL: u8 = 9;
+
+/// Instrument families recognised by multi-instrument transcription (the YourMT3+
+/// `mc13_full_plus` class set), each pinned to a General MIDI program and a fixed,
+/// non-colliding MIDI channel so exported files open cleanly in any DAW.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum InstrumentClass {
+    AcousticPiano,
+    ElectricPiano,
+    GuitarClean,
+    GuitarDistortion,
+    Bass,
+    Organ,
+    Strings,
+    Brass,
+    Reed,
+    Drums,
+    Pipe,
+    ChromaticPercussion,
+    SynthLead,
+    SynthPad,
+    Vocal,
+    Other,
+}
+
+impl InstrumentClass {
+    /// Every class, ordered by MIDI channel (`0..=15`).
+    pub const ALL: [InstrumentClass; 16] = [
+        InstrumentClass::AcousticPiano,
+        InstrumentClass::ElectricPiano,
+        InstrumentClass::GuitarClean,
+        InstrumentClass::GuitarDistortion,
+        InstrumentClass::Bass,
+        InstrumentClass::Organ,
+        InstrumentClass::Strings,
+        InstrumentClass::Brass,
+        InstrumentClass::Reed,
+        InstrumentClass::Drums,
+        InstrumentClass::Pipe,
+        InstrumentClass::ChromaticPercussion,
+        InstrumentClass::SynthLead,
+        InstrumentClass::SynthPad,
+        InstrumentClass::Vocal,
+        InstrumentClass::Other,
+    ];
+
+    /// General MIDI program (0-based) written in the track's Program Change.
+    /// Drums return `0`; percussion is selected by channel, not program.
+    pub fn gm_program(self) -> u8 {
+        match self {
+            InstrumentClass::AcousticPiano => 0,
+            InstrumentClass::ElectricPiano => 4,
+            InstrumentClass::GuitarClean => 24,
+            InstrumentClass::GuitarDistortion => 30,
+            InstrumentClass::Bass => 33,
+            InstrumentClass::Organ => 16,
+            InstrumentClass::Strings => 48,
+            InstrumentClass::Brass => 61,
+            InstrumentClass::Reed => 65,
+            InstrumentClass::Pipe => 73,
+            InstrumentClass::ChromaticPercussion => 8,
+            InstrumentClass::SynthLead => 80,
+            InstrumentClass::SynthPad => 88,
+            InstrumentClass::Vocal => 52,
+            InstrumentClass::Drums | InstrumentClass::Other => 0,
+        }
+    }
+
+    /// Deterministic 0-based MIDI channel. Every class owns a distinct channel and
+    /// drums always sit on the GM percussion channel 9 (1-based Channel 10).
+    pub fn midi_channel(self) -> u8 {
+        match self {
+            InstrumentClass::AcousticPiano => 0,
+            InstrumentClass::ElectricPiano => 1,
+            InstrumentClass::GuitarClean => 2,
+            InstrumentClass::GuitarDistortion => 3,
+            InstrumentClass::Bass => 4,
+            InstrumentClass::Organ => 5,
+            InstrumentClass::Strings => 6,
+            InstrumentClass::Brass => 7,
+            InstrumentClass::Reed => 8,
+            InstrumentClass::Drums => GM_DRUM_CHANNEL,
+            InstrumentClass::Pipe => 10,
+            InstrumentClass::ChromaticPercussion => 11,
+            InstrumentClass::SynthLead => 12,
+            InstrumentClass::SynthPad => 13,
+            InstrumentClass::Vocal => 14,
+            InstrumentClass::Other => 15,
+        }
+    }
+
+    pub fn is_drum(self) -> bool {
+        self == InstrumentClass::Drums
+    }
+
+    /// Human-readable name, also used as the SMF Track Name.
+    pub fn label(self) -> &'static str {
+        match self {
+            InstrumentClass::AcousticPiano => "Acoustic Piano",
+            InstrumentClass::ElectricPiano => "Electric Piano",
+            InstrumentClass::GuitarClean => "Guitar (Clean)",
+            InstrumentClass::GuitarDistortion => "Guitar (Distortion)",
+            InstrumentClass::Bass => "Bass",
+            InstrumentClass::Organ => "Organ",
+            InstrumentClass::Strings => "Strings",
+            InstrumentClass::Brass => "Brass",
+            InstrumentClass::Reed => "Reed",
+            InstrumentClass::Drums => "Drums",
+            InstrumentClass::Pipe => "Pipe",
+            InstrumentClass::ChromaticPercussion => "Chromatic Percussion",
+            InstrumentClass::SynthLead => "Synth Lead",
+            InstrumentClass::SynthPad => "Synth Pad",
+            InstrumentClass::Vocal => "Vocal",
+            InstrumentClass::Other => "Other",
+        }
+    }
+}
+
+/// All notes transcribed for one instrument class.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DetectedInstrumentTrack {
+    pub class: InstrumentClass,
+    pub gm_program: u8,
+    /// 0-based MIDI channel (`9` = GM percussion).
+    pub midi_channel: u8,
+    pub is_drum: bool,
+    /// Sorted by `start_s`, then `midi`. For drums `midi` is the GM percussion key.
+    pub notes: Vec<DetectedNote>,
+}
+
+impl DetectedInstrumentTrack {
+    /// A track carrying the class's canonical GM program and channel.
+    pub fn new(class: InstrumentClass, notes: Vec<DetectedNote>) -> Self {
+        Self {
+            class,
+            gm_program: class.gm_program(),
+            midi_channel: class.midi_channel(),
+            is_drum: class.is_drum(),
+            notes,
+        }
+    }
+}
+
+/// Which analysis produced a [`HarmonyAnalysis`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TranscriptionEngine {
+    /// Neural multi-instrument transcription (YourMT3+) plus chords/key/BPM.
+    MultiInstrumentNeural,
+    /// The built-in chromagram/salience analyzer only.
+    #[default]
+    FastHarmonyOnly,
+}
+
 /// Full chord, note, key, and tempo analysis result for a track.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HarmonyAnalysis {
@@ -169,7 +323,12 @@ pub struct HarmonyAnalysis {
     pub bpm: f32,
     pub key: DetectedKey,
     pub chords: Vec<DetectedChord>,
+    /// Pitched notes. With neural transcription this is every non-drum note of
+    /// [`Self::instruments`] merged and sorted by `start_s`, then `midi`.
     pub notes: Vec<DetectedNote>,
+    /// Per-instrument transcription; empty for [`TranscriptionEngine::FastHarmonyOnly`].
+    pub instruments: Vec<DetectedInstrumentTrack>,
+    pub engine: TranscriptionEngine,
 }
 
 /// Format a MIDI note number (`0..=127`) as e.g. `"C4"`, `"A4"`, `"F#3"`.
@@ -393,6 +552,8 @@ impl HarmonyAnalyzer {
             key,
             chords,
             notes,
+            instruments: Vec::new(),
+            engine: TranscriptionEngine::FastHarmonyOnly,
         }
     }
 }
