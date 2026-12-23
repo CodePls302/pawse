@@ -121,6 +121,8 @@ flatpak run io.github.popovpsk.pawse
 
 A small native app for the music on the phone itself, Android 8.0 and up, about 5 MB. It shares the desktop's decoder, indexer, equalizer and library, so formats, tags and gapless playback behave the same.
 
+<img alt="Pawse on Android: an album, the player, and all tracks in the cover's colours" src=".docs/screenshots/android.jpg" width="720">
+
 - Albums, artists, tracks, playlists, likes and search; queue, shuffle, repeat, gapless, ReplayGain, ten-band equalizer, spectrum; light, dark, or colours from the cover.
 - Plays in the background with notification, lock-screen and headset controls.
 - Asks for access to audio files and nothing else, and has no internet permission. Android does not count **APE and DSD files, cue sheets and folder covers** as audio; Settings → *Read all files* adds them.
