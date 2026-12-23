@@ -4,7 +4,8 @@
 //! Vinyl Record, Floppy Disk, 3D Cube, or Cassette Tape) that pulses in real
 //! time to the song's beat via [`SpectrumView`]'s live FFT analyzer.
 //!
-//! Carefully frees every replaced `RenderImage` via [`drop_atlas_tile`] so
+//! Frames are rendered at the physical resolution of the stage on the GPU, or on the
+//! CPU when there is none (see [`Art3DRenderer`]). Carefully frees every replaced `RenderImage` via [`drop_atlas_tile`] so
 //! GPUI's texture atlas stays O(1), and goes completely idle (0 Hz) whenever
 //! paused and settled.
 
@@ -13,10 +14,10 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, Context, DispatchPhase, Entity, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, RenderImage, ScrollDelta,
-    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, Task,
-    Window, canvas, div, img, px, svg,
+    App, AppContext, Context, DispatchPhase, Entity, Hsla, ImageId, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
+    RenderImage, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Subscription, Task, Window, canvas, div, img, px, svg,
 };
 use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_component::{ActiveTheme, h_flex, tooltip::Tooltip};
@@ -29,10 +30,15 @@ use crate::theme_colors::Colors;
 
 use super::beat::BeatEnvelope;
 use super::physics::Art3DPhysics;
-use super::raster::{Art3DRasterizer, CoverTexture, RenderScene};
+use super::renderer::{Art3DRenderer, Warmup};
+use super::scene::{RenderScene, target_size};
+use super::texture::CoverTexture;
 
 const FRAME_PERIOD_ACTIVE: Duration = frame_grid::FAST; // 60 fps
 const FRAME_PERIOD_REDUCED: Duration = frame_grid::SLOWEST; // 15 fps
+
+/// Covers up to this size are filtered without leaving the main thread.
+const THUMBNAIL_SIDE: i32 = 400;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct RenderKey {
@@ -44,7 +50,20 @@ struct RenderKey {
     zoom: i32,
     beat: i32,
     is_dark: bool,
-    cover_ptr: usize,
+    size: u32,
+    accent: [u8; 3],
+    cover_revision: u64,
+}
+
+fn cover_texture(image: &RenderImage) -> Option<CoverTexture> {
+    let size = image.size(0);
+    let side = |v: i32| u32::try_from(v).unwrap_or(0);
+    CoverTexture::from_bgra(image.as_bytes(0)?, side(size.width.0), side(size.height.0))
+}
+
+fn srgb(color: Hsla) -> [f32; 3] {
+    let rgb = color.to_rgb();
+    [rgb.r, rgb.g, rgb.b]
 }
 
 pub struct CoverArt3DView {
@@ -52,9 +71,16 @@ pub struct CoverArt3DView {
     style: CoverArt3DStyle,
     physics: Art3DPhysics,
     beat: BeatEnvelope,
-    rasterizer: Art3DRasterizer,
+    renderer: Art3DRenderer,
+    /// Opening the GPU takes a moment, so it happens once, off the main thread,
+    /// the first time the object is shown.
+    gpu_task: Option<Task<()>>,
     cover_tex: CoverTexture,
-    cover_source_ptr: Option<usize>,
+    cover_source: Option<ImageId>,
+    cover_revision: u64,
+    cover_task: Option<Task<()>>,
+    /// Side of the square stage in logical pixels.
+    stage_side: f32,
     rendered_frame: Option<Arc<RenderImage>>,
     last_render_key: Option<RenderKey>,
     active: bool,
@@ -120,9 +146,13 @@ impl CoverArt3DView {
             style,
             physics: Art3DPhysics::new(style),
             beat: BeatEnvelope::new(),
-            rasterizer: Art3DRasterizer::default(),
-            cover_tex: CoverTexture::fallback(accent, is_dark),
-            cover_source_ptr: None,
+            renderer: Art3DRenderer::default(),
+            gpu_task: None,
+            cover_tex: CoverTexture::fallback(srgb(accent), is_dark),
+            cover_source: None,
+            cover_revision: 0,
+            cover_task: None,
+            stage_side: 0.0,
             rendered_frame: None,
             last_render_key: None,
             active: false,
@@ -136,6 +166,11 @@ impl CoverArt3DView {
             _settings_sub: settings_sub,
             _release_sub: release_sub,
         }
+    }
+
+    /// Side of the square stage in logical pixels; sets the render resolution.
+    pub fn set_stage_side(&mut self, side: f32) {
+        self.stage_side = side;
     }
 
     pub fn sync_state(
@@ -161,16 +196,12 @@ impl CoverArt3DView {
             changed = true;
         }
 
-        let ptr = cover.map(|img| Arc::as_ptr(img) as usize);
-        if ptr != self.cover_source_ptr {
-            self.cover_source_ptr = ptr;
-            self.cover_tex = cover
-                .and_then(|img| CoverTexture::from_render_image(img))
-                .unwrap_or_else(|| {
-                    CoverTexture::fallback(Colors::primary(cx), cx.theme().mode.is_dark())
-                });
-            self.last_render_key = None;
-            changed = true;
+        if self.active && self.enabled {
+            self.start_gpu(cx);
+            if self.cover_source != cover.map(|image| image.id) {
+                self.load_cover(cover.cloned(), cx);
+                changed = true;
+            }
         }
 
         if changed {
@@ -178,7 +209,61 @@ impl CoverArt3DView {
         }
     }
 
+    fn start_gpu(&mut self, cx: &mut Context<Self>) {
+        if self.gpu_task.is_some() {
+            return;
+        }
+        let warmup = cx.background_spawn(async { Warmup::run() });
+        self.gpu_task = Some(cx.spawn(async move |this, cx| {
+            let warmup = warmup.await;
+            let _ = this.update(cx, |this, cx| {
+                this.renderer.adopt(warmup);
+                this.last_render_key = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Filter the artwork into a mipmapped texture in the background, keeping the
+    /// previous one on the object until it is ready.
+    fn load_cover(&mut self, cover: Option<Arc<RenderImage>>, cx: &mut Context<Self>) {
+        self.cover_source = cover.as_ref().map(|image| image.id);
+        self.cover_task = None;
+        let Some(image) = cover else {
+            let is_dark = cx.theme().mode.is_dark();
+            self.set_cover(CoverTexture::fallback(srgb(Colors::primary(cx)), is_dark));
+            return;
+        };
+        // Thumbnails are cheap enough to swap in with the track change itself.
+        let size = image.size(0);
+        if size.width.0.max(size.height.0) <= THUMBNAIL_SIDE
+            && let Some(texture) = cover_texture(&image)
+        {
+            self.set_cover(texture);
+            return;
+        }
+        let filtering = cx.background_spawn(async move { cover_texture(&image) });
+        self.cover_task = Some(cx.spawn(async move |this, cx| {
+            let texture = filtering.await;
+            let _ =
+                this.update(cx, |this, cx| {
+                    this.cover_task = None;
+                    let is_dark = cx.theme().mode.is_dark();
+                    this.set_cover(texture.unwrap_or_else(|| {
+                        CoverTexture::fallback(srgb(Colors::primary(cx)), is_dark)
+                    }));
+                    cx.notify();
+                });
+        }));
+    }
+
+    fn set_cover(&mut self, texture: CoverTexture) {
+        self.cover_tex = texture;
+        self.cover_revision += 1;
+    }
+
     fn release_frame(&mut self, cx: &mut App) {
+        self.renderer.hide();
         if let Some(old) = self.rendered_frame.take() {
             drop_atlas_tile(old, cx);
         }
@@ -220,6 +305,8 @@ impl CoverArt3DView {
     fn tick(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
         if !self.needs_live_loop() {
             self.anim_task = None;
+            // One last frame at rest, where the CPU renderer sharpens up.
+            cx.notify();
             return None;
         }
         let now = Instant::now();
@@ -253,8 +340,17 @@ impl CoverArt3DView {
         Some(frame_grid::wait(period, Duration::ZERO))
     }
 
-    fn ensure_rendered_frame(&mut self, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
-        let accent = Colors::primary(cx);
+    fn ensure_rendered_frame(
+        &mut self,
+        scale_factor: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<RenderImage>> {
+        // Wait for the very first artwork instead of flashing the placeholder.
+        let no_cover_yet = self.cover_revision == 0 && self.cover_task.is_some();
+        if !self.active || !self.enabled || no_cover_yet {
+            return None;
+        }
+        let accent = srgb(Colors::primary(cx));
         let is_dark = cx.theme().mode.is_dark();
         let reduce_motion = cx.reduce_motion();
         let beat_pulse = if reduce_motion {
@@ -271,16 +367,22 @@ impl CoverArt3DView {
             self.physics
                 .effective_pose(self.style, self.is_playing, reduce_motion, beat_pulse);
 
+        let wanted = target_size(self.stage_side, scale_factor);
+        let size = self.renderer.frame_size(wanted, self.needs_live_loop());
+        // Steps well below a pixel of movement at the largest frame size.
+        let step = |v: f32| (v * 2000.0).round() as i32;
         let key = RenderKey {
             style: self.style,
-            yaw: (yaw * 200.0).round() as i32,
-            pitch: (pitch * 200.0).round() as i32,
-            roll: (roll * 200.0).round() as i32,
-            spin: (self.physics.spin_angle * 120.0).round() as i32,
-            zoom: (self.physics.zoom * 150.0).round() as i32,
-            beat: (beat_pulse * 120.0).round() as i32,
+            yaw: step(yaw),
+            pitch: step(pitch),
+            roll: step(roll),
+            spin: step(self.physics.spin_angle),
+            zoom: step(self.physics.zoom),
+            beat: (beat_pulse * 400.0).round() as i32,
             is_dark,
-            cover_ptr: self.cover_source_ptr.unwrap_or(0),
+            size,
+            accent: accent.map(|c| (c * 255.0).round() as u8),
+            cover_revision: self.cover_revision,
         };
 
         if self.rendered_frame.is_none() || self.last_render_key != Some(key) {
@@ -296,7 +398,7 @@ impl CoverArt3DView {
                 accent,
                 is_dark,
             };
-            let next = self.rasterizer.render_image(&scene, &self.cover_tex);
+            let next = self.renderer.render_image(&scene, &self.cover_tex, size)?;
             if let Some(old) = self.rendered_frame.replace(next) {
                 drop_atlas_tile(old, cx);
             }
@@ -360,8 +462,8 @@ impl CoverArt3DView {
 }
 
 impl Render for CoverArt3DView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let frame = self.ensure_rendered_frame(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let frame = self.ensure_rendered_frame(window.scale_factor(), cx);
         let style = self.style;
         let hovered = self.hovered;
         let dragging = self.physics.dragging;
