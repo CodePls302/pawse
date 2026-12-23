@@ -1,7 +1,10 @@
 pub mod ai_prompt;
+pub mod chord_midi;
 pub mod covers;
 mod equalizer;
 mod timer;
+
+use std::rc::Rc;
 
 use gpui::{
     App, AppContext, Context, Entity, IntoElement, ParentElement, Render, ScrollEvent,
@@ -15,13 +18,14 @@ use crate::localization::LangChanged;
 use crate::services::Services;
 
 use ai_prompt::{AiPromptInputs, AiPromptState, Mode};
+use chord_midi::ChordMidiState;
 use covers::CoversState;
 use equalizer::{EqualizerView, HeadphonePicker};
 
 use crate::sleep_timer::SleepTimer;
 use crate::sleep_timer::controls::SleepTimerControls;
 
-actions!(tools, [OpenAiPlaylist]);
+actions!(tools, [OpenAiPlaylist, OpenChordDetector]);
 
 pub(crate) fn contain_scroll(
     handle: &ScrollHandle,
@@ -51,11 +55,13 @@ pub struct ToolsView {
     covers_layout: covers::Layout,
     sleep_timer: Option<Entity<SleepTimer>>,
     sleep_timer_controls: Entity<SleepTimerControls>,
+    chord_midi: Entity<ChordMidiState>,
     pages: Vec<SettingPage>,
     page_ix: usize,
     page_request: u64,
     _ai_prompt_observe: Subscription,
     _covers_observe: Subscription,
+    _chord_midi_observe: Subscription,
     _sleep_timer_observe: Option<Subscription>,
     _sleep_timer_controls_observe: Subscription,
     _lang_subscription: Subscription,
@@ -71,6 +77,8 @@ impl ToolsView {
         let headphones = cx.new(|cx| HeadphonePicker::new(equalizer.clone(), window, cx));
         let ai_prompt = cx.new(|_| AiPromptState::default());
         let covers = cx.new(|_| CoversState::default());
+        let chord_midi = cx.new(|_| ChordMidiState::default());
+        let chord_midi_observe = cx.observe(&chord_midi, |_, _, cx| cx.notify());
         let wishes = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(WISHES_ROWS.0, WISHES_ROWS.1)
@@ -147,11 +155,13 @@ impl ToolsView {
             covers_layout,
             sleep_timer,
             sleep_timer_controls,
+            chord_midi,
             pages: Vec::new(),
             page_ix: 0,
             page_request: 0,
             _ai_prompt_observe: ai_prompt_observe,
             _covers_observe: covers_observe,
+            _chord_midi_observe: chord_midi_observe,
             _sleep_timer_observe: sleep_timer_observe,
             _sleep_timer_controls_observe: sleep_timer_controls_observe,
             _lang_subscription: lang_subscription,
@@ -172,6 +182,7 @@ impl ToolsView {
                 self.sleep_timer_controls.clone(),
             ));
         }
+        pages.push(chord_midi::page(self.chord_midi.clone()));
         pages
     }
 
@@ -192,6 +203,19 @@ impl ToolsView {
             }
         });
         self.show_page(AI_PROMPT_PAGE, cx);
+    }
+
+    pub fn show_chord_detector(
+        &mut self,
+        track: Option<Rc<music_library::Track>>,
+        cx: &mut Context<Self>,
+    ) {
+        let chord_page = self.pages.len().saturating_sub(1);
+        if let Some(track) = track {
+            self.chord_midi
+                .update(cx, |state, cx| state.analyze_track(track, cx));
+        }
+        self.show_page(chord_page, cx);
     }
 }
 

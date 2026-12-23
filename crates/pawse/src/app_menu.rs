@@ -12,6 +12,8 @@ actions!(
         Minimize,
         Zoom,
         ToggleMiniPlayer,
+        ToggleCoverArt3D,
+        CycleCoverArt3DStyle,
         OpenRepository,
     ]
 );
@@ -45,6 +47,19 @@ pub fn app_menus() -> Vec<Menu> {
         Menu {
             name: "Pawse".into(),
             items: pawse_items,
+            disabled: false,
+        },
+        Menu {
+            name: "View".into(),
+            items: vec![
+                MenuItem::action("Toggle 3D Song Art", ToggleCoverArt3D),
+                MenuItem::action("Next 3D Art Object", CycleCoverArt3DStyle),
+                MenuItem::separator(),
+                MenuItem::action(
+                    "Chord & Note Detector (MIDI)…",
+                    crate::tools::OpenChordDetector,
+                ),
+            ],
             disabled: false,
         },
         #[cfg(target_os = "macos")]

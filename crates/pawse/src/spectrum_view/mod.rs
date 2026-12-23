@@ -1,8 +1,10 @@
 pub mod backdrop;
 pub mod mini;
 pub(crate) mod paint;
+pub mod playlist_waveform;
 pub mod quick_menu;
 pub mod settings;
+pub mod wavetrain;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -163,6 +165,14 @@ pub fn placement(style: SpectrumStyle) -> Placement {
             share: 0.22,
             max: 220.,
         }),
+        SpectrumStyle::Wavetrain3D
+        | SpectrumStyle::WavetrainRibbon3D
+        | SpectrumStyle::WavetrainMesh3D => Placement::Below(Block {
+            gap: 18.,
+            min: 140.,
+            share: 0.30,
+            max: 340.,
+        }),
     }
 }
 
@@ -176,11 +186,15 @@ fn release_seconds(style: SpectrumStyle) -> f32 {
         SpectrumStyle::SoundCloud => 0.18,
         SpectrumStyle::Gutter => 0.14,
         SpectrumStyle::Braindance => 0.18,
+        SpectrumStyle::Wavetrain3D
+        | SpectrumStyle::WavetrainRibbon3D
+        | SpectrumStyle::WavetrainMesh3D => 0.22,
     }
 }
 
 pub struct SpectrumView {
     analyzer: Analyzer,
+    wavetrain: wavetrain::WavetrainHistory,
     style: SpectrumStyle,
     color: SpectrumColor,
     gain: SpectrumGain,
@@ -252,6 +266,7 @@ impl SpectrumView {
             cx.observe_global::<CastState>(|this: &mut Self, cx| this.wake_from_sleep(cx));
         let mut view = Self {
             analyzer: Analyzer::new(),
+            wavetrain: wavetrain::WavetrainHistory::default(),
             style: SpectrumStyle::default(),
             color: SpectrumColor::default(),
             gain: SpectrumGain::default(),
@@ -422,6 +437,7 @@ impl SpectrumView {
         let name_font = paint::semibold(&ui_font);
         let frame = Frame {
             analyzer: &self.analyzer,
+            wavetrain: &self.wavetrain,
             gain_db: self.gain.db(),
             style,
             palette: palette(self.color, cx),
@@ -439,6 +455,17 @@ impl SpectrumView {
         paint::draw(&frame, bounds, window, cx);
     }
 
+    /// Paint the inline moving waveform for the currently playing playlist row.
+    pub fn paint_playlist_waveform(
+        &self,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let phase = self.sweep_epoch.elapsed().as_secs_f32() * 3.4;
+        playlist_waveform::paint_live(&self.analyzer, phase, bounds, window, cx);
+    }
+
     fn sync_running(&mut self, cx: &mut Context<Self>) {
         let has_demand = self.has_demand();
         if !has_demand {
@@ -447,6 +474,7 @@ impl SpectrumView {
             if self.frames.take().is_some() || self.tap.is_some() {
                 self.deactivate_tap();
                 self.analyzer.reset();
+                self.wavetrain.reset();
                 cx.notify();
             }
             return;
@@ -644,8 +672,11 @@ impl SpectrumView {
         });
         let needs_peaks = self.needs_peaks(style);
         let needs_zones = self.needs_zones(style);
+        let wants_wavetrain = (self.wanted && style.is_wavetrain())
+            || (has_mini && mini::mini_style(style).is_wavetrain());
         let settled = if self.wanted || has_mini {
             self.analyzer.is_settled(needs_peaks)
+                && (!wants_wavetrain || self.wavetrain.is_settled())
         } else {
             let (_, floor_db) = paint::bar_range(style, self.gain.db());
             self.analyzer.is_settled_below(floor_db - 2.0)
@@ -654,6 +685,7 @@ impl SpectrumView {
             if !self.idle {
                 // One clean zero frame so consumers clear residual bars before sleep.
                 self.analyzer.reset();
+                self.wavetrain.reset();
                 self.idle = true;
                 cx.notify();
             }
@@ -689,6 +721,15 @@ impl SpectrumView {
         }
         self.analyzer
             .update_with(rate, dt, needs_zones, needs_peaks);
+        if wants_wavetrain {
+            let range = paint::bar_range(style, self.gain.db());
+            self.wavetrain.push_frame(
+                self.analyzer.frequencies(),
+                self.analyzer.levels(),
+                range,
+                dt,
+            );
+        }
         if needs_zones && now.duration_since(self.zone_text_at) >= ZONE_TEXT_REFRESH {
             self.zone_text_at = now;
             for (z, text) in self.zone_text.iter_mut().enumerate() {
@@ -813,6 +854,7 @@ impl Render for SpectrumView {
                         entity.update(cx, |this, cx| {
                             let frame = Frame {
                                 analyzer: &this.analyzer,
+                                wavetrain: &this.wavetrain,
                                 gain_db,
                                 style,
                                 palette,

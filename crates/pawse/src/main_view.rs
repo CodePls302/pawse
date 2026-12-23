@@ -156,7 +156,7 @@ pub struct MainView {
     _footer_sleep_timer_subscription: Subscription,
     _footer_album_subscription: Subscription,
     _footer_artist_subscription: Subscription,
-    _track_nav_subscriptions: [Subscription; 2],
+    _track_nav_subscriptions: [Subscription; 3],
     _footer_cover_subscription: Subscription,
     _cover_album_subscription: Subscription,
     _cover_artist_subscription: Subscription,
@@ -526,6 +526,16 @@ impl MainView {
                     });
                 }
             }),
+            cx.subscribe_in(
+                &track_nav,
+                window,
+                |this, _, event: &crate::track_list::AnalyzeChordsRequested, window, cx| {
+                    this.open_tools(window, cx);
+                    this.tools_view.update(cx, |view, cx| {
+                        view.show_chord_detector(Some(event.track.clone()), cx);
+                    });
+                },
+            ),
         ];
 
         let footer_cover_subscription = cx.subscribe_in(
@@ -1048,6 +1058,24 @@ impl MainView {
             .update(cx, |view, cx| view.show_ai_playlist(cx));
     }
 
+    fn on_open_chord_detector(
+        &mut self,
+        _: &crate::tools::OpenChordDetector,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_tools(window, cx);
+        let current = cx
+            .global::<crate::services::Services>()
+            .playback_queue
+            .borrow()
+            .current_track()
+            .cloned()
+            .map(std::rc::Rc::new);
+        self.tools_view
+            .update(cx, |view, cx| view.show_chord_detector(current, cx));
+    }
+
     fn clear_track_highlight(&mut self, cx: &mut Context<Self>) {
         self.library_view
             .update(cx, |view, cx| view.clear_highlight(cx));
@@ -1269,6 +1297,7 @@ impl Render for MainView {
             .on_action(cx.listener(Self::on_open_scrobbling_settings))
             .on_action(cx.listener(Self::on_open_sleep_timer_settings))
             .on_action(cx.listener(Self::on_open_ai_playlist))
+            .on_action(cx.listener(Self::on_open_chord_detector))
             .on_drag_move(
                 cx.listener(move |this, e: &DragMoveEvent<DragQueueResize>, _, cx| {
                     if e.drag(cx).0 != entity_id {
@@ -1373,6 +1402,7 @@ impl Render for MainView {
                                     .child(cover_chrome_button(chrome_visible, tab_colors, cx))
                                     .child(cover_spectrum_button(tab_colors, cx))
                                     .child(cover_spectrum_menu_button(menu_open, tab_colors, cx))
+                                    .child(cover_art_3d_button(tab_colors, cx))
                                     .when(menu_open, |d| {
                                         d.child(
                                             div()
@@ -1621,6 +1651,60 @@ fn resize_handle(id: &'static str) -> gpui::Stateful<gpui::Div> {
         .h_full()
         .w(px(6.))
         .cursor(gpui::CursorStyle::ResizeLeftRight)
+}
+
+/// Quick toggle for 3D song art on/off directly in Cover view.
+fn cover_art_3d_button(colors: TabColors, cx: &mut Context<MainView>) -> impl IntoElement {
+    let store = cx.global::<SettingsStore>();
+    let enabled = store.cover_art_3d_enabled();
+    let style = store.cover_art_3d_style();
+    let fg = if enabled {
+        colors.primary
+    } else {
+        colors.foreground
+    };
+    let hover_bg = colors.hover_bg;
+    let cyber_chrome = cyber::chrome(cx);
+    let tip: gpui::SharedString = if enabled {
+        format!("3D Song Art: {} (click to disable)", style.label()).into()
+    } else {
+        "Enable 3D Song Art".into()
+    };
+    div()
+        .id("cover_art_3d_toggle")
+        .absolute()
+        .top(px(132.))
+        .left(px(12.))
+        .size(px(36.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(cyber_chrome.is_none(), |d| d.rounded_full())
+        .when_some(cyber_chrome, |d, c| {
+            d.border_1().border_color(if enabled {
+                c.signal
+            } else {
+                c.border.opacity(0.7)
+            })
+        })
+        .when(enabled, |d| d.bg(colors.active_bg))
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .hover(move |s| s.bg(hover_bg))
+        .on_click(move |_, _, cx| {
+            if let Err(e) = cx
+                .global_mut::<SettingsStore>()
+                .set_cover_art_3d_enabled(!enabled)
+            {
+                crate::settings_store::notify_save_error(cx, e);
+            }
+        })
+        .child(
+            div()
+                .text_xs()
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(fg)
+                .child("3D"),
+        )
 }
 
 /// Opens the quick spectrum menu (style, colour, height, smoothing, backdrop).

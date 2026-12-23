@@ -52,7 +52,10 @@ pub(crate) fn shape(style: SpectrumStyle) -> Shape {
         | SpectrumStyle::Zones
         | SpectrumStyle::Analyzer
         | SpectrumStyle::Monstercat
-        | SpectrumStyle::Braindance => Shape::Rise,
+        | SpectrumStyle::Braindance
+        | SpectrumStyle::Wavetrain3D
+        | SpectrumStyle::WavetrainRibbon3D
+        | SpectrumStyle::WavetrainMesh3D => Shape::Rise,
     }
 }
 

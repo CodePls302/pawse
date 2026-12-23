@@ -3,6 +3,8 @@ use std::sync::Arc;
 use realfft::num_complex::Complex;
 use realfft::{RealFftPlanner, RealToComplex};
 
+pub mod harmony;
+pub mod midi;
 pub mod spectrogram;
 
 pub use spectrogram::{

@@ -19,6 +19,7 @@ pub mod bit_perfect_info;
 pub mod cache_fill;
 pub mod cache_settings;
 pub mod cast;
+pub mod cover_art_3d;
 pub mod cover_art_cache;
 pub mod cover_backdrop;
 pub mod cover_mode_view;
@@ -435,6 +436,33 @@ fn main() {
 
         cx.on_action(|_: &updater::CheckForUpdates, cx| updater::check_now(cx));
         cx.on_action(|_: &crate::app_menu::ToggleMiniPlayer, cx| crate::mini_player::toggle(cx));
+        cx.on_action(|_: &crate::app_menu::ToggleCoverArt3D, cx| {
+            let next = !cx
+                .global::<crate::settings_store::SettingsStore>()
+                .cover_art_3d_enabled();
+            if let Err(e) = cx
+                .global_mut::<crate::settings_store::SettingsStore>()
+                .set_cover_art_3d_enabled(next)
+            {
+                crate::settings_store::notify_save_error(cx, e);
+            }
+        });
+        cx.on_action(|_: &crate::app_menu::CycleCoverArt3DStyle, cx| {
+            let next = cx
+                .global::<crate::settings_store::SettingsStore>()
+                .cover_art_3d_style()
+                .next();
+            if let Err(e) = cx
+                .global_mut::<crate::settings_store::SettingsStore>()
+                .set_cover_art_3d_style(next)
+                .and_then(|()| {
+                    cx.global_mut::<crate::settings_store::SettingsStore>()
+                        .set_cover_art_3d_enabled(true)
+                })
+            {
+                crate::settings_store::notify_save_error(cx, e);
+            }
+        });
 
         cx.activate(true);
         crate::app_menu::set_menus(cx);

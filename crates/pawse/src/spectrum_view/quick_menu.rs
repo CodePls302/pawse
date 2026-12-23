@@ -13,7 +13,9 @@ use ui_components::cyber;
 
 use super::paint::hue;
 use super::settings::{SMOOTHINGS, available_styles, smoothing_label, style_label};
-use crate::settings_store::{SettingsStore, SpectrumColor, SpectrumGain, notify_save_error};
+use crate::settings_store::{
+    CoverArt3DStyle, SettingsStore, SpectrumColor, SpectrumGain, notify_save_error,
+};
 use crate::theme_colors::Colors;
 
 pub const PANEL_W: f32 = 312.;
@@ -252,6 +254,30 @@ pub fn panel(max_h: f32, _window: &mut Window, cx: &mut App) -> Div {
             |cx| save(cx, |s| s.set_spectrum_backdrop(false)),
         ));
 
+    let art_3d_on = cx.global::<SettingsStore>().cover_art_3d_enabled();
+    let art_3d_style = cx.global::<SettingsStore>().cover_art_3d_style();
+    let mut art_3d_section = h_flex().flex_wrap().gap_1().child(chip(
+        "qm-3d-off",
+        "2D".into(),
+        !art_3d_on,
+        colors,
+        |cx| save(cx, |s| s.set_cover_art_3d_enabled(false)),
+    ));
+    for (i, candidate) in CoverArt3DStyle::ALL.into_iter().enumerate() {
+        art_3d_section = art_3d_section.child(chip(
+            ("qm-3d-style", i),
+            SharedString::new_static(candidate.label()),
+            art_3d_on && art_3d_style == candidate,
+            colors,
+            move |cx| {
+                save(cx, |s| {
+                    s.set_cover_art_3d_style(candidate)?;
+                    s.set_cover_art_3d_enabled(true)
+                })
+            },
+        ));
+    }
+
     let font_picker = crate::font_picker::picker(
         "qm-font",
         crate::font_picker::ChipStyle {
@@ -352,7 +378,18 @@ pub fn panel(max_h: f32, _window: &mut Window, cx: &mut App) -> Div {
                     .child(
                         v_flex()
                             .gap_1p5()
-                            .child(cyber_heading("// 06", "FONT", mono_family, c))
+                            .child(cyber_heading(
+                                "// 06",
+                                "3D SONG ART",
+                                mono_family.clone(),
+                                c,
+                            ))
+                            .child(art_3d_section),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1p5()
+                            .child(cyber_heading("// 07", "FONT", mono_family, c))
                             .child(font_picker),
                     ),
             );
@@ -360,37 +397,49 @@ pub fn panel(max_h: f32, _window: &mut Window, cx: &mut App) -> Div {
 
     v_flex()
         .w(px(PANEL_W))
-        .p_3()
-        .gap_3()
         .rounded(px(14.))
         .bg(gpui::black().opacity(0.58))
         .border_1()
         .border_color(gpui::white().opacity(0.1))
         .shadow_lg()
         .child(
-            h_flex()
-                .justify_between()
-                .items_center()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(gpui::white().opacity(0.92))
-                        .child("Spectrum"),
-                )
-                .child(toggle),
-        )
-        .child(v_flex().gap_1p5().child(heading("STYLE")).child(styles))
-        .child(v_flex().gap_1p5().child(heading("COLOUR")).child(swatches))
-        .child(v_flex().gap_1p5().child(heading("HEIGHT")).child(heights))
-        .child(v_flex().gap_1p5().child(heading("SMOOTHING")).child(smooth))
-        .child(
             v_flex()
-                .gap_1p5()
-                .child(heading("BACKDROP"))
-                .child(backdrop),
+                .id("spectrum-quick-menu-default-scroll")
+                .max_h(px(max_h.max(140.)))
+                .overflow_y_scroll()
+                .p_3()
+                .gap_3()
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(gpui::white().opacity(0.92))
+                                .child("Spectrum"),
+                        )
+                        .child(toggle),
+                )
+                .child(v_flex().gap_1p5().child(heading("STYLE")).child(styles))
+                .child(v_flex().gap_1p5().child(heading("COLOUR")).child(swatches))
+                .child(v_flex().gap_1p5().child(heading("HEIGHT")).child(heights))
+                .child(v_flex().gap_1p5().child(heading("SMOOTHING")).child(smooth))
+                .child(
+                    v_flex()
+                        .gap_1p5()
+                        .child(heading("BACKDROP"))
+                        .child(backdrop),
+                )
+                .child(
+                    v_flex()
+                        .gap_1p5()
+                        .child(heading("3D SONG ART"))
+                        .child(art_3d_section),
+                )
+                .child(v_flex().gap_1p5().child(heading("FONT")).child(font_picker)),
         )
-        .child(v_flex().gap_1p5().child(heading("FONT")).child(font_picker))
 }
 
 trait WhenElse: Sized {
