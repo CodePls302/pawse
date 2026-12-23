@@ -17,7 +17,9 @@ use ui_components::cover_thumb::{cover_mosaic, cover_tile};
 use ui_resources::i18n::playlist_features_strings;
 
 use crate::cover_art_cache::drop_atlas_tile;
+use crate::library_views::playlist_appearance_dialog::open_playlist_appearance_dialog;
 use crate::localization::tr;
+use crate::playlist_appearance::describe_overrides;
 use crate::services::Services;
 use crate::theme_colors::Colors;
 
@@ -34,6 +36,7 @@ enum CoverEdit {
 
 struct PlaylistEditView {
     playlist_id: i64,
+    playlist: music_library::PlaylistSummary,
     initial_name: String,
     file_backed: bool,
     name_input: Entity<InputState>,
@@ -80,6 +83,7 @@ impl PlaylistEditView {
         );
         Self {
             playlist_id: playlist.id,
+            playlist,
             initial_name,
             file_backed,
             name_input,
@@ -335,6 +339,58 @@ impl Render for PlaylistEditView {
                         ),
                     ),
             )
+            .child({
+                let live_summary = cx
+                    .global::<Services>()
+                    .library
+                    .playlists()
+                    .into_iter()
+                    .find(|p| p.id == self.playlist_id)
+                    .unwrap_or_else(|| self.playlist.clone());
+                let summary_text: gpui::SharedString = describe_overrides(
+                    live_summary.theme_override.as_deref(),
+                    live_summary.spectrum_override.as_deref(),
+                )
+                .map(Into::into)
+                .unwrap_or_else(|| strings.appearance_app_default.clone());
+                v_flex()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(strings.appearance_section_label.clone()),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .child(summary_text),
+                            )
+                            .child(
+                                Button::new("playlist-edit-appearance")
+                                    .small()
+                                    .label(strings.theme_and_spectrum.clone())
+                                    .on_click(move |_, window, cx| {
+                                        open_playlist_appearance_dialog(
+                                            live_summary.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                            ),
+                    )
+            })
     }
 }
 

@@ -68,6 +68,7 @@ pub struct TrackSpectrumDock {
     last_status: PreviewStatus,
     _preview_sub: Subscription,
     _settings_sub: Subscription,
+    _appearance_sub: Subscription,
 }
 
 impl TrackSpectrumDock {
@@ -79,6 +80,13 @@ impl TrackSpectrumDock {
             let preview = this.preview.clone();
             this.sync_from_preview(&preview, cx);
         });
+        let appearance_sub = cx
+            .observe_global::<crate::playlist_appearance::ActivePlaylistAppearance>(
+                |this: &mut Self, cx| {
+                    let preview = this.preview.clone();
+                    this.sync_from_preview(&preview, cx);
+                },
+            );
         Self {
             preview,
             host_visible: true,
@@ -87,6 +95,7 @@ impl TrackSpectrumDock {
             last_status: PreviewStatus::Loading,
             _preview_sub: preview_sub,
             _settings_sub: settings_sub,
+            _appearance_sub: appearance_sub,
         }
     }
 
@@ -105,7 +114,7 @@ impl TrackSpectrumDock {
         preview: &Entity<TrackSpectrumPreview>,
         cx: &mut Context<Self>,
     ) {
-        let enabled = cx.global::<SettingsStore>().track_spectrum_preview();
+        let enabled = crate::playlist_appearance::effective_spectrum(cx).track_spectrum_preview;
         let read = preview.read(cx);
         let active_track = read.current().cloned();
         let active_status = read.status().clone();

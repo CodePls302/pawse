@@ -58,6 +58,8 @@ pub trait LibraryRepository: Send + Sync {
     fn track_artists(&self, track_id: i64) -> Result<Vec<String>>;
     fn track_artists_with_ids(&self, track_id: i64) -> Result<Vec<(i64, String)>>;
     fn track_artists_map(&self, track_ids: &[i64]) -> Result<HashMap<i64, Vec<String>>>;
+    fn track_album_artists_map(&self, track_ids: &[i64]) -> Result<HashMap<i64, Vec<String>>>;
+    fn track_genres_map(&self, track_ids: &[i64]) -> Result<HashMap<i64, Vec<String>>>;
     fn album_title(&self, album_id: i64) -> Result<Option<String>>;
     fn album_release_years(&self, album_id: i64) -> Result<Option<(i32, i32)>>;
     fn track_albums_map(&self, track_ids: &[i64]) -> Result<HashMap<i64, String>>;
@@ -146,11 +148,23 @@ pub trait LibraryRepository: Send + Sync {
     fn track_genres(&self, track_id: i64) -> Result<Vec<String>>;
 
     fn create_playlist(&self, name: &str) -> Result<i64>;
+    fn create_merged_playlist(
+        &self,
+        name: &str,
+        track_ids: &[i64],
+        delete_source_ids: &[i64],
+    ) -> Result<i64>;
     fn delete_playlist(&self, playlist_id: i64) -> Result<()>;
     fn rename_playlist(&self, playlist_id: i64, name: &str) -> Result<()>;
     fn playlists(&self) -> Result<Vec<PlaylistSummary>>;
     fn playlist_cover_ids(&self) -> Result<HashMap<i64, Vec<i64>>>;
     fn set_playlist_cover(&self, id: i64, cover_art_id: Option<i64>) -> Result<()>;
+    fn set_playlist_appearance(
+        &self,
+        playlist_id: i64,
+        theme_override: Option<&str>,
+        spectrum_override: Option<&str>,
+    ) -> Result<()>;
     fn set_playlist_pinned(&self, id: i64, pinned: bool) -> Result<()>;
     fn playlist_groups(&self) -> Result<Vec<PlaylistGroup>>;
     fn create_playlist_group(&self, name: &str) -> Result<PlaylistGroup>;

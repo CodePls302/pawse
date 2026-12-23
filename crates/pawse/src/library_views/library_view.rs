@@ -144,6 +144,7 @@ pub struct LibraryView {
     _all_tracks_subscription: Subscription,
     _settings_subscriptions: [Subscription; 2],
     _settings_observer: Subscription,
+    _library_subscription: Subscription,
     _app_events: crate::view_cache::AppEvents,
 }
 
@@ -207,6 +208,53 @@ impl LibraryView {
             cx.notify();
         });
 
+        let library_event_bus = cx.global::<Services>().library_event_bus.clone();
+        let library_subscription = cx.subscribe(
+            &library_event_bus,
+            |this, _, event: &crate::library_service::LibraryEvent, cx| {
+                if !matches!(
+                    event,
+                    crate::library_service::LibraryEvent::PlaylistsChanged
+                ) {
+                    return;
+                }
+                let has_playlist_entry = this.stack.iter().any(|entry| {
+                    matches!(
+                        entry,
+                        NavEntry::PlaylistTracks {
+                            playlist_id: Some(_),
+                            ..
+                        }
+                    )
+                });
+                if !has_playlist_entry {
+                    return;
+                }
+                let existing: std::collections::HashSet<i64> = cx
+                    .global::<Services>()
+                    .library
+                    .playlists()
+                    .into_iter()
+                    .map(|p| p.id)
+                    .collect();
+                let before = this.stack.len();
+                this.stack.retain(|entry| match entry {
+                    NavEntry::PlaylistTracks {
+                        playlist_id: Some(id),
+                        ..
+                    } => existing.contains(id),
+                    _ => true,
+                });
+                if this.stack.len() != before {
+                    if !matches!(this.stack.first(), Some(NavEntry::Root(_))) {
+                        this.stack = vec![NavEntry::Root(LibraryRootTab::Playlists)];
+                    }
+                    cx.emit(LibraryViewEvent::StateChanged);
+                    cx.notify();
+                }
+            },
+        );
+
         Self {
             stack: vec![NavEntry::Root(LibraryRootTab::Albums)],
             albums_view,
@@ -221,6 +269,7 @@ impl LibraryView {
             _all_tracks_subscription: all_tracks_subscription,
             _settings_subscriptions: settings_subscriptions,
             _settings_observer: settings_observer,
+            _library_subscription: library_subscription,
             _app_events: crate::view_cache::follow_app_events(cx),
         }
     }

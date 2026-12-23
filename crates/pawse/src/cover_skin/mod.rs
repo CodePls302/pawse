@@ -58,7 +58,9 @@ pub fn reapply(cx: &mut App) {
         return;
     };
     skin.update(cx, |this, cx| {
-        if !this.enabled {
+        if !this.enabled || crate::playlist_appearance::has_active_theme_override(cx) {
+            this._fade = None;
+            this._task = None;
             return;
         }
         let current = this.current;
@@ -107,11 +109,15 @@ impl CoverSkin {
                     this.refresh(false, cx);
                 } else {
                     this.forget();
-                    apply_theme(&choice, cx);
+                    crate::playlist_appearance::apply_effective_theme(cx);
                 }
             } else if enabled && choice != this.theme_choice {
-                let current = this.current;
-                this.apply(this.cover_l, current, false, cx);
+                if !crate::playlist_appearance::has_active_theme_override(cx) {
+                    let current = this.current;
+                    this.apply(this.cover_l, current, false, cx);
+                } else {
+                    this.theme_choice = choice;
+                }
             }
         });
 
@@ -206,6 +212,11 @@ impl CoverSkin {
     }
 
     fn apply(&mut self, cover_l: Option<f32>, target: Tint, animate: bool, cx: &mut Context<Self>) {
+        if crate::playlist_appearance::has_active_theme_override(cx) {
+            self._fade = None;
+            self._task = None;
+            return;
+        }
         self.live = Theme::global(cx).colors;
         self.rebase(cx);
         self.cover_l = cover_l;
@@ -216,7 +227,7 @@ impl CoverSkin {
     }
 
     fn refresh(&mut self, animate: bool, cx: &mut Context<Self>) {
-        if !self.enabled {
+        if !self.enabled || crate::playlist_appearance::has_active_theme_override(cx) {
             return;
         }
 
@@ -273,7 +284,7 @@ impl CoverSkin {
     }
 
     fn restore(&mut self, animate: bool, cx: &mut Context<Self>) {
-        if !self.enabled {
+        if !self.enabled || crate::playlist_appearance::has_active_theme_override(cx) {
             return;
         }
         self.cover_art_id = None;

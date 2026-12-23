@@ -167,6 +167,7 @@ pub struct MainView {
     _shuffle_subscription: gpui::Subscription,
     _theme_registry_subscription: gpui::Subscription,
     _settings_observer: gpui::Subscription,
+    _appearance_observer: gpui::Subscription,
     _lang_subscription: Subscription,
     _activation_subscription: gpui::Subscription,
     _window_bounds_subscription: gpui::Subscription,
@@ -800,6 +801,10 @@ impl MainView {
             _shuffle_subscription: shuffle_subscription,
             _theme_registry_subscription: theme_registry_subscription,
             _settings_observer: settings_observer,
+            _appearance_observer: cx
+                .observe_global::<crate::playlist_appearance::ActivePlaylistAppearance>(|_, cx| {
+                    cx.notify()
+                }),
             _lang_subscription: lang_subscription,
             _activation_subscription: activation_subscription,
             _window_bounds_subscription: window_bounds_subscription,
@@ -1137,10 +1142,8 @@ impl Render for MainView {
             .flatten();
         // the spectrum behind everything, except where Cover view shows it
         let spectrum_backdrop = {
-            let settings = cx.global::<SettingsStore>();
-            settings.spectrum_backdrop()
-                && !cx.reduce_motion()
-                && !(cover_mode && settings.spectrum_visible())
+            let effective = crate::playlist_appearance::effective_spectrum(cx);
+            effective.backdrop && !cx.reduce_motion() && !(cover_mode && effective.visible)
         };
         self.spectrum_backdrop
             .update(cx, |layer, cx| layer.set_shown(spectrum_backdrop, cx));
@@ -1672,7 +1675,7 @@ fn cover_spectrum_menu_button(
 }
 
 fn cover_spectrum_button(colors: TabColors, cx: &mut Context<MainView>) -> impl IntoElement {
-    let visible = cx.global::<SettingsStore>().spectrum_visible();
+    let visible = crate::playlist_appearance::effective_spectrum(cx).visible;
     let available = cx
         .global::<crate::services::Services>()
         .player

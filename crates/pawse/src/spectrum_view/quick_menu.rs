@@ -155,12 +155,12 @@ fn swatch(
 
 /// The panel; `window` and `cx` are the caller's.
 pub fn panel(max_h: f32, _window: &mut Window, cx: &mut App) -> Div {
-    let store = cx.global::<SettingsStore>();
-    let visible = store.spectrum_visible();
-    let style = super::effective_style(store.spectrum_style(), cx);
-    let color = store.spectrum_color();
-    let gain = store.spectrum_gain();
-    let smoothing = store.spectrum_smoothing();
+    let effective = crate::playlist_appearance::effective_spectrum(cx);
+    let visible = effective.visible;
+    let style = super::effective_style(effective.style, cx);
+    let color = effective.color;
+    let gain = effective.gain;
+    let smoothing = effective.smoothing;
     let cyber_chrome = cyber::chrome(cx);
     let mono_family = cx.theme().mono_font_family.clone();
     let theme = Colors::primary(cx);
@@ -234,7 +234,7 @@ pub fn panel(max_h: f32, _window: &mut Window, cx: &mut App) -> Div {
             save(cx, |s| s.set_spectrum_visible(false))
         }));
 
-    let backdrop_on = cx.global::<SettingsStore>().spectrum_backdrop();
+    let backdrop_on = effective.backdrop;
     let backdrop = h_flex()
         .gap_1()
         .child(chip(
