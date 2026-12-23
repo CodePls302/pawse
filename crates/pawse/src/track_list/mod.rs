@@ -30,7 +30,7 @@ pub use queue_button::{
     add_album_to_queue_button, add_to_queue_button, append_album_to_queue, append_tracks_to_queue,
     play_replacing_queue, replace_queue_and_play,
 };
-pub use row_style::{current_row, current_title_color};
+pub use row_style::{current_row, current_title_color, highlighted_row};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{

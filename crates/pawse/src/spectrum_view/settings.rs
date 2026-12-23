@@ -10,7 +10,7 @@ use gpui_component::{
 };
 use ui_components::cyber;
 use ui_components::settings::{SettingField, SettingGroup, SettingItem};
-use ui_resources::i18n::spectrum_strings;
+use ui_resources::i18n::{spectrum_strings, track_spectrum_strings};
 
 use crate::settings_store::{
     SPECTRUM_BACKDROP_BLUR_MAX, SPECTRUM_BACKDROP_BLUR_MIN, SPECTRUM_BACKDROP_OPACITY_MAX,
@@ -191,10 +191,32 @@ pub fn settings_group(
     cx: &App,
 ) -> SettingGroup {
     let s = spectrum_strings();
+    let ts = track_spectrum_strings();
     let backdrop_on = cx.global::<SettingsStore>().spectrum_backdrop();
     let group = SettingGroup::new()
         .title(s.title.clone())
         .description(s.about.clone())
+        .item(
+            SettingItem::new(
+                ts.setting_label.clone(),
+                SettingField::render(|_window, cx: &mut App| {
+                    let enabled = cx.global::<SettingsStore>().track_spectrum_preview();
+                    h_flex().items_center().justify_end().child(
+                        Switch::new("track-spectrum-preview-toggle")
+                            .checked(enabled)
+                            .on_click(|on, _, cx| {
+                                if let Err(e) = cx
+                                    .global_mut::<SettingsStore>()
+                                    .set_track_spectrum_preview(*on)
+                                {
+                                    notify_save_error(cx, e);
+                                }
+                            }),
+                    )
+                }),
+            )
+            .description(ts.setting_desc.clone()),
+        )
         .item(
             SettingItem::new(
                 s.style.clone(),

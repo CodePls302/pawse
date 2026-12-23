@@ -85,6 +85,7 @@ pub struct PlaylistTracksView {
     filter: String,
     matcher: Matcher,
     current_track_id: Option<i64>,
+    highlighted_ix: Option<usize>,
     is_playing: bool,
     scroll_handle: VirtualListScrollHandle,
     _library_subscription: Subscription,
@@ -239,6 +240,7 @@ impl PlaylistTracksView {
             filter: String::new(),
             matcher: Matcher::new(Config::DEFAULT),
             current_track_id,
+            highlighted_ix: None,
             is_playing,
             scroll_handle: VirtualListScrollHandle::new(),
             _library_subscription: library_subscription,
@@ -319,10 +321,65 @@ impl PlaylistTracksView {
             return;
         }
         self.filter = trimmed;
+        self.highlighted_ix = None;
         self.recompute_visible(cx);
         self.scroll_handle
             .scroll_to_item(0, gpui::ScrollStrategy::Top);
         cx.notify();
+    }
+
+    pub fn step_highlight(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+        let fallback = self
+            .current_track_id
+            .and_then(|id| self.row_data.iter().position(|r| r.base.id == id));
+        let Some(next) = crate::track_spectrum::step_highlight_index(
+            self.highlighted_ix,
+            fallback,
+            self.row_data.len(),
+            delta,
+        ) else {
+            return false;
+        };
+        self.highlighted_ix = Some(next);
+        if let Some(item_ix) = self
+            .items
+            .iter()
+            .position(|item| matches!(item, Item::Track(ix) if *ix == next))
+        {
+            self.scroll_handle
+                .scroll_to_item(item_ix, gpui::ScrollStrategy::Center);
+        }
+        let row = &self.row_data[next];
+        let track = &self.tracks_all[row.track_all_ix];
+        crate::track_spectrum::set_keyboard_highlight(
+            cx.entity_id(),
+            track,
+            row.artist.clone(),
+            cx,
+        );
+        cx.notify();
+        true
+    }
+
+    pub fn play_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(row) = self.highlighted_ix.and_then(|ix| self.row_data.get(ix)) else {
+            return false;
+        };
+        let track_all_ix = row.track_all_ix;
+        crate::track_list::play_replacing_queue(
+            self.tracks_all.clone(),
+            track_all_ix,
+            self.source,
+            window,
+            cx,
+        );
+        true
+    }
+
+    pub fn clear_highlight(&mut self, cx: &mut Context<Self>) {
+        if self.highlighted_ix.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn recompute_visible(&mut self, cx: &mut Context<Self>) {
@@ -488,9 +545,13 @@ fn playlist_track_row(
     let track_id = row.base.id;
     let track_all_ix = row.track_all_ix;
     let is_current = Some(track_id) == view.current_track_id;
+    let is_highlighted = view.highlighted_ix == Some(track_ix);
     let available = row.base.available;
     let is_playing = view.is_playing;
     let track_for_queue = view.tracks_all[row.track_all_ix].clone();
+    let track_for_hover = track_for_queue.clone();
+    let artist_for_hover = row.artist.clone();
+    let list_id = cx.entity_id();
     let remove_playlist_id = match p.source {
         QueueSource::Playlist(id) if p.editable => Some(id),
         _ => None,
@@ -552,6 +613,9 @@ fn playlist_track_row(
         .border_b(px(1.))
         .border_color(p.border)
         .when(is_current, |s| crate::track_list::current_row(s, cx))
+        .when(is_highlighted, |s| {
+            crate::track_list::highlighted_row(s, is_current, cx)
+        })
         .when(!available, |s| s.opacity(0.45))
         .when(current_title_color.is_none(), |s| {
             s.hover(|s| s.bg(p.list_hover))
@@ -582,6 +646,18 @@ fn playlist_track_row(
         .child(track_duration(cx, row.base.duration.clone()))
         .child(add_to_queue_button(track_for_queue, 26., 16., &p.buttons))
         .id(ElementId::Integer(track_id as u64))
+        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+            if *hovered && this.highlighted_ix.take().is_some() {
+                cx.notify();
+            }
+            crate::track_spectrum::on_row_hover(
+                *hovered,
+                list_id,
+                &track_for_hover,
+                artist_for_hover.clone(),
+                cx,
+            );
+        }))
         .on_click(cx.listener(move |this, _, window, cx| {
             crate::track_list::play_replacing_queue(
                 this.tracks_all.clone(),

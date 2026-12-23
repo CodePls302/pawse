@@ -969,6 +969,8 @@ pub struct UserSettings {
     #[serde(default = "default_spectrum_backdrop_opacity")]
     pub spectrum_backdrop_opacity: f32,
     #[serde(default = "default_true")]
+    pub track_spectrum_preview: bool,
+    #[serde(default = "default_true")]
     pub header_in_title_bar: bool,
     #[serde(default)]
     pub blur_background: BlurBackground,
@@ -1138,6 +1140,7 @@ impl Default for UserSettings {
             spectrum_backdrop: true,
             spectrum_backdrop_blur: SPECTRUM_BACKDROP_BLUR_DEFAULT,
             spectrum_backdrop_opacity: SPECTRUM_BACKDROP_OPACITY_DEFAULT,
+            track_spectrum_preview: true,
             header_in_title_bar: true,
             blur_background: BlurBackground::default(),
             blur_intensity: BLUR_INTENSITY_DEFAULT,
@@ -2412,6 +2415,15 @@ impl SettingsStore {
         self.save()
     }
 
+    pub fn track_spectrum_preview(&self) -> bool {
+        self.settings.track_spectrum_preview
+    }
+
+    pub fn set_track_spectrum_preview(&mut self, on: bool) -> anyhow::Result<()> {
+        self.settings.track_spectrum_preview = on;
+        self.save()
+    }
+
     pub fn header_in_title_bar(&self) -> bool {
         self.settings.header_in_title_bar
     }
@@ -3260,6 +3272,7 @@ mod tests {
             spectrum_backdrop: false,
             spectrum_backdrop_blur: 30.,
             spectrum_backdrop_opacity: 70.,
+            track_spectrum_preview: false,
             header_in_title_bar: true,
             blur_background: BlurBackground::default(),
             blur_intensity: 12.5,
@@ -3799,6 +3812,19 @@ mod tests {
             store.spectrum_backdrop_opacity(),
             SPECTRUM_BACKDROP_OPACITY_DEFAULT
         );
+        assert!(store.track_spectrum_preview());
+        cleanup(&path);
+    }
+
+    #[test]
+    fn track_spectrum_preview_defaults_on_and_persists_toggle() {
+        let path = tmp_settings_path();
+        fs::write(&path, r#"{"music_folders": []}"#).unwrap();
+        let mut store = SettingsStore::load_from(path.clone());
+        assert!(store.track_spectrum_preview());
+        store.set_track_spectrum_preview(false).unwrap();
+        let reloaded = SettingsStore::load_from(path.clone());
+        assert!(!reloaded.track_spectrum_preview());
         cleanup(&path);
     }
 

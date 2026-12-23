@@ -28,8 +28,8 @@ use crate::cover_skin::CoverSkin;
 use crate::cover_volume::CoverVolume;
 use crate::footer::{Footer, OpenSleepTimerEvent, ToggleLyricsEvent, ToggleQueueEvent};
 use crate::keyboard_shortcuts::{
-    ExitCoverMode, NextTrack, PlayPause, PreviousTrack, SeekBackward, SeekForward, VolumeDown,
-    VolumeUp,
+    ExitCoverMode, HighlightNextTrack, HighlightPreviousTrack, NextTrack, PlayHighlightedTrack,
+    PlayPause, PreviousTrack, SeekBackward, SeekForward, VolumeDown, VolumeUp,
 };
 use crate::library_service::LibraryEvent;
 use crate::library_views::library_view::{LibraryRootTab, LibraryView, LibraryViewEvent};
@@ -48,6 +48,7 @@ use crate::settings_view::SettingsSliders;
 use crate::spectrum_view::backdrop::SpectrumBackdrop;
 use crate::spectrum_view::mini::{MiniSlot, MiniSpectrumOverlay};
 use crate::theme_colors::Colors;
+use crate::track_spectrum::dock::TrackSpectrumDock;
 use ui_components::cyber;
 
 const FOOTER_HEIGHT: f32 = 80.;
@@ -110,6 +111,7 @@ pub struct MainView {
     cover_backdrop: Entity<CoverBackdrop>,
     spectrum_backdrop: Entity<SpectrumBackdrop>,
     mini_overlay: Entity<MiniSpectrumOverlay>,
+    track_spectrum_dock: Entity<TrackSpectrumDock>,
     cover_volume: Entity<CoverVolume>,
     _cover_skin: Entity<CoverSkin>,
     show_queue: bool,
@@ -195,6 +197,7 @@ impl MainView {
                         this.current_tab = tab;
                     }
                     this.clear_search(window, cx);
+                    this.clear_track_highlight(cx);
                     cx.notify();
                 }
                 LibraryViewEvent::OpenLibrarySettings => {
@@ -573,6 +576,11 @@ impl MainView {
         let spectrum_feed = cover_mode_view.read(cx).spectrum().clone();
         let spectrum_backdrop = cx.new(|cx| SpectrumBackdrop::new(spectrum_feed.clone(), cx));
         let mini_overlay = cx.new(|cx| MiniSpectrumOverlay::new(spectrum_feed, mini_slot, cx));
+        let track_spectrum_preview = cx
+            .global::<crate::services::Services>()
+            .track_spectrum
+            .clone();
+        let track_spectrum_dock = cx.new(|cx| TrackSpectrumDock::new(track_spectrum_preview, cx));
         let cover_skin = crate::cover_skin::shared(cx);
 
         let cover_observe_subscription =
@@ -730,6 +738,7 @@ impl MainView {
             cover_backdrop,
             spectrum_backdrop,
             mini_overlay,
+            track_spectrum_dock,
             cover_volume,
             _cover_skin: cover_skin,
             show_queue: false,
@@ -914,6 +923,7 @@ impl MainView {
 
     fn leave_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_search(window, cx);
+        self.clear_track_highlight(cx);
         self.set_cover_mode(false, cx);
     }
 
@@ -928,7 +938,9 @@ impl MainView {
             return;
         }
         self.cover_mode = on;
-        if !on {
+        if on {
+            self.clear_track_highlight(cx);
+        } else {
             self.spectrum_menu_open = false;
         }
         self.cover_mode_view
@@ -1031,9 +1043,69 @@ impl MainView {
             .update(cx, |view, cx| view.show_ai_playlist(cx));
     }
 
+    fn clear_track_highlight(&mut self, cx: &mut Context<Self>) {
+        self.library_view
+            .update(cx, |view, cx| view.clear_highlight(cx));
+        let preview = cx
+            .global::<crate::services::Services>()
+            .track_spectrum
+            .clone();
+        preview.update(cx, |p, cx| p.clear_now(cx));
+    }
+
+    fn on_highlight_next_track(
+        &mut self,
+        _: &HighlightNextTrack,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cover_mode || self.show_settings || self.show_tools {
+            return;
+        }
+        self.library_view
+            .update(cx, |view, cx| view.step_highlight(1, cx));
+    }
+
+    fn on_highlight_previous_track(
+        &mut self,
+        _: &HighlightPreviousTrack,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cover_mode || self.show_settings || self.show_tools {
+            return;
+        }
+        self.library_view
+            .update(cx, |view, cx| view.step_highlight(-1, cx));
+    }
+
+    fn on_play_highlighted_track(
+        &mut self,
+        _: &PlayHighlightedTrack,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cover_mode || self.show_settings || self.show_tools {
+            return;
+        }
+        if !self
+            .library_view
+            .update(cx, |view, cx| view.play_highlighted(window, cx))
+        {
+            cx.propagate();
+        }
+    }
+
     fn on_exit_cover_mode(&mut self, _: &ExitCoverMode, _: &mut Window, cx: &mut Context<Self>) {
         if self.cover_mode {
             self.set_cover_mode(false, cx);
+        } else if cx
+            .global::<crate::services::Services>()
+            .track_spectrum
+            .read(cx)
+            .has_keyboard_highlight()
+        {
+            self.clear_track_highlight(cx);
         } else {
             cx.propagate();
         }
@@ -1075,6 +1147,10 @@ impl Render for MainView {
         let show_library = !cover_mode && !show_screen;
         self.mini_overlay
             .update(cx, |overlay, cx| overlay.set_host_visible(show_library, cx));
+        let show_track_spectrum = !cover_mode && (show_library || self.show_queue);
+        self.track_spectrum_dock.update(cx, |dock, cx| {
+            dock.set_host_visible(show_track_spectrum, cx)
+        });
         let spectrum_presence = self.spectrum_backdrop.read(cx).presence();
         let has_backdrop = backdrop.is_some() || spectrum_presence > 0.;
         if backdrop.as_ref().is_some_and(|frame| frame.progress < 1.) {
@@ -1184,6 +1260,9 @@ impl Render for MainView {
             .on_action(cx.listener(Self::on_volume_down))
             .on_action(cx.listener(Self::on_play_pause))
             .on_action(cx.listener(Self::on_exit_cover_mode))
+            .on_action(cx.listener(Self::on_highlight_next_track))
+            .on_action(cx.listener(Self::on_highlight_previous_track))
+            .on_action(cx.listener(Self::on_play_highlighted_track))
             .on_action(cx.listener(Self::on_open_scrobbling_settings))
             .on_action(cx.listener(Self::on_open_sleep_timer_settings))
             .on_action(cx.listener(Self::on_open_ai_playlist))
@@ -1259,7 +1338,9 @@ impl Render for MainView {
                     .when(!cover_mode && !self.show_queue && !self.show_lyrics, |d| {
                         d.mr_4()
                     })
-                    .when(cover_mode || show_library, |d| d.relative())
+                    .when(cover_mode || show_library || show_track_spectrum, |d| {
+                        d.relative()
+                    })
                     .when_some(area_strip, |d, strip| d.child(strip.layer()))
                     .child(if cover_mode {
                         self.cover_mode_view.clone().into_any_element()
@@ -1271,6 +1352,9 @@ impl Render for MainView {
                         crate::view_cache::full(&self.library_view)
                     })
                     .when(show_library, |d| d.child(self.mini_overlay.clone()))
+                    .when(show_track_spectrum, |d| {
+                        d.child(self.track_spectrum_dock.clone())
+                    })
                     .when(
                         cover_mode
                             && (chrome_visible || controls_t > 0. || self.spectrum_menu_open),
@@ -1442,6 +1526,10 @@ impl Render for MainView {
             .child({
                 let entity = cx.entity();
                 let cover = self.cover_mode_view.clone();
+                let track_spectrum = cx
+                    .global::<crate::services::Services>()
+                    .track_spectrum
+                    .clone();
                 canvas(
                     |_, _, _| {},
                     move |_, _, window, _| {
@@ -1462,6 +1550,11 @@ impl Render for MainView {
                                 return;
                             }
                             cover.update(cx, |view, _| view.release_hold());
+                            track_spectrum.update(cx, |preview, cx| {
+                                if !preview.has_keyboard_highlight() {
+                                    preview.clear_now(cx);
+                                }
+                            });
                         });
                     },
                 )
