@@ -22,6 +22,7 @@ members = [
     "crates/torrent",
     "crates/discord",
     "crates/pawse",
+    "crates/pawse_android",
     "crates/pawse_remote",
     "crates/ui_components",
     "crates/ui_resources",
@@ -72,6 +73,17 @@ diagnostics = { path = "crates/diagnostics" }
 debug = false
 lto = "thin"
 codegen-units = 16
+
+# The Android app (`android/`). Size first, with speed kept where the samples go through.
+# Unwinding stays: the indexer and the player catch panics from third-party parsers, and
+# with `abort` one malformed file would take the whole app down.
+[profile.android]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "unwind"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

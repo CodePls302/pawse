@@ -303,7 +303,7 @@ const GENRE_JOIN: &str = "; ";
 fn real_artist(name: Option<String>) -> Option<String> {
     name.map(|name| name.trim().to_string())
         .filter(|name| !name.is_empty())
-        .filter(|name| !crate::library_service::is_placeholder_artist(name))
+        .filter(|name| !music_indexer::ingest::is_placeholder_artist(name))
 }
 
 fn real_album(album: Option<String>) -> Option<String> {

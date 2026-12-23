@@ -6,5 +6,6 @@ mod source;
 mod tags;
 
 pub use error::DsdError;
+pub use halfband::HalfbandDecimator;
 pub use source::{DsdKind, DsdParams, DsdSource, sniff};
 pub use tags::{DsdTags, read_tags};

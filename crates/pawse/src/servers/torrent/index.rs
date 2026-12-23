@@ -469,7 +469,7 @@ pub(super) fn song(track: PreparedTrack, file: &FileEntry) -> RemoteSong {
         album: real_album(track.album_title),
         album_artist: real_artist(track.album_artist_names.into_iter().next()),
         track_number: real_track_number(track.track_number),
-        disc_number: crate::library_service::disc_number(track.disc_number, &file.path),
+        disc_number: music_indexer::ingest::disc_number(track.disc_number, &file.path),
         year: track.year,
         genre: joined_genres(&track.genres),
         duration_ms: track.duration_ms.map(|ms| ms as i64),

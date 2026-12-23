@@ -4,8 +4,9 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use music_indexer::{PreparedTrack, ScanEvent};
-use music_library::{ArtistGrouping, LibraryRepository, NewTrack, ScanTrack, SqliteLibrary};
+use music_indexer::ScanEvent;
+use music_indexer::ingest::{clean_artist_names, disc_number, settle_derived_rows, to_scan_track};
+use music_library::{ArtistGrouping, LibraryRepository, NewTrack, SqliteLibrary};
 
 use crate::library_views::view_order::{self, AlbumKey, ArtistKey};
 use crate::playlist_files::FilesOutcome;
@@ -2606,27 +2607,6 @@ fn apply_album_tags(
 /// Both the scan and the point-update paths owe this, and they owe it *identically* —
 /// the point update is only an optimisation over a rescan, so any step one takes and
 /// the other skips shows up as a library that changes when it is re-indexed.
-fn settle_derived_rows(repo: &dyn LibraryRepository, what: &str) {
-    if let Err(e) = repo.regroup_albums() {
-        log::error!("Failed to regroup albums after {}: {}", what, e);
-    }
-    if let Err(e) = repo.resolve_album_covers() {
-        log::error!("Failed to resolve album covers after {}: {}", what, e);
-    }
-    if let Err(e) = repo.resolve_album_years() {
-        log::error!("Failed to resolve album years after {}: {}", what, e);
-    }
-    if let Err(e) = repo.resolve_album_artists() {
-        log::error!("Failed to resolve album artists after {}: {}", what, e);
-    }
-    if let Err(e) = repo.refresh_item_snapshots() {
-        log::error!("Failed to refresh item snapshots after {}: {}", what, e);
-    }
-    if let Err(e) = repo.delete_orphaned_albums_and_artists() {
-        log::error!("Failed to clean up after {}: {}", what, e);
-    }
-}
-
 /// Whether the file's cover is already what the edit asks for, so that re-saving an
 /// album without touching its art does not rewrite every one of its files.
 ///
@@ -2723,64 +2703,6 @@ fn force_rescan(
     LibraryService::spawn_scan(repo, event_tx, executor, scan_state);
 }
 
-pub(crate) fn is_placeholder_artist(name: &str) -> bool {
-    matches!(
-        name.to_lowercase().as_str(),
-        "" | "[no artist]"
-            | "no artist"
-            | "[unknown]"
-            | "<unknown>"
-            | "unknown"
-            | "unknown artist"
-            | "[unknown artist]"
-            | "n/a"
-            | "none"
-    )
-}
-
-fn clean_artist_names(names: Vec<String>) -> Vec<String> {
-    names
-        .into_iter()
-        .map(|name| name.trim().to_string())
-        .filter(|name| !is_placeholder_artist(name))
-        .collect()
-}
-
-pub(crate) fn disc_number(tagged: Option<u32>, path: &Path) -> Option<u32> {
-    tagged.or_else(|| music_indexer::cue::folder_disc_number(path))
-}
-
-fn to_scan_track(track: PreparedTrack) -> ScanTrack {
-    let file_size = std::fs::metadata(&track.path).ok().map(|meta| meta.len());
-    ScanTrack {
-        file_size,
-        path: track.path.to_string_lossy().into_owned(),
-        title: track.title,
-        album_title: music_library::clean_album_title(track.album_title),
-        artist_names: clean_artist_names(track.artist_names),
-        album_artist_names: clean_artist_names(track.album_artist_names),
-        track_number: track.track_number,
-        disc_number: disc_number(track.disc_number, &track.path),
-        year: track.year,
-        release_id: track.release_id,
-        release_year: track.release_year,
-        genres: track.genres,
-        duration_ms: track.duration_ms,
-        cover_hash: track.cover_hash,
-        start_offset_ms: track.start_offset_ms,
-        bitrate: track.bitrate,
-        is_cue: track.is_cue,
-        lyrics: track
-            .lyrics
-            .into_iter()
-            .map(|l| music_library::ScanLyrics {
-                text: l.text,
-                source: l.source.as_str().to_string(),
-            })
-            .collect(),
-    }
-}
-
 /// Post-scan cleanup, run on the main connection after the writer connection is
 /// dropped: drop orphaned albums/artists/covers, and record the fingerprint that
 /// future fast-path checks compare to.
@@ -2857,6 +2779,8 @@ mod tests {
     use music_library::SqliteLibrary;
 
     use super::*;
+    use music_indexer::PreparedTrack;
+    use music_library::ScanTrack;
 
     struct Workspace {
         repo: SqliteLibrary,

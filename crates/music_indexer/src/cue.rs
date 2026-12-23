@@ -22,7 +22,21 @@ pub fn read_cue_text(cue_path: &Path) -> std::io::Result<String> {
     let bytes = std::fs::read(cue_path)?;
     match std::str::from_utf8(&bytes) {
         Ok(s) => Ok(s.to_owned()),
-        Err(_) => Ok(encoding_rs::WINDOWS_1252.decode(&bytes).0.into_owned()),
+        Err(_) => Ok(bytes.iter().map(|&byte| windows_1252(byte)).collect()),
+    }
+}
+
+/// The WHATWG mapping. Written out rather than taken from `encoding_rs`, whose decoder
+/// selects the encoding at run time and so drags every CJK table into the binary.
+fn windows_1252(byte: u8) -> char {
+    const HIGH: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
+        '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}',
+        'ž', 'Ÿ',
+    ];
+    match byte {
+        0x80..=0x9f => HIGH[usize::from(byte - 0x80)],
+        _ => char::from(byte),
     }
 }
 
@@ -262,7 +276,15 @@ pub fn clean_album_folder_title(folder_name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean_album_folder_title, parse_disc_folder, read_cue_text};
+    use super::{clean_album_folder_title, parse_disc_folder, read_cue_text, windows_1252};
+
+    #[test]
+    fn windows_1252_matches_the_standard() {
+        for byte in 0..=u8::MAX {
+            let expected = encoding_rs::WINDOWS_1252.decode(&[byte]).0.into_owned();
+            assert_eq!(windows_1252(byte).to_string(), expected, "{byte:#x}");
+        }
+    }
 
     #[test]
     fn test_read_cue_text_decodes_windows_1252() {

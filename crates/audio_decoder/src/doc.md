@@ -32,6 +32,9 @@ the network readers behind `MediaStream` (`media_stream/src/doc.md`).
   not "simplify" back — Opus would stop playing and no other codec's test would notice. The
   adapter builds libopus from source through `cmake` (`opusic-sys`, statically linked), so
   every platform that compiles the app needs `cmake` on `PATH`.
+- The default feature `all-formats` is everything Symphonia has. `pawse_android` builds
+  without it, which drops MKV, CAF, ADPCM, MP1 and MP2. A new codec the phone needs goes in
+  the base list in `Cargo.toml`.
 - `replay_gain` (an `AudioSource` method, default `None`) is the track gain from the file's
   tags, read once on open from every metadata revision Symphonia has by then (an ID3v2 tag
   before the stream, then the container's own): `REPLAYGAIN_TRACK_GAIN` / `_PEAK` through

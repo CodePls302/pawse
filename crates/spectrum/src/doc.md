@@ -15,6 +15,9 @@ drawing, styles and the frame loop (`pawse/src/spectrum_view/doc.md`).
 - `tests.rs` — calibration, tilt, release and peak hold, Nyquist, resampling on a new point
   count.
 
+The default feature `simd` is `rustfft`'s vector kernels. `pawse_android` leaves them out: one
+transform per frame does not need them and they are 7% of its library.
+
 ## Spec
 
 - The window is about 170 ms at any rate (`window_len`: next power of two, 4096–32768), so

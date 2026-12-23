@@ -6629,6 +6629,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "pawse_android"
+version = "1.0.0"
+dependencies = [
+ "audio_common",
+ "audio_decoder",
+ "dsd",
+ "equalizer",
+ "flume",
+ "jni 0.22.4",
+ "log",
+ "loudness",
+ "music_indexer",
+ "music_library",
+ "rstest",
+ "spectrum",
+]
+
+[[package]]
 name = "pawse_remote"
 version = "1.0.0"
 dependencies = [

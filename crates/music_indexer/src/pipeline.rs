@@ -135,14 +135,7 @@ pub fn collect_sources(folders: &[PathBuf]) -> SourceSet {
         }
     }
 
-    listing.sort();
-    let mut buf = String::with_capacity(listing.len() * 64 + 16);
-    use std::fmt::Write;
-    let _ = writeln!(buf, "v{INDEXER_FORMAT_VERSION}");
-    for (path, mtime, size) in &listing {
-        let _ = writeln!(buf, "{path}|{mtime}|{size}");
-    }
-    let fingerprint = sha256_hex(buf.as_bytes());
+    let fingerprint = fingerprint(listing);
 
     SourceSet {
         cue_files,
@@ -150,6 +143,19 @@ pub fn collect_sources(folders: &[PathBuf]) -> SourceSet {
         playlist_files,
         fingerprint,
     }
+}
+
+/// Hash of a `(path, mtime, size)` listing, in any order. An unchanged one means a
+/// rescan would store what is already there.
+pub fn fingerprint(mut listing: Vec<(String, u128, u64)>) -> String {
+    use std::fmt::Write;
+    listing.sort();
+    let mut buf = String::with_capacity(listing.len() * 64 + 16);
+    let _ = writeln!(buf, "v{INDEXER_FORMAT_VERSION}");
+    for (path, mtime, size) in &listing {
+        let _ = writeln!(buf, "{path}|{mtime}|{size}");
+    }
+    sha256_hex(buf.as_bytes())
 }
 
 /// Audio a cue expands (see [`cue::read_cue`]) is dropped from the
