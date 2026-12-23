@@ -6618,6 +6618,7 @@ dependencies = [
  "tempfile",
  "text_blur",
  "torrent",
+ "transcription",
  "ui_components",
  "ui_resources",
  "updater",
@@ -9845,6 +9846,22 @@ dependencies = [
  "rustfft",
  "tract-extra",
  "tract-nnef",
+]
+
+[[package]]
+name = "transcription"
+version = "1.0.0"
+dependencies = [
+ "audio_common",
+ "audio_decoder",
+ "log",
+ "realfft",
+ "serde_json",
+ "sha2 0.10.9",
+ "spectrum",
+ "thiserror 2.0.19",
+ "tract-onnx",
+ "ureq",
 ]
 
 [[package]]

@@ -38,6 +38,7 @@ members = [
     "crates/chromecast",
     "crates/airplay",
     "crates/spectrum",
+    "crates/transcription",
     "crates/equalizer",
     "crates/loudness",
     "crates/autoeq",

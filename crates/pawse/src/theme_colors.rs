@@ -84,6 +84,10 @@ impl Colors {
     pub fn danger(cx: &App) -> Hsla {
         cx.theme().danger
     }
+    /// Success color: confirmations such as "model cached" badges.
+    pub fn success(cx: &App) -> Hsla {
+        cx.theme().success
+    }
 
     pub fn distance(a: Hsla, b: Hsla) -> f32 {
         let (a, b) = (Rgba::from(a), Rgba::from(b));
