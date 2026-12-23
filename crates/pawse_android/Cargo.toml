@@ -1,0 +1,32 @@
+[package]
+name = "pawse_android"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "Pawse's decoder, library and queue behind a small JNI surface for the Android app"
+
+[lib]
+name = "pawse"
+# cdylib only: adding an rlib next to it makes Cargo skip LTO.
+crate-type = ["cdylib"]
+
+[dependencies]
+audio_common = { path = "../audio_common" }
+audio_decoder = { path = "../audio_decoder", default-features = false }
+dsd = { path = "../dsd" }
+equalizer = { path = "../equalizer" }
+loudness = { path = "../loudness" }
+spectrum = { path = "../spectrum", default-features = false }
+music_library = { path = "../music_library" }
+music_indexer = { path = "../music_indexer" }
+flume = "0.12.0"
+jni = "0.22.4"
+log = { workspace = true }
+
+[dev-dependencies]
+rstest = "0.26"
+
+# Not `workspace = true`: the workspace *forbids* unsafe code, which a module cannot
+# opt out of. `deny` keeps every module but `jni.rs` just as strict.
+[lints.rust]
+unsafe_code = "deny"

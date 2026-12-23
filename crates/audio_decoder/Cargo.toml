@@ -4,9 +4,28 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[features]
+default = ["all-formats"]
+# Formats the library never indexes but a stream may still arrive in: Matroska/WebM, CAF,
+# ADPCM, MP1 and MP2. The Android build, which only plays indexed files, leaves them out.
+all-formats = ["symphonia/all"]
+
 [dependencies]
 audio_common = { path = "../audio_common" }
-symphonia = { version = "0.6", features = ["all"] }
+symphonia = { version = "0.6", default-features = false, features = [
+    "aac",
+    "aiff",
+    "alac",
+    "all-meta",
+    "flac",
+    "isomp4",
+    "mp3",
+    "ogg",
+    "opt-simd",
+    "pcm",
+    "vorbis",
+    "wav",
+] }
 symphonia-common = "0.6"
 symphonia-adapter-libopus = "0.3"
 ape-decoder = "0.3.2"

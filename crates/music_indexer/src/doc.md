@@ -7,14 +7,15 @@ expansion, external cover discovery and `INDEXER_FORMAT_VERSION`. `read_metadata
 also the tag editor's prefill and the app's single-file re-read after a tag edit, so its
 output can end up written back into the user's file.
 
-Not here: SQLite (`music_library/src/doc.md`); the fast-path decision, persisting events
-and dropping placeholder credits (`library_service.rs` in `pawse/src/doc.md`); writing
+Not here: SQLite (`music_library/src/doc.md`); the fast-path decision and persisting events
+(`library_service.rs` in `pawse/src/doc.md`, `library.rs` in `pawse_android`); writing
 tags (`tag_writer/src/doc.md`); CUE syntax (`cue_parser`, no doc); `normalize_genres`
 (`music_library/src/doc.md`).
 
 ## Files
 
-- `pipeline.rs` — the only file with threads: `collect_sources`, `run`, the extension
+- `pipeline.rs` — the only file with threads: `collect_sources`, `run`, `fingerprint` (public
+  for Android, which gets its file list from the system instead of a walk), the extension
   lists (`AUDIO_EXTENSIONS`, `CUE_EXTENSIONS` are public so the torrent index classifies
   files the same way), the version constant.
 - `metadata.rs` — `read_metadata`, year/lyrics reading, external cover discovery,
@@ -23,6 +24,9 @@ tags (`tag_writer/src/doc.md`); CUE syntax (`cue_parser`, no doc); `normalize_ge
   a scan would. `extract_embedded_cover` and `load_cover_from_source` are the app's
   cover re-reads.
 - `cue.rs` — `read_cue`, `process_cue_file`, audio-file resolution, disc-folder rules.
+- `ingest.rs` — from `PreparedTrack` to what the library stores: placeholder credits, disc
+  numbers, and the queries that settle derived rows after a scan. Shared by the desktop app,
+  the torrent index and the Android app.
 - `types.rs` — `ScannedTrack` (cover as bytes) → `PreparedTrack` (cover as hash), `SourceSet`,
   `StampedFile`, `ScanEvent`, `CoverArt`, `IndexedLyrics`.
 - `scanner.rs` — `DirectoryScanner`, a one-shot `collect_sources` + `run`; only tests use it.

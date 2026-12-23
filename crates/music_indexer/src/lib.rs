@@ -1,10 +1,11 @@
 pub mod cue;
+pub mod ingest;
 pub mod metadata;
 pub mod pipeline;
 pub mod scanner;
 pub mod types;
 
-pub use pipeline::{AUDIO_EXTENSIONS, CUE_EXTENSIONS, collect_sources, run};
+pub use pipeline::{AUDIO_EXTENSIONS, CUE_EXTENSIONS, collect_sources, fingerprint, run};
 pub use scanner::DirectoryScanner;
 pub use types::{CoverArt, PreparedTrack, ScanEvent, ScannedTrack, SourceSet, StampedFile};
 

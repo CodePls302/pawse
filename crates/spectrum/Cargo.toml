@@ -4,8 +4,14 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[features]
+default = ["simd"]
+# Vector FFT kernels. They are a few hundred KB of code, so the Android build, which
+# transforms one small window per drawn frame, does without.
+simd = ["realfft/default"]
+
 [dependencies]
-realfft = "3.5"
+realfft = { version = "3.5", default-features = false }
 
 [dev-dependencies]
 rstest = "0.26"

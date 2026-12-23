@@ -6,7 +6,7 @@
 
 **A fast, native music player for your library, built in Rust and GPUI**, with a buttery-smooth, customizable 120+ fps interface, exclusive (bit-perfect) output, and a rich feature set.
 
-macOS · Windows · Linux
+macOS · Windows · Linux · [Android](#android)
 
 [Download](#download) · [Build from source](#building-from-source)
 
@@ -116,6 +116,19 @@ flatpak run io.github.popovpsk.pawse
 **[AM](https://github.com/ivan-hc/AM) catalog**
 
 `am -i pawse`, or `appman -i pawse` without root.
+
+### Android
+
+A small native app for the music on the phone itself, Android 8.0 and up, about 5 MB. It shares the desktop's decoder, indexer, equalizer and library, so formats, tags and gapless playback behave the same.
+
+<img alt="Pawse on Android: an album, the player, and all tracks in the cover's colours" src=".docs/screenshots/android.jpg" width="720">
+
+- Albums, artists, tracks, playlists, likes and search; queue, shuffle, repeat, gapless, ReplayGain, ten-band equalizer, spectrum; light, dark, or colours from the cover.
+- Plays in the background with notification, lock-screen and headset controls.
+- Asks for access to audio files and nothing else, and has no internet permission. Android does not count **APE and DSD files, cue sheets and folder covers** as audio; Settings → *Read all files* adds them.
+- No streaming services or servers, lyrics, tag editor, casting, crossfade or radio. The full list is in the [crate's notes](crates/pawse_android/src/doc.md).
+
+There are no releases yet. Take the APK from the latest [test build](https://github.com/CodePls302/pawse/actions/workflows/test-build.yml) (`pawse-android-arm64-v8a` for any current phone; needs a GitHub login) or [build it](.docs/building.md#android). Test builds are signed with a throwaway key, so uninstall the previous one before installing the next.
 
 ## Building from source
 

@@ -1162,14 +1162,15 @@ setting, off by default.
   a failed re-index, or an album write that stops midway, forces a rescan. The album
   save skips files already equal (an untouched mtime keeps the watcher quiet) and
   overwrites every track's genres.
-- `settle_derived_rows` (album regroup, covers, years, album artists, item snapshots,
+- `music_indexer::ingest::settle_derived_rows` (album regroup, covers, years, album artists, item snapshots,
   orphan sweep) is the one place scan and point update both call: the point update is
   only an optimisation over a rescan, so a step one skips shows up as a library that
   changes when re-indexed. A renamed album's new row is born coverless; the re-resolve fills
   it. Derivation rules: `music_library/src/doc.md`. Tests apply an edit through
   `apply_track_tags` / `apply_album_tags`, rescan with the real pipeline and compare
   `snapshot()` (every column, so forgotten ones show up).
-- Placeholder credits are dropped at ingest: `to_scan_track` and `reindex_one` pass both
+- Placeholder credits are dropped at ingest: `to_scan_track` (`music_indexer::ingest`,
+  shared with the Android build) and `reindex_one` pass both
   name lists through `clean_artist_names` (trim, drop empty and `is_placeholder_artist`),
   the album title through `music_library::clean_album_title`, and a missing disc number
   falls back to a `CD n` / `Disc n` parent folder (`disc_number`, which the torrent
