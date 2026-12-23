@@ -334,6 +334,7 @@ fn main() {
         cx.set_global(services);
         crate::library_scan_indicator::setup(cx);
         crate::remote_settings::watch_offline_servers(cx);
+        crate::remote_settings::watch_playlist_sync(cx);
         crate::streaming_settings::prepare_on_start(cx);
 
         {

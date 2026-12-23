@@ -38,6 +38,7 @@ mod ko;
 mod nl;
 mod normalization;
 mod pl;
+mod playlist_features;
 mod playlist_import;
 mod pt;
 mod ru;
@@ -61,6 +62,7 @@ pub use cast::{CastStrings, cast_strings};
 pub use crossfade::{CrossfadeStrings, crossfade_strings};
 pub use equalizer::{EqualizerStrings, equalizer_strings};
 pub use normalization::{NormalizationStrings, normalization_strings};
+pub use playlist_features::{PlaylistFeaturesStrings, playlist_features_strings};
 pub use playlist_import::{PlaylistImportStrings, playlist_import_strings};
 pub use similar::{SimilarStrings, similar_strings};
 pub use spectrum::{SpectrumStrings, spectrum_strings};
@@ -167,6 +169,7 @@ pub struct Strings {
     pub server_fill_fields: SharedString,
     pub server_not_synced: SharedString,
     pub server_still_syncing: SharedString,
+    pub server_unsupported: SharedString,
     pub torrents: SharedString,
     pub torrents_desc: SharedString,
     pub torrent_magnet: SharedString,

@@ -92,6 +92,7 @@ pub static IT: Strings = lang! {
     server_fill_fields: "Inserisci indirizzo e nome utente",
     server_not_synced: "Il server non è ancora stato sincronizzato",
     server_still_syncing: "Sincronizzazione del server in corso: riprova quando è finita",
+    server_unsupported: "Non supportato da questo server",
     torrents: "Torrent",
     torrents_desc: "La prima sincronizzazione può richiedere tempo: Pawse deve trovare i peer e leggere i tag di ogni file.",
     torrent_magnet: "Link magnet",

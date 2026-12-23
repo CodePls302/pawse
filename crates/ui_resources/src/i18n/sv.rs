@@ -92,6 +92,7 @@ pub static SV: Strings = lang! {
     server_fill_fields: "Fyll i adress och användarnamn",
     server_not_synced: "Servern har inte synkroniserats än",
     server_still_syncing: "Servern synkroniseras fortfarande — försök igen när det är klart",
+    server_unsupported: "Stöds inte av den här servern",
     torrents: "Torrenter",
     torrents_desc: "Första synkroniseringen kan ta en stund: Pawse måste hitta peers och läsa taggarna i varje fil.",
     torrent_magnet: "Magnetlänk",

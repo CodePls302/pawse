@@ -186,6 +186,20 @@ pub fn has_servers(store: &SettingsStore) -> bool {
         || !store.youtube_music_accounts().is_empty()
 }
 
+pub fn has_playlist_import_sources(store: &SettingsStore) -> bool {
+    !store.subsonic_servers().is_empty()
+        || !store.jellyfin_servers().is_empty()
+        || !store.spotify_accounts().is_empty()
+        || !store.youtube_music_accounts().is_empty()
+}
+
+pub fn playlist_import_servers(cx: &App) -> Vec<RemoteServer> {
+    remote_servers(cx)
+        .into_iter()
+        .filter(|server| server.kind().imports_playlists())
+        .collect()
+}
+
 pub fn remote_servers(cx: &App) -> Vec<RemoteServer> {
     let store = cx.global::<SettingsStore>();
     configured_servers(
@@ -226,6 +240,110 @@ pub fn watch_offline_servers(cx: &mut App) {
         loop {
             cx.background_executor().timer(OFFLINE_RETRY).await;
             cx.update(sync_offline);
+        }
+    })
+    .detach();
+}
+
+pub fn refresh_playlist(playlist_id: i64, cx: &mut App) {
+    let all = playlist_import_servers(cx);
+    let playlist = cx
+        .global::<Services>()
+        .library
+        .playlists()
+        .into_iter()
+        .find(|p| p.id == playlist_id);
+    let candidates = match playlist {
+        Some(ref p) if p.source_id.is_some() => all,
+        _ => {
+            let selected = cx.global::<SettingsStore>().playlist_sync().sources.clone();
+            let preferred: Vec<RemoteServer> = all
+                .iter()
+                .filter(|server| selected.contains(&server.key()))
+                .cloned()
+                .collect();
+            if preferred.is_empty() { all } else { preferred }
+        }
+    };
+    cx.global::<Services>()
+        .library
+        .refresh_playlist(playlist_id, candidates);
+}
+
+pub fn sync_tracked_playlists_now(cx: &mut App) {
+    apply_remote_sources(cx);
+    let sync = cx.global::<SettingsStore>().playlist_sync().clone();
+    if sync.sources.is_empty() {
+        return;
+    }
+    let servers: Vec<RemoteServer> = playlist_import_servers(cx)
+        .into_iter()
+        .filter(|server| sync.sources.contains(&server.key()))
+        .collect();
+    let library = &cx.global::<Services>().library;
+    for server in servers {
+        library.sync_tracked_playlists(server, sync.scope, true, true);
+    }
+}
+
+fn sync_tracked_playlists_periodic(cx: &mut App) {
+    let sync = cx.global::<SettingsStore>().playlist_sync().clone();
+    if !sync.enabled || sync.sources.is_empty() {
+        return;
+    }
+    let library = &cx.global::<Services>().library;
+    let summaries = library.sources();
+    let servers: Vec<RemoteServer> = playlist_import_servers(cx)
+        .into_iter()
+        .filter(|server| sync.sources.contains(&server.key()))
+        .filter(|server| {
+            // Skip servers currently marked offline; watch_offline_servers will bring them back.
+            summaries
+                .iter()
+                .find(|s| s.kind == server.kind().as_str() && s.enabled && s.uri == server.uri)
+                .is_none_or(|s| s.available)
+        })
+        .collect();
+    for server in servers {
+        library.sync_tracked_playlists(server, sync.scope, true, false);
+    }
+}
+
+pub fn on_remote_sync_finished(key: &str, cx: &mut App) {
+    let sync = cx.global::<SettingsStore>().playlist_sync().clone();
+    if !sync.enabled || !sync.sources.iter().any(|s| s == key) {
+        return;
+    }
+    let Some(server) = playlist_import_servers(cx)
+        .into_iter()
+        .find(|server| server.key() == key)
+    else {
+        return;
+    };
+    cx.global::<Services>()
+        .library
+        .sync_tracked_playlists(server, sync.scope, false, false);
+}
+
+pub fn watch_playlist_sync(cx: &mut App) {
+    const CHECK_TICK: std::time::Duration = std::time::Duration::from_secs(60);
+    cx.spawn(async move |cx| {
+        let mut last_run = std::time::Instant::now();
+        loop {
+            cx.background_executor().timer(CHECK_TICK).await;
+            let should_run = cx.update(|cx| {
+                let sync = cx.global::<SettingsStore>().playlist_sync();
+                if !sync.enabled || sync.sources.is_empty() {
+                    return false;
+                }
+                let interval =
+                    std::time::Duration::from_secs(u64::from(sync.clamped_interval_minutes()) * 60);
+                last_run.elapsed() >= interval
+            });
+            if should_run {
+                last_run = std::time::Instant::now();
+                cx.update(sync_tracked_playlists_periodic);
+            }
         }
     })
     .detach();

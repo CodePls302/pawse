@@ -5,9 +5,9 @@ use crate::models::{
     AlbumSearchEntry, AlbumSummary, ArtistGrouping, ArtistInfoRow, ArtistSummary, ArtistTitles,
     CoverArt, DeliveryOutcome, FilePlaylist, FilePlaylistChanges, GenreSort, GenreSummary,
     LocalFolder, NewLove, NewPlay, NewTrack, PendingLove, PendingPlay, PlayStats, PlayTally,
-    PlaylistSummary, RecentPlay, RemoteCover, RemoteSong, RemoteSource, RemoteSyncReport,
-    ScanTrack, ServerGain, SoundGenres, SourceSummary, StoredLoudness, StoredLyrics, Track,
-    TrackAnalysis, TrackListing,
+    PlaylistGroup, PlaylistSummary, RecentPlay, RemoteCover, RemoteSong, RemoteSource,
+    RemoteSyncReport, ScanTrack, ServerGain, SoundGenres, SourceSummary, StoredLoudness,
+    StoredLyrics, Track, TrackAnalysis, TrackListing,
 };
 
 /// A batched, single-transaction sink for a full rescan. Implementations own a
@@ -148,6 +148,27 @@ pub trait LibraryRepository: Send + Sync {
     fn delete_playlist(&self, playlist_id: i64) -> Result<()>;
     fn rename_playlist(&self, playlist_id: i64, name: &str) -> Result<()>;
     fn playlists(&self) -> Result<Vec<PlaylistSummary>>;
+    fn playlist_cover_ids(&self) -> Result<HashMap<i64, Vec<i64>>>;
+    fn set_playlist_cover(&self, id: i64, cover_art_id: Option<i64>) -> Result<()>;
+    fn set_playlist_pinned(&self, id: i64, pinned: bool) -> Result<()>;
+    fn playlist_groups(&self) -> Result<Vec<PlaylistGroup>>;
+    fn create_playlist_group(&self, name: &str) -> Result<PlaylistGroup>;
+    fn rename_playlist_group(&self, id: i64, name: &str) -> Result<()>;
+    fn delete_playlist_group(&self, id: i64) -> Result<()>;
+    fn set_playlist_group(&self, playlist_id: i64, group_id: Option<i64>) -> Result<()>;
+    fn find_playlist_by_remote(
+        &self,
+        source_id: i64,
+        remote_id: &str,
+    ) -> Result<Option<PlaylistSummary>>;
+    fn link_playlist_remote(&self, playlist_id: i64, source_id: i64, remote_id: &str)
+    -> Result<()>;
+    fn replace_playlist_tracks(
+        &self,
+        playlist_id: i64,
+        track_ids: &[i64],
+        synced_at: Option<i64>,
+    ) -> Result<()>;
     fn add_track_to_playlist(&self, playlist_id: i64, track_id: i64) -> Result<()>;
     fn add_tracks_to_playlist(&self, playlist_id: i64, track_ids: &[i64]) -> Result<usize>;
     fn remove_track_from_playlist(&self, playlist_id: i64, track_id: i64) -> Result<()>;

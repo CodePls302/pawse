@@ -8,11 +8,11 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, FontWeight, Hsla, Image, IntoElement, ParentElement, SharedString, Styled, div, px,
-    rems,
+    AnyElement, App, FontWeight, Hsla, Image, IntoElement, ParentElement, RenderImage,
+    SharedString, Styled, div, px, rems,
 };
 use gpui_component::{h_flex, v_flex};
-use ui_components::cover_thumb::cover_thumb;
+use ui_components::cover_thumb::{cover_mosaic, cover_thumb, cover_tile};
 
 use crate::cover_art_cache::CoverArtCache;
 use crate::library_service::LibraryService;
@@ -34,6 +34,7 @@ pub(crate) struct Hero {
     tracks: usize,
     total_ms: i64,
     top_artists: SharedString,
+    custom_cover: Option<Arc<RenderImage>>,
     covers: Vec<Arc<Image>>,
 }
 
@@ -41,9 +42,13 @@ impl Hero {
     pub(crate) fn load(
         tracks: &[Rc<music_library::Track>],
         artists: &HashMap<i64, SharedString>,
+        custom_cover_id: Option<i64>,
         cover_cache: &mut CoverArtCache,
         library: &LibraryService,
+        cx: &mut App,
     ) -> Self {
+        let custom_cover =
+            custom_cover_id.and_then(|id| cover_cache.get_large(Some(id), library, cx));
         let covers = distinct_ids(tracks.iter().map(|t| t.cover_art_id), MAX_COVERS)
             .into_iter()
             .filter_map(|id| cover_cache.get_small(Some(id), library))
@@ -55,8 +60,20 @@ impl Hero {
             tracks: tracks.len(),
             total_ms: total_ms(tracks.iter().map(|t| t.duration_ms)),
             top_artists: top_names(names, TOP_ARTISTS).join(" · ").into(),
+            custom_cover,
             covers,
         }
+    }
+
+    pub(crate) fn set_custom_cover(
+        &mut self,
+        custom_cover_id: Option<i64>,
+        cover_cache: &mut CoverArtCache,
+        library: &LibraryService,
+        cx: &mut App,
+    ) {
+        self.custom_cover =
+            custom_cover_id.and_then(|id| cover_cache.get_large(Some(id), library, cx));
     }
 }
 
@@ -111,23 +128,33 @@ pub(crate) struct HeroColors {
     pub placeholder_fg: Hsla,
 }
 
-fn mosaic(covers: &[Arc<Image>], colors: HeroColors) -> AnyElement {
-    let (bg, fg) = (colors.placeholder_bg, colors.placeholder_fg);
-    if covers.len() < 4 {
-        return cover_thumb(covers.first(), MOSAIC, 8., bg, fg);
+fn mosaic(
+    custom: Option<&Arc<RenderImage>>,
+    covers: &[Arc<Image>],
+    colors: HeroColors,
+) -> AnyElement {
+    if let Some(custom) = custom {
+        return div()
+            .flex_shrink_0()
+            .child(cover_tile(
+                Some(custom),
+                MOSAIC,
+                8.,
+                colors.placeholder_bg,
+                colors.placeholder_fg,
+            ))
+            .into_any_element();
     }
-    let cell = (MOSAIC - MOSAIC_GAP) / 2.;
-    let row = |pair: &[Arc<Image>]| {
-        h_flex()
-            .gap(px(MOSAIC_GAP))
-            .children(pair.iter().map(|c| cover_thumb(Some(c), cell, 5., bg, fg)))
-    };
-    v_flex()
-        .flex_shrink_0()
-        .gap(px(MOSAIC_GAP))
-        .child(row(&covers[..2]))
-        .child(row(&covers[2..4]))
-        .into_any_element()
+    cover_mosaic(
+        None,
+        covers,
+        MOSAIC,
+        MOSAIC_GAP,
+        8.,
+        5.,
+        colors.placeholder_bg,
+        colors.placeholder_fg,
+    )
 }
 
 /// A right-aligned row of the playlist's covers, fading out to the left:
@@ -222,7 +249,7 @@ pub(crate) fn render(
         .pb_3()
         .gap_5()
         .items_end()
-        .child(mosaic(&hero.covers, colors))
+        .child(mosaic(hero.custom_cover.as_ref(), &hero.covers, colors))
         .child(text)
         .child(pane)
         .into_any_element()

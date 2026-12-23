@@ -103,6 +103,15 @@ pub enum LibraryEvent {
         key: String,
         outcome: Result<crate::remote_sync::PlaylistImport, crate::servers::RemoteError>,
     },
+    RemotePlaylistsTracked {
+        key: String,
+        manual: bool,
+        outcome: Result<crate::remote_sync::PlaylistSyncReport, crate::servers::RemoteError>,
+    },
+    PlaylistRefreshed {
+        playlist_id: i64,
+        outcome: Result<crate::remote_sync::PlaylistRefreshOutcome, crate::servers::RemoteError>,
+    },
     PlaylistFilesImported {
         outcome: FilesOutcome,
     },
@@ -139,6 +148,15 @@ impl LibraryEvent {
 }
 
 struct Claim<'a>(&'a Mutex<HashSet<String>>, String);
+
+impl<'a> Claim<'a> {
+    fn try_acquire(set: &'a Mutex<HashSet<String>>, key: String) -> Option<Self> {
+        set.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(key.clone())
+            .then(|| Self(set, key))
+    }
+}
 
 impl Drop for Claim<'_> {
     fn drop(&mut self) {
@@ -1063,6 +1081,96 @@ impl LibraryService {
         self.repo.playlists().unwrap_or_default()
     }
 
+    pub fn playlist_cover_ids(&self) -> HashMap<i64, Vec<i64>> {
+        self.repo.playlist_cover_ids().unwrap_or_default()
+    }
+
+    pub fn save_cover_art(&self, data: &[u8], source_path: &str, embedded: bool) -> Option<i64> {
+        match self.repo.save_cover_art(data, source_path, embedded) {
+            Ok(id) => Some(id),
+            Err(e) => {
+                log::error!("Failed to save cover art: {e}");
+                None
+            }
+        }
+    }
+
+    pub fn set_playlist_cover(&self, playlist_id: i64, cover_art_id: Option<i64>) {
+        if let Err(e) = self.repo.set_playlist_cover(playlist_id, cover_art_id) {
+            log::error!("Failed to set cover for playlist {playlist_id}: {e}");
+            return;
+        }
+        let _ = self.event_tx.send(LibraryEvent::PlaylistsChanged);
+    }
+
+    pub fn set_playlist_pinned(&self, playlist_id: i64, pinned: bool) {
+        if let Err(e) = self.repo.set_playlist_pinned(playlist_id, pinned) {
+            log::error!("Failed to set pinned for playlist {playlist_id}: {e}");
+            return;
+        }
+        let _ = self.event_tx.send(LibraryEvent::PlaylistsChanged);
+    }
+
+    pub fn playlist_groups(&self) -> Vec<music_library::PlaylistGroup> {
+        self.repo.playlist_groups().unwrap_or_default()
+    }
+
+    pub fn create_playlist_group(&self, name: &str) -> Option<music_library::PlaylistGroup> {
+        match self.repo.create_playlist_group(name) {
+            Ok(group) => {
+                let _ = self.event_tx.send(LibraryEvent::PlaylistsChanged);
+                Some(group)
+            }
+            Err(e) => {
+                log::error!("Failed to create playlist group: {e}");
+                None
+            }
+        }
+    }
+
+    pub fn rename_playlist_group(&self, group_id: i64, name: &str) {
+        if let Err(e) = self.repo.rename_playlist_group(group_id, name) {
+            log::error!("Failed to rename playlist group {group_id}: {e}");
+            return;
+        }
+        let _ = self.event_tx.send(LibraryEvent::PlaylistsChanged);
+    }
+
+    pub fn delete_playlist_group(&self, group_id: i64) {
+        if let Err(e) = self.repo.delete_playlist_group(group_id) {
+            log::error!("Failed to delete playlist group {group_id}: {e}");
+            return;
+        }
+        let _ = self.event_tx.send(LibraryEvent::PlaylistsChanged);
+    }
+
+    pub fn set_playlist_group(&self, playlist_id: i64, group_id: Option<i64>) {
+        if let Err(e) = self.repo.set_playlist_group(playlist_id, group_id) {
+            log::error!("Failed to assign playlist {playlist_id} to group {group_id:?}: {e}");
+            return;
+        }
+        let _ = self.event_tx.send(LibraryEvent::PlaylistsChanged);
+    }
+
+    pub fn replace_playlist_tracks(
+        &self,
+        playlist_id: i64,
+        track_ids: &[i64],
+        synced_at: Option<i64>,
+    ) {
+        if let Err(e) = self
+            .repo
+            .replace_playlist_tracks(playlist_id, track_ids, synced_at)
+        {
+            log::error!("Failed to replace tracks in playlist {playlist_id}: {e}");
+            return;
+        }
+        let _ = self.event_tx.send(LibraryEvent::PlaylistsChanged);
+        let _ = self
+            .event_tx
+            .send(LibraryEvent::PlaylistTracksChanged { playlist_id });
+    }
+
     pub fn tracks_for_playlist(&self, playlist_id: i64) -> Vec<music_library::Track> {
         self.repo
             .tracks_for_playlist(playlist_id)
@@ -1367,8 +1475,9 @@ impl LibraryService {
         if probe && server.config.client().ping().is_err() {
             return false;
         }
-        remote_sync.active.lock().unwrap().insert(key.clone());
-        let claim = Claim(&remote_sync.active, key.clone());
+        let Some(claim) = Claim::try_acquire(&remote_sync.active, key.clone()) else {
+            return false;
+        };
         let _ = event_tx.send(LibraryEvent::RemoteSyncStarted { key: key.clone() });
         let mut outcome = crate::remote_sync::sync_server(repo, source_id, &server.config);
         match &outcome.result {
@@ -1595,6 +1704,227 @@ impl LibraryService {
                 key: server.key(),
                 outcome,
             });
+        });
+    }
+
+    /// Sync tracked playlists for one server. When `sync_catalog_first` is true,
+    /// refreshes the server's catalog before syncing its playlists so newly added
+    /// songs are discovered without re-entering `RemoteSyncFinished`.
+    pub fn sync_tracked_playlists(
+        &self,
+        server: crate::servers::RemoteServer,
+        scope: crate::servers::PlaylistScope,
+        sync_catalog_first: bool,
+        manual: bool,
+    ) {
+        let repo = self.repo.clone();
+        let event_tx = self.event_tx.clone();
+        let state = self.remote_sync.clone();
+        let rescan = self.rescanner();
+        net_runtime::handle().spawn_blocking(move || {
+            let key = server.key();
+            let Some(&source_id) = crate::remote_sync::source_ids(&*repo).get(&key) else {
+                if manual {
+                    let _ = event_tx.send(LibraryEvent::RemotePlaylistsTracked {
+                        key,
+                        manual,
+                        outcome: Err(crate::servers::RemoteError::NotSynced),
+                    });
+                }
+                return;
+            };
+            let Some(claim) = Claim::try_acquire(&state.active, key.clone()) else {
+                if manual {
+                    let _ = event_tx.send(LibraryEvent::RemotePlaylistsTracked {
+                        key,
+                        manual,
+                        outcome: Err(crate::servers::RemoteError::Syncing),
+                    });
+                }
+                return;
+            };
+            let mut catalog_changed = false;
+            if sync_catalog_first {
+                let mut sync_out =
+                    crate::remote_sync::sync_server(&*repo, source_id, &server.config);
+                if let Some(config) = sync_out.moved {
+                    let _ = event_tx.send(LibraryEvent::RemoteMoved { config });
+                }
+                if let Err(err) = sync_out.result {
+                    log::warn!("Tracked playlists: catalog sync for {key} failed: {err:?}");
+                    drop(claim);
+                    let _ = event_tx.send(LibraryEvent::RemotePlaylistsTracked {
+                        key,
+                        manual,
+                        outcome: Err(err),
+                    });
+                    return;
+                }
+                catalog_changed |= sync_out.changed;
+                if let Some(covers) = sync_out.covers.take() {
+                    catalog_changed |= crate::remote_sync::fetch_covers(&*repo, covers, &|_, _| {});
+                }
+            }
+            let outcome = server.config.client().playlists(scope).and_then(|remote| {
+                let _one_at_a_time = state
+                    .playlist_imports
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                Ok(crate::remote_sync::sync_tracked_playlists(
+                    &*repo, source_id, remote,
+                )?)
+            });
+            drop(claim);
+            let outcome = match outcome {
+                Ok((report, touched)) => {
+                    if !touched.is_empty() {
+                        let _ = event_tx.send(LibraryEvent::PlaylistsChanged);
+                        for playlist_id in touched {
+                            let _ =
+                                event_tx.send(LibraryEvent::PlaylistTracksChanged { playlist_id });
+                        }
+                    }
+                    Ok(report)
+                }
+                Err(err) => {
+                    log::warn!("Tracked playlists: syncing playlists for {key} failed: {err:?}");
+                    Err(err)
+                }
+            };
+            if catalog_changed {
+                rescan();
+            }
+            let _ = event_tx.send(LibraryEvent::RemotePlaylistsTracked {
+                key,
+                manual,
+                outcome,
+            });
+        });
+    }
+
+    /// Refresh a single playlist: re-sync folder playlist if file-backed, sync
+    /// its linked remote server + tracks if linked, or search candidate servers
+    /// by name if unlinked.
+    pub fn refresh_playlist(
+        &self,
+        playlist_id: i64,
+        candidate_servers: Vec<crate::servers::RemoteServer>,
+    ) {
+        let repo = self.repo.clone();
+        let event_tx = self.event_tx.clone();
+        let state = self.remote_sync.clone();
+        let scan_state = self.scan_state.clone();
+        let rescan = self.rescanner();
+        net_runtime::handle().spawn_blocking(move || {
+            let Some(summary) = repo
+                .playlists()
+                .unwrap_or_default()
+                .into_iter()
+                .find(|p| p.id == playlist_id)
+            else {
+                return;
+            };
+            let playlist_name = summary.name.clone();
+
+            if let Some(file_path) = summary.file_path {
+                {
+                    let _one_at_a_time = scan_state
+                        .folder_sync
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    match crate::playlist_files::refresh_single_file(&*repo, Path::new(&file_path))
+                    {
+                        Ok(changes) => {
+                            if changes.listing {
+                                let _ = event_tx.send(LibraryEvent::PlaylistsChanged);
+                            }
+                            for pid in changes.tracks {
+                                let _ = event_tx
+                                    .send(LibraryEvent::PlaylistTracksChanged { playlist_id: pid });
+                            }
+                        }
+                        Err(e) => log::error!("Failed to refresh playlist file {file_path}: {e}"),
+                    }
+                }
+                let track_count = repo
+                    .tracks_for_playlist(playlist_id)
+                    .map(|t| t.len())
+                    .unwrap_or(0);
+                let _ = event_tx.send(LibraryEvent::PlaylistRefreshed {
+                    playlist_id,
+                    outcome: Ok(crate::remote_sync::PlaylistRefreshOutcome::FolderSynced {
+                        playlist_name,
+                        track_count,
+                    }),
+                });
+                return;
+            }
+
+            let claim_server = |key: &str| {
+                Claim::try_acquire(&state.active, key.to_string())
+                    .ok_or(crate::servers::RemoteError::Syncing)
+            };
+            let on_moved = |config| {
+                let _ = event_tx.send(LibraryEvent::RemoteMoved { config });
+            };
+
+            let result = if let (Some(source_id), Some(remote_id)) =
+                (summary.source_id, summary.remote_id)
+            {
+                let ids = crate::remote_sync::source_ids(&*repo);
+                let linked_server = candidate_servers
+                    .iter()
+                    .find(|s| ids.get(&s.key()).copied() == Some(source_id));
+                match linked_server {
+                    Some(server) => crate::remote_sync::refresh_linked_playlist(
+                        &*repo,
+                        crate::remote_sync::LinkedPlaylist {
+                            id: playlist_id,
+                            name: playlist_name,
+                            source_id,
+                            remote_id: &remote_id,
+                        },
+                        server,
+                        claim_server,
+                        on_moved,
+                    ),
+                    None => Err(crate::servers::RemoteError::NotSynced),
+                }
+            } else {
+                crate::remote_sync::refresh_unlinked_playlist(
+                    &*repo,
+                    playlist_id,
+                    playlist_name,
+                    &candidate_servers,
+                    claim_server,
+                    on_moved,
+                )
+            };
+
+            match result {
+                Ok((outcome, catalog_changed)) => {
+                    if matches!(
+                        outcome,
+                        crate::remote_sync::PlaylistRefreshOutcome::Updated { .. }
+                    ) {
+                        let _ = event_tx.send(LibraryEvent::PlaylistsChanged);
+                        let _ = event_tx.send(LibraryEvent::PlaylistTracksChanged { playlist_id });
+                    }
+                    if catalog_changed {
+                        rescan();
+                    }
+                    let _ = event_tx.send(LibraryEvent::PlaylistRefreshed {
+                        playlist_id,
+                        outcome: Ok(outcome),
+                    });
+                }
+                Err(err) => {
+                    let _ = event_tx.send(LibraryEvent::PlaylistRefreshed {
+                        playlist_id,
+                        outcome: Err(err),
+                    });
+                }
+            }
         });
     }
 
@@ -4105,5 +4435,32 @@ mod tests {
                 .any(|v| v.source == music_library::lyrics_source::WEB && v.text == "la la"),
             "a search that found nothing never replaces one that found"
         );
+    }
+
+    #[test]
+    fn active_claim_prevents_overlapping_claims_and_preserves_first_holder() {
+        let state = RemoteSyncState::default();
+        let key = "subsonic:me@http://nas".to_string();
+
+        let first = Claim::try_acquire(&state.active, key.clone());
+        assert!(first.is_some());
+        assert!(state.active.lock().unwrap().contains(&key));
+
+        // A second caller cannot acquire the same key and dropping its None
+        // result must leave the first caller's claim intact.
+        let second = Claim::try_acquire(&state.active, key.clone());
+        assert!(second.is_none());
+        drop(second);
+        assert!(state.active.lock().unwrap().contains(&key));
+
+        // Different server keys can be claimed concurrently.
+        let other_key = "jellyfin:me@http://jf".to_string();
+        let other = Claim::try_acquire(&state.active, other_key.clone());
+        assert!(other.is_some());
+
+        drop(first);
+        assert!(!state.active.lock().unwrap().contains(&key));
+        assert!(state.active.lock().unwrap().contains(&other_key));
+        assert!(Claim::try_acquire(&state.active, key).is_some());
     }
 }

@@ -92,6 +92,7 @@ pub static HI: Strings = lang! {
     server_fill_fields: "पता और उपयोगकर्ता नाम भरें",
     server_not_synced: "सर्वर अभी सिंक नहीं हुआ है",
     server_still_syncing: "सर्वर अभी सिंक हो रहा है — पूरा होने के बाद फिर कोशिश करें",
+    server_unsupported: "यह सर्वर इसका समर्थन नहीं करता",
     torrents: "टोरेंट",
     torrents_desc: "पहला सिंक थोड़ा समय ले सकता है: Pawse को पीयर ढूँढने और हर फ़ाइल के टैग पढ़ने होते हैं।",
     torrent_magnet: "मैग्नेट लिंक",

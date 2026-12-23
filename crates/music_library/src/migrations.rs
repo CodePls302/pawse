@@ -563,4 +563,26 @@ pub const MIGRATIONS: &[(i32, &str)] = &[
         ALTER TABLE remote_tracks ADD COLUMN gain_db REAL;
         "#,
     ),
+    (
+        19,
+        r#"
+        CREATE TABLE playlist_groups (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            position INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL
+        );
+
+        ALTER TABLE playlists ADD COLUMN cover_art_id INTEGER REFERENCES cover_art(id) ON DELETE SET NULL;
+        ALTER TABLE playlists ADD COLUMN pinned_at INTEGER;
+        ALTER TABLE playlists ADD COLUMN group_id INTEGER REFERENCES playlist_groups(id) ON DELETE SET NULL;
+        ALTER TABLE playlists ADD COLUMN source_id INTEGER REFERENCES sources(id) ON DELETE SET NULL;
+        ALTER TABLE playlists ADD COLUMN remote_id TEXT;
+        ALTER TABLE playlists ADD COLUMN remote_synced_at INTEGER;
+
+        CREATE UNIQUE INDEX idx_playlists_remote_source
+            ON playlists(source_id, remote_id)
+            WHERE source_id IS NOT NULL AND remote_id IS NOT NULL;
+        "#,
+    ),
 ];

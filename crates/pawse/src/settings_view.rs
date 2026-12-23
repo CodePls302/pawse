@@ -27,7 +27,8 @@ use crate::settings_store::{
 };
 use crate::theme_colors::Colors;
 use ui_resources::i18n::{
-    active, artist_card_strings_for, cast_strings, normalization_strings, similar_strings,
+    active, artist_card_strings_for, cast_strings, normalization_strings,
+    playlist_features_strings, similar_strings,
 };
 
 actions!(settings, [OpenScrobblingSettings, OpenSleepTimerSettings]);
@@ -139,6 +140,7 @@ pub fn build_settings_pages(
                 library_page.torrent_magnet,
                 cx.global::<SettingsStore>().torrents_enabled(),
             ))
+            .group(playlist_sync_group())
             .group(crate::cache_settings::cache_group(library_page.sources)),
     );
     SettingsPages {
@@ -1715,4 +1717,244 @@ fn language_field() -> SettingItem {
         }),
     )
     .description(tr().language_desc.clone())
+}
+
+fn playlist_sync_group() -> SettingGroup {
+    let strings = playlist_features_strings();
+    SettingGroup::new()
+        .title(strings.settings_title.clone())
+        .item(
+            SettingItem::new(
+                strings.auto_track_label.clone(),
+                SettingField::render(|_window, cx: &mut App| {
+                    let enabled = cx.global::<SettingsStore>().playlist_sync().enabled;
+                    h_flex().items_center().justify_end().child(
+                        Switch::new("playlist-sync-enabled-toggle")
+                            .checked(enabled)
+                            .on_click(|new_val, _, cx| {
+                                if let Err(e) = cx
+                                    .global_mut::<SettingsStore>()
+                                    .set_playlist_sync_enabled(*new_val)
+                                {
+                                    notify_save_error(cx, e);
+                                }
+                            }),
+                    )
+                }),
+            )
+            .description(strings.auto_track_desc.clone()),
+        )
+        .item(
+            SettingItem::new(
+                strings.interval_label.clone(),
+                SettingField::render(|_window, cx: &mut App| {
+                    let strings = playlist_features_strings();
+                    let current = cx
+                        .global::<SettingsStore>()
+                        .playlist_sync()
+                        .clamped_interval_minutes();
+                    h_flex().items_center().justify_end().child(
+                        ButtonGroup::new("playlist-sync-interval-group")
+                            .small()
+                            .child(
+                                Button::new("pl-sync-15m")
+                                    .label(strings.interval_15m.clone())
+                                    .selected(current == 15),
+                            )
+                            .child(
+                                Button::new("pl-sync-30m")
+                                    .label(strings.interval_30m.clone())
+                                    .selected(current == 30),
+                            )
+                            .child(
+                                Button::new("pl-sync-1h")
+                                    .label(strings.interval_1h.clone())
+                                    .selected(current == 60),
+                            )
+                            .child(
+                                Button::new("pl-sync-6h")
+                                    .label(strings.interval_6h.clone())
+                                    .selected(current == 360),
+                            )
+                            .on_click(|clicks: &Vec<usize>, _, cx| {
+                                let Some(&ix) = clicks.first() else {
+                                    return;
+                                };
+                                let minutes = crate::settings_store::PLAYLIST_SYNC_INTERVAL_CHOICES
+                                    .get(ix)
+                                    .copied()
+                                    .unwrap_or(
+                                        crate::settings_store::PLAYLIST_SYNC_INTERVAL_DEFAULT,
+                                    );
+                                if let Err(e) = cx
+                                    .global_mut::<SettingsStore>()
+                                    .set_playlist_sync_interval(minutes)
+                                {
+                                    notify_save_error(cx, e);
+                                }
+                            }),
+                    )
+                }),
+            )
+            .description(strings.interval_desc.clone()),
+        )
+        .item(
+            SettingItem::new(
+                strings.scope_label.clone(),
+                SettingField::render(|_window, cx: &mut App| {
+                    let strings = playlist_features_strings();
+                    let current = cx.global::<SettingsStore>().playlist_sync().scope;
+                    h_flex().items_center().justify_end().child(
+                        ButtonGroup::new("playlist-sync-scope-group")
+                            .small()
+                            .child(
+                                Button::new("pl-sync-scope-mine")
+                                    .label(strings.scope_mine.clone())
+                                    .selected(current == crate::servers::PlaylistScope::Mine),
+                            )
+                            .child(
+                                Button::new("pl-sync-scope-all")
+                                    .label(strings.scope_all.clone())
+                                    .selected(current == crate::servers::PlaylistScope::All),
+                            )
+                            .on_click(|clicks: &Vec<usize>, _, cx| {
+                                let Some(&ix) = clicks.first() else {
+                                    return;
+                                };
+                                let scope = if ix == 1 {
+                                    crate::servers::PlaylistScope::All
+                                } else {
+                                    crate::servers::PlaylistScope::Mine
+                                };
+                                if let Err(e) = cx
+                                    .global_mut::<SettingsStore>()
+                                    .set_playlist_sync_scope(scope)
+                                {
+                                    notify_save_error(cx, e);
+                                }
+                            }),
+                    )
+                }),
+            )
+            .description(strings.scope_desc.clone()),
+        )
+        .item(SettingItem::unlabeled(SettingField::render(
+            |_window, cx: &mut App| {
+                let strings = playlist_features_strings();
+                let muted_fg = Colors::muted_foreground(cx);
+                let (row_bg, row_border) = row_colors(cx);
+                let servers = crate::remote_settings::playlist_import_servers(cx);
+                let selected = cx.global::<SettingsStore>().playlist_sync().sources.clone();
+                if servers.is_empty() {
+                    return v_flex()
+                        .gap_1()
+                        .w_full()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(Colors::foreground(cx))
+                                .child(strings.sources_label.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child(strings.no_sources_hint.clone()),
+                        )
+                        .into_any_element();
+                }
+                let mut rows = v_flex().gap_2().w_full();
+                for (ix, server) in servers.into_iter().enumerate() {
+                    let key = server.key();
+                    let checked = selected.contains(&key);
+                    let title = if server.kind().titled_by_name() {
+                        server.name.clone()
+                    } else {
+                        server.uri.clone()
+                    };
+                    let kind_label = SharedString::new_static(server.kind().title());
+                    rows = rows.child(
+                        h_flex()
+                            .gap_3()
+                            .px_3()
+                            .py_2()
+                            .rounded(px(6.))
+                            .bg(row_bg)
+                            .border_1()
+                            .border_color(row_border)
+                            .items_center()
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(Colors::foreground(cx))
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(title),
+                                    )
+                                    .child(div().text_xs().text_color(muted_fg).child(kind_label)),
+                            )
+                            .child(
+                                Switch::new(("playlist-sync-source", ix))
+                                    .checked(checked)
+                                    .on_click(move |new_val, _, cx| {
+                                        if let Err(e) = cx
+                                            .global_mut::<SettingsStore>()
+                                            .set_playlist_sync_source(key.clone(), *new_val)
+                                        {
+                                            notify_save_error(cx, e);
+                                        }
+                                    }),
+                            ),
+                    );
+                }
+                v_flex()
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        v_flex()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(Colors::foreground(cx))
+                                    .child(strings.sources_label.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child(strings.sources_desc.clone()),
+                            ),
+                    )
+                    .child(rows)
+                    .into_any_element()
+            },
+        )))
+        .item(
+            SettingItem::new(
+                strings.sync_now.clone(),
+                SettingField::render(|_window, cx: &mut App| {
+                    let strings = playlist_features_strings();
+                    let selected = &cx.global::<SettingsStore>().playlist_sync().sources;
+                    let has_selected = crate::remote_settings::playlist_import_servers(cx)
+                        .iter()
+                        .any(|server| selected.contains(&server.key()));
+                    h_flex().items_center().justify_end().child(
+                        Button::new("playlist-sync-now-btn")
+                            .small()
+                            .icon(Icon::default().path("icons/refresh.svg"))
+                            .label(strings.sync_now.clone())
+                            .disabled(!has_selected)
+                            .on_click(|_, _, cx| {
+                                crate::remote_settings::sync_tracked_playlists_now(cx);
+                            }),
+                    )
+                }),
+            )
+            .description(strings.sync_now_desc.clone()),
+        )
 }

@@ -15,10 +15,10 @@ pub use genres::normalize_genres;
 pub use models::{
     Album, AlbumSearchEntry, AlbumSummary, Artist, ArtistGrouping, ArtistInfoRow, ArtistSummary,
     ArtistTitles, CoverArt, FilePlaylist, FilePlaylistChanges, GenreSort, GenreSummary,
-    LocalFolder, NewTrack, PlayStats, PlayTally, Playlist, PlaylistSummary, RecentPlay,
-    RemoteCover, RemoteSong, RemoteSource, RemoteSyncReport, ScanLyrics, ScanTrack, ServerGain,
-    SoundGenres, SourceSummary, StoredLoudness, StoredLyrics, Track, TrackAnalysis, TrackListing,
-    lyrics_source,
+    LocalFolder, NewTrack, PlayStats, PlayTally, Playlist, PlaylistGroup, PlaylistSummary,
+    RecentPlay, RemoteCover, RemoteSong, RemoteSource, RemoteSyncReport, ScanLyrics, ScanTrack,
+    ServerGain, SoundGenres, SourceSummary, StoredLoudness, StoredLyrics, Track, TrackAnalysis,
+    TrackListing, lyrics_source,
 };
 pub use repository::{LibraryRepository, ScanWrite};
 pub use sqlite::{SqliteLibrary, clean_album_title, compute_sort_name, sha256_hex};
@@ -7185,5 +7185,229 @@ mod tests {
 
         assert_eq!(order, vec![doors, eagles, beatles, abba]);
         assert_eq!(lib.embedding_candidates("other").unwrap().len(), 5);
+    }
+
+    #[test]
+    fn migration_19_adds_playlist_groups_and_playlist_columns() {
+        let (lib, path) = create_test_db();
+        assert_eq!(user_version(&path), 19);
+        assert_eq!(
+            count_rows(
+                &path,
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'playlist_groups'"
+            ),
+            1
+        );
+        for col in [
+            "cover_art_id",
+            "pinned_at",
+            "group_id",
+            "source_id",
+            "remote_id",
+            "remote_synced_at",
+        ] {
+            let sql =
+                format!("SELECT COUNT(*) FROM pragma_table_info('playlists') WHERE name = '{col}'");
+            assert_eq!(count_rows(&path, &sql), 1, "missing column {col}");
+        }
+        assert_eq!(
+            count_rows(
+                &path,
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_playlists_remote_source'"
+            ),
+            1
+        );
+        drop(lib);
+    }
+
+    #[test]
+    fn playlist_cover_ids_returns_up_to_four_distinct_covers_in_track_order() {
+        let (lib, _path) = create_test_db();
+        let artist = lib.upsert_artist("Artist").unwrap();
+        let album = lib.upsert_album("Album", None, None).unwrap();
+        let make_cover = |rgb: [u8; 3], name: &str| {
+            lib.save_cover_art(&make_test_jpeg(&rgb), name, false)
+                .unwrap()
+        };
+        let c1 = make_cover([255, 0, 0], "/c1.jpg");
+        let c2 = make_cover([0, 255, 0], "/c2.jpg");
+        let c3 = make_cover([0, 0, 255], "/c3.jpg");
+        let c4 = make_cover([255, 255, 0], "/c4.jpg");
+        let c5 = make_cover([255, 0, 255], "/c5.jpg");
+
+        let add_track = |path: &str, cover_art_id: Option<i64>| {
+            lib.upsert_track(
+                &NewTrack {
+                    path: path.into(),
+                    title: Some(path.into()),
+                    cover_art_id,
+                    ..NewTrack::default()
+                },
+                Some(album),
+                &[(artist, 0)],
+            )
+            .unwrap()
+        };
+
+        let t_none = add_track("/m/0.flac", None);
+        let t1 = add_track("/m/1.flac", Some(c1));
+        let t1_dup = add_track("/m/1b.flac", Some(c1));
+        let t2 = add_track("/m/2.flac", Some(c2));
+        let t3 = add_track("/m/3.flac", Some(c3));
+        let t4 = add_track("/m/4.flac", Some(c4));
+        let t5 = add_track("/m/5.flac", Some(c5));
+
+        let pid = lib.create_playlist("Mix").unwrap();
+        lib.add_tracks_to_playlist(pid, &[t_none, t1, t1_dup, t2, t3, t4, t5])
+            .unwrap();
+        // Likes should not leak into playlist_cover_ids.
+        lib.set_liked(t1, true).unwrap();
+
+        let covers = lib.playlist_cover_ids().unwrap();
+        assert_eq!(covers.len(), 1);
+        assert_eq!(covers.get(&pid), Some(&vec![c1, c2, c3, c4]));
+
+        // Moving t5 to position 0 changes the top-4 cover order.
+        lib.move_track_in_playlist(pid, 6, 0).unwrap();
+        let covers_after = lib.playlist_cover_ids().unwrap();
+        assert_eq!(covers_after.get(&pid), Some(&vec![c5, c1, c2, c3]));
+    }
+
+    #[test]
+    fn custom_playlist_cover_survives_orphan_cleanup_until_cleared() {
+        let (lib, _path) = create_test_db();
+        let pid = lib.create_playlist("Custom").unwrap();
+        let cover = lib
+            .save_cover_art(&make_test_jpeg(&[12, 34, 56]), "/custom/cover.jpg", false)
+            .unwrap();
+        lib.set_playlist_cover(pid, Some(cover)).unwrap();
+
+        lib.delete_orphaned_albums_and_artists().unwrap();
+        assert!(
+            lib.get_cover_art(cover).unwrap().is_some(),
+            "playlist custom cover must not be deleted as an orphan"
+        );
+        assert_eq!(lib.playlists().unwrap()[0].cover_art_id, Some(cover));
+
+        lib.set_playlist_cover(pid, None).unwrap();
+        lib.delete_orphaned_albums_and_artists().unwrap();
+        assert!(
+            lib.get_cover_art(cover).unwrap().is_none(),
+            "cleared playlist cover should be cleaned up when no longer referenced"
+        );
+    }
+
+    #[test]
+    fn pinning_sorts_playlists_first_and_unpinning_restores_order() {
+        let (lib, _path) = create_test_db();
+        let p1 = lib.create_playlist("First").unwrap();
+        let p2 = lib.create_playlist("Second").unwrap();
+        let p3 = lib.create_playlist("Third").unwrap();
+        let group = lib.create_playlist_group("Favorites").unwrap();
+        lib.set_playlist_group(p3, Some(group.id)).unwrap();
+
+        lib.set_playlist_pinned(p3, true).unwrap();
+        lib.set_playlist_pinned(p2, true).unwrap();
+
+        let list = lib.playlists().unwrap();
+        let ids: Vec<i64> = list.iter().map(|p| p.id).collect();
+        assert_eq!(ids, vec![p3, p2, p1]);
+        assert!(list[0].pinned);
+        assert_eq!(list[0].group_id, Some(group.id));
+        assert!(list[1].pinned);
+        assert!(!list[2].pinned);
+
+        lib.set_playlist_pinned(p3, false).unwrap();
+        let ids_after: Vec<i64> = lib.playlists().unwrap().into_iter().map(|p| p.id).collect();
+        assert_eq!(ids_after, vec![p2, p1, p3]);
+    }
+
+    #[test]
+    fn playlist_group_crud_and_delete_sets_group_id_null() {
+        let (lib, _path) = create_test_db();
+        let g1 = lib.create_playlist_group("Chill").unwrap();
+        let g2 = lib.create_playlist_group("Workout").unwrap();
+        assert_eq!(lib.playlist_groups().unwrap(), vec![g1.clone(), g2.clone()]);
+
+        lib.rename_playlist_group(g1.id, "Evening Chill").unwrap();
+        assert_eq!(lib.playlist_groups().unwrap()[0].name, "Evening Chill");
+
+        let pid = lib.create_playlist("Late Night").unwrap();
+        lib.set_playlist_group(pid, Some(g1.id)).unwrap();
+        assert_eq!(lib.playlists().unwrap()[0].group_id, Some(g1.id));
+
+        lib.delete_playlist_group(g1.id).unwrap();
+        let remaining_groups = lib.playlist_groups().unwrap();
+        assert_eq!(remaining_groups.len(), 1);
+        assert_eq!(remaining_groups[0].id, g2.id);
+
+        let playlists = lib.playlists().unwrap();
+        assert_eq!(playlists.len(), 1);
+        assert_eq!(playlists[0].id, pid);
+        assert_eq!(playlists[0].group_id, None);
+    }
+
+    #[test]
+    fn remote_linking_and_replace_playlist_tracks_preserve_user_metadata() {
+        let (lib, _path) = create_test_db();
+        lib.reconcile_remote_sources(
+            "jellyfin",
+            &[RemoteSource {
+                uri: "u@http://jf".into(),
+                name: "JF".into(),
+            }],
+        )
+        .unwrap();
+        let source_id = lib
+            .sources()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.kind == "jellyfin")
+            .unwrap()
+            .id;
+
+        let t1 = seed_track(&lib, "One", "Alb", "Art");
+        let t2 = seed_track(&lib, "Two", "Alb", "Art");
+        let t3 = seed_track(&lib, "Three", "Alb", "Art");
+
+        let pid = lib.create_playlist("Custom Name").unwrap();
+        let cover = lib
+            .save_cover_art(&make_test_jpeg(&[99, 88, 77]), "/cov.jpg", false)
+            .unwrap();
+        let group = lib.create_playlist_group("Synced").unwrap();
+        lib.set_playlist_cover(pid, Some(cover)).unwrap();
+        lib.set_playlist_pinned(pid, true).unwrap();
+        lib.set_playlist_group(pid, Some(group.id)).unwrap();
+        lib.link_playlist_remote(pid, source_id, "remote-pl-1")
+            .unwrap();
+
+        let found = lib
+            .find_playlist_by_remote(source_id, "remote-pl-1")
+            .unwrap()
+            .expect("linked playlist should be found");
+        assert_eq!(found.id, pid);
+
+        lib.replace_playlist_tracks(pid, &[t2, t1, t2, t3], Some(1_700_000_000_000))
+            .unwrap();
+
+        let track_ids: Vec<i64> = lib
+            .tracks_for_playlist(pid)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(track_ids, vec![t2, t1, t3]);
+
+        let summary = lib
+            .find_playlist_by_remote(source_id, "remote-pl-1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(summary.name, "Custom Name");
+        assert_eq!(summary.cover_art_id, Some(cover));
+        assert!(summary.pinned);
+        assert_eq!(summary.group_id, Some(group.id));
+        assert_eq!(summary.source_id, Some(source_id));
+        assert_eq!(summary.remote_id.as_deref(), Some("remote-pl-1"));
+        assert_eq!(summary.remote_synced_at, Some(1_700_000_000_000));
     }
 }

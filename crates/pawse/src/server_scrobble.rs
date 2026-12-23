@@ -49,7 +49,7 @@ fn submit_error(error: RemoteError) -> SubmitError {
     match error {
         RemoteError::Auth => SubmitError::Auth("wrong username or password".into()),
         RemoteError::Unreachable(message) => SubmitError::Transient(message),
-        RemoteError::NotFound(_) => SubmitError::Unsupported,
+        RemoteError::NotFound(_) | RemoteError::Unsupported => SubmitError::Unsupported,
         error @ (RemoteError::NotSynced | RemoteError::Syncing) => {
             SubmitError::Transient(format!("{error:?}"))
         }
