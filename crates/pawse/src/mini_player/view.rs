@@ -7,7 +7,7 @@ use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, ClickEvent, Context, Div, Entity,
     FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent,
     ParentElement, Render, RenderImage, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, WindowControlArea, canvas, div, ease_out_quint, px, rems, svg,
+    Subscription, Task, Window, WindowControlArea, canvas, div, ease_out_quint, px, svg,
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{h_flex, v_flex};
@@ -42,7 +42,6 @@ const GAP: f32 = 12.;
 const ROW_GAP: f32 = 8.;
 const STRIP_RADIUS: f32 = 6.;
 const COVER_LAYOUT_MIN_H: f32 = 200.;
-const COMPACT_LYRICS_EXTRA: f32 = 80.;
 const TRANSPORT_W: f32 = 36. * 3. + 8. * 2.;
 const CONTROL_SIZE: f32 = 30.;
 const CONTROL_ICON: f32 = 20.;
@@ -522,41 +521,91 @@ impl MiniPlayer {
         )
     }
 
-    fn text_block(&self, lyric: Option<SharedString>, cx: &Context<Self>) -> Div {
+    fn text_block(
+        &self,
+        lyric: Option<SharedString>,
+        strip_metrics: Option<StripLyricsMetrics>,
+        cx: &Context<Self>,
+    ) -> Div {
         let (title, artists) = self
             .track
             .as_ref()
             .map(|t| (t.title.clone(), t.artists.clone()))
             .unwrap_or_default();
-        v_flex()
-            .w_full()
-            .min_w(px(0.))
-            .child(
-                div()
-                    .max_w_full()
-                    .truncate()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
+        let inline_headline = lyric.is_some() && strip_metrics.is_some_and(|m| m.inline_headline);
+        let muted_fg = Colors::muted_foreground(cx);
+
+        let block = if inline_headline {
+            v_flex().w_full().min_w(px(0.)).gap(px(2.)).child(
+                h_flex()
+                    .w_full()
+                    .min_w(px(0.))
+                    .gap_1()
+                    .items_baseline()
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .when(!artists.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child("·"),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink(1.)
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child(artists),
+                        )
+                    }),
             )
-            .child(
-                div()
-                    .max_w_full()
-                    .truncate()
-                    .text_xs()
-                    .text_color(Colors::muted_foreground(cx))
-                    .child(artists),
-            )
-            .children(lyric.map(|line| {
-                div()
-                    .max_w_full()
-                    .text_xs()
-                    .line_height(rems(1.))
-                    .max_h(rems(1.))
-                    .overflow_hidden()
-                    .text_color(Colors::primary(cx))
-                    .child(line)
-            }))
+        } else {
+            v_flex()
+                .w_full()
+                .min_w(px(0.))
+                .child(
+                    div()
+                        .max_w_full()
+                        .truncate()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .max_w_full()
+                        .truncate()
+                        .text_xs()
+                        .text_color(muted_fg)
+                        .child(artists),
+                )
+        };
+
+        let metrics = strip_metrics.unwrap_or_else(|| StripLyricsMetrics::compute(136.));
+        block.children(lyric.map(|line| {
+            let max_h = metrics.line_h_px * metrics.max_lines as f32;
+            div()
+                .max_w_full()
+                .pt(px(2.))
+                .text_size(px(metrics.font_px))
+                .font_weight(FontWeight::BOLD)
+                .line_height(px(metrics.line_h_px))
+                .max_h(px(max_h))
+                .overflow_hidden()
+                .when(metrics.max_lines == 1, |d| d.truncate())
+                .text_color(Colors::primary(cx))
+                .child(line)
+        }))
     }
 
     fn chrome(&self, cx: &mut Context<Self>) -> Div {
@@ -611,12 +660,12 @@ impl MiniPlayer {
         )
     }
 
-    fn strip_body(&self, w: f32, h: f32, rem: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn strip_body(&self, w: f32, h: f32, cx: &mut Context<Self>) -> AnyElement {
+        let strip_metrics = StripLyricsMetrics::compute(h);
         let lyric = self
             .lyrics_on
             .then(|| self.lyrics.read(cx).line())
-            .flatten()
-            .filter(|_| h >= PAD * 2. + rem * 3.25 + 36. + 16. + 8.);
+            .flatten();
         let like = self.like_button(cx);
         let toggles_w = (CONTROL_SIZE + ROW_GAP) * 2. + ROW_GAP;
         let controls_w = TRANSPORT_W
@@ -671,7 +720,7 @@ impl MiniPlayer {
                     .min_w(px(0.))
                     .h_full()
                     .justify_between()
-                    .child(self.text_block(lyric, cx))
+                    .child(self.text_block(lyric, Some(strip_metrics), cx))
                     .child(
                         v_flex()
                             .gap_1()
@@ -692,25 +741,18 @@ impl MiniPlayer {
             .into_any_element()
     }
 
-    fn cover_body(
-        &self,
-        w: f32,
-        h: f32,
-        rem: f32,
-        overlay: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn cover_body(&self, w: f32, h: f32, overlay: bool, cx: &mut Context<Self>) -> AnyElement {
         let side = w.min(h);
         let cyber_chrome = cyber::chrome(cx);
         let scrim =
             Colors::background(cx).opacity(if cyber_chrome.is_some() { 0.92 } else { SCRIM });
-        let compact = overlay && h < COVER_LAYOUT_MIN_H + COMPACT_LYRICS_EXTRA;
+        let metrics = CoverLyricsMetrics::compute(w, h, overlay);
         let around = self
             .lyrics_on
             .then(|| self.lyrics.read(cx).around())
             .flatten()
             .map(|around| {
-                if compact {
+                if !metrics.show_surrounding {
                     Around {
                         previous: None,
                         next: None,
@@ -729,7 +771,7 @@ impl MiniPlayer {
                 .pt(px(PAD))
                 .bg(scrim)
                 .when_some(cyber_chrome, |d, c| d.border_t_1().border_color(c.border))
-                .child(self.text_block(None, cx))
+                .child(self.text_block(None, None, cx))
                 .child(
                     h_flex()
                         .w_full()
@@ -780,7 +822,7 @@ impl MiniPlayer {
                     .right_0()
                     .bottom_0()
                     .items_center()
-                    .children(around.map(|around| lyric_block(around, rem, cx)))
+                    .children(around.map(|around| lyric_block(around, w, metrics, cx)))
                     .children(panel)
                     .child(guard(
                         div()
@@ -830,7 +872,6 @@ impl Render for MiniPlayer {
         let insets = gpui_component::window_paddings(window);
         let w = f32::from(viewport.width - insets.left - insets.right);
         let h = f32::from(viewport.height - insets.top - insets.bottom);
-        let rem = f32::from(window.rem_size());
         let cover_layout = h >= COVER_LAYOUT_MIN_H;
         self.want_full(cover_layout, cx);
         let pointer_in = cfg!(target_os = "macos") || window.is_window_hovered();
@@ -840,9 +881,9 @@ impl Render for MiniPlayer {
         let overlay = hovered || self.cover_volume.read(cx).is_expanded();
         let queue_shown = self.queue_open || self.queue_closing;
         let body = if cover_layout {
-            self.cover_body(w, h, rem, overlay, cx)
+            self.cover_body(w, h, overlay, cx)
         } else {
-            self.strip_body(w, h, rem, cx)
+            self.strip_body(w, h, cx)
         };
         let queue_layer = self.queue_layer(h, cx);
         let cyber_chrome = cyber::chrome(cx);
@@ -982,28 +1023,97 @@ fn chrome_button(
         .child(svg().path(icon).size(px(CHROME_ICON)).text_color(color))
 }
 
-fn lyric_block(around: Around, rem: f32, cx: &App) -> AnyElement {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct StripLyricsMetrics {
+    pub font_px: f32,
+    pub line_h_px: f32,
+    pub max_lines: usize,
+    pub inline_headline: bool,
+}
+
+impl StripLyricsMetrics {
+    pub(crate) fn compute(h: f32) -> Self {
+        let font_px = (h * 0.14).clamp(17., 22.).round();
+        let line_h_px = (font_px * 1.2).round();
+        Self {
+            font_px,
+            line_h_px,
+            max_lines: if h >= 172. { 2 } else { 1 },
+            inline_headline: h < 142.,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CoverLyricsMetrics {
+    pub active_font_px: f32,
+    pub active_line_h_px: f32,
+    pub active_max_lines: usize,
+    pub side_font_px: f32,
+    pub side_line_h_px: f32,
+    pub side_max_lines: usize,
+    pub show_surrounding: bool,
+    pub shift_px: f32,
+}
+
+impl CoverLyricsMetrics {
+    pub(crate) fn compute(w: f32, h: f32, overlay: bool) -> Self {
+        let active_font_px = (w.min(h) * 0.084).clamp(22., 32.).round();
+        let active_line_h_px = (active_font_px * 1.24).round();
+        let side_font_px = (active_font_px * 0.68).clamp(15., 21.).round();
+        let side_line_h_px = (side_font_px * 1.26).round();
+        let available_h = if overlay { h - 148. } else { h - 40. };
+        let show_surrounding = available_h >= active_line_h_px * 2.0 + side_line_h_px * 2.2 + 28.;
+        let active_max_lines = if available_h >= active_line_h_px * 2.0 + 16. {
+            2
+        } else {
+            1
+        };
+        let side_max_lines = if available_h >= active_line_h_px * 2.0 + side_line_h_px * 4.0 + 32. {
+            2
+        } else {
+            1
+        };
+        Self {
+            active_font_px,
+            active_line_h_px,
+            active_max_lines,
+            side_font_px,
+            side_line_h_px,
+            side_max_lines,
+            show_surrounding,
+            shift_px: (active_line_h_px * 0.85).round(),
+        }
+    }
+}
+
+fn lyric_block(around: Around, width: f32, metrics: CoverLyricsMetrics, cx: &App) -> AnyElement {
     let muted = Colors::muted_foreground(cx);
     let accent = Colors::primary(cx);
     let cyber_chrome = cyber::chrome(cx);
+    let side_max_h = metrics.side_line_h_px * metrics.side_max_lines as f32;
+    let active_max_h = metrics.active_line_h_px * metrics.active_max_lines as f32;
     let side_line = |text: Option<SharedString>| {
         div()
             .w_full()
-            .text_xs()
-            .line_height(rems(1.))
-            .max_h(rems(2.))
+            .text_size(px(metrics.side_font_px))
+            .font_weight(FontWeight::MEDIUM)
+            .line_height(px(metrics.side_line_h_px))
+            .max_h(px(side_max_h))
             .overflow_hidden()
             .text_color(muted)
             .children(text)
     };
-    let shift = rem * 1.25;
+    let shift = metrics.shift_px;
+    let box_w = (width - PAD * 2.).max(0.);
     div()
         .relative()
+        .w(px(box_w))
         .mx(px(PAD))
-        .mb(px(6.))
-        .px(px(10.))
-        .py(px(4.))
-        .when(cyber_chrome.is_none(), |d| d.rounded(px(8.)))
+        .mb(px(8.))
+        .px(px(14.))
+        .py(px(8.))
+        .when(cyber_chrome.is_none(), |d| d.rounded(px(10.)))
         .when_some(cyber_chrome, |d, c| {
             d.border_1().border_color(c.border).child(
                 div()
@@ -1011,30 +1121,35 @@ fn lyric_block(around: Around, rem: f32, cx: &App) -> AnyElement {
                     .top_0()
                     .bottom_0()
                     .left_0()
-                    .w(px(2.))
+                    .w(px(3.))
                     .bg(c.primary),
             )
         })
         .overflow_hidden()
-        .bg(Colors::background(cx).opacity(if cyber_chrome.is_some() { 0.92 } else { SCRIM }))
+        .bg(Colors::background(cx).opacity(if cyber_chrome.is_some() { 0.94 } else { 0.88 }))
         .child(
             v_flex()
                 .relative()
-                .gap(px(2.))
+                .w_full()
+                .gap(px(5.))
                 .text_center()
-                .child(side_line(around.previous))
+                .when(metrics.show_surrounding, |col| {
+                    col.child(side_line(around.previous))
+                })
                 .child(
                     div()
                         .w_full()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .line_height(rems(1.25))
-                        .max_h(rems(2.5))
+                        .text_size(px(metrics.active_font_px))
+                        .font_weight(FontWeight::BOLD)
+                        .line_height(px(metrics.active_line_h_px))
+                        .max_h(px(active_max_h))
                         .overflow_hidden()
                         .text_color(accent)
                         .children(around.current),
                 )
-                .child(side_line(around.next))
+                .when(metrics.show_surrounding, |col| {
+                    col.child(side_line(around.next))
+                })
                 .with_animation(
                     ("mini-lyrics", around.key),
                     Animation::new(LYRIC_SLIDE).with_easing(ease_out_quint()),
@@ -1046,4 +1161,46 @@ fn lyric_block(around: Around, rem: f32, cx: &App) -> AnyElement {
                 ),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cover_lyrics_metrics_are_large_and_adapt_to_overlay_room() {
+        // Large mini player without hover overlay: big bold active line + surrounding lines.
+        let large = CoverLyricsMetrics::compute(420., 420., false);
+        assert!(large.active_font_px >= 28.);
+        assert!(large.side_font_px >= 18.);
+        assert!(large.active_font_px > large.side_font_px);
+        assert!(large.show_surrounding);
+        assert_eq!(large.active_max_lines, 2);
+
+        // Compact cover layout with hover overlay open hides surrounding lines to prevent clipping.
+        let compact_hover = CoverLyricsMetrics::compute(360., 220., true);
+        assert!(compact_hover.active_font_px >= 22.);
+        assert!(!compact_hover.show_surrounding);
+
+        // Same compact cover height when unhovered has plenty of room for surrounding lines.
+        let compact_idle = CoverLyricsMetrics::compute(360., 220., false);
+        assert!(compact_idle.show_surrounding);
+    }
+
+    #[test]
+    fn strip_lyrics_metrics_scale_cleanly_without_clipping() {
+        let compact = StripLyricsMetrics::compute(120.);
+        assert!(compact.font_px >= 17.);
+        assert!(compact.inline_headline);
+        assert_eq!(compact.max_lines, 1);
+
+        let default_strip = StripLyricsMetrics::compute(136.);
+        assert!(default_strip.font_px >= 18.);
+        assert!(default_strip.inline_headline);
+
+        let tall_strip = StripLyricsMetrics::compute(180.);
+        assert!(tall_strip.font_px >= 20.);
+        assert!(!tall_strip.inline_headline);
+        assert_eq!(tall_strip.max_lines, 2);
+    }
 }

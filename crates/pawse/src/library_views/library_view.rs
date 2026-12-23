@@ -233,9 +233,14 @@ impl LibraryView {
         match self.stack.last()? {
             NavEntry::Root(LibraryRootTab::Albums) => Some(ViewMenuTab::Albums),
             NavEntry::Root(LibraryRootTab::Artists) => Some(ViewMenuTab::Artists),
-            NavEntry::Root(LibraryRootTab::Liked) | NavEntry::PlaylistTracks { .. } => {
-                Some(ViewMenuTab::Tracks)
-            }
+            NavEntry::PlaylistTracks {
+                playlist_id: None, ..
+            } => Some(ViewMenuTab::AllTracks),
+            NavEntry::Root(LibraryRootTab::Liked)
+            | NavEntry::PlaylistTracks {
+                playlist_id: Some(_),
+                ..
+            } => Some(ViewMenuTab::Tracks),
             NavEntry::GenreTracks { .. } => Some(ViewMenuTab::Genre),
             _ => None,
         }

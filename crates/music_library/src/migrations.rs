@@ -601,4 +601,10 @@ pub const MIGRATIONS: &[(i32, &str)] = &[
         );
         "#,
     ),
+    (
+        21,
+        r#"
+        ALTER TABLE playlists ADD COLUMN position INTEGER;
+        "#,
+    ),
 ];

@@ -13,10 +13,10 @@ use crate::album_artists::{AlbumTrackArtists, derive_album_artists};
 use crate::error::{LibraryError, Result};
 use crate::migrations::MIGRATIONS;
 use crate::models::{
-    AlbumSearchEntry, AlbumSummary, ArtistGrouping, ArtistInfoRow, ArtistSummary, ArtistTitles,
-    CoverArt, DeliveryOutcome, FilePlaylist, FilePlaylistChanges, GenreSort, GenreSummary,
-    LocalFolder, NewLove, NewPlay, NewTrack, PendingLove, PendingPlay, PlayStats, PlayTally,
-    PlaylistGroup, PlaylistSummary, RecentPlay, RemoteCover, RemoteSong, RemoteSource,
+    AlbumSearchEntry, AlbumSummary, AllTracksSort, ArtistGrouping, ArtistInfoRow, ArtistSummary,
+    ArtistTitles, CoverArt, DeliveryOutcome, FilePlaylist, FilePlaylistChanges, GenreSort,
+    GenreSummary, LocalFolder, NewLove, NewPlay, NewTrack, PendingLove, PendingPlay, PlayStats,
+    PlayTally, PlaylistGroup, PlaylistSummary, RecentPlay, RemoteCover, RemoteSong, RemoteSource,
     RemoteSyncReport, ScanTrack, ServerGain, SoundGenres, SourceSummary, StoredLoudness,
     StoredLyrics, StoredSpectrogram, Track, TrackAnalysis, TrackListing,
 };
@@ -76,6 +76,53 @@ fn display_ordered_tracks(conn: &Connection, where_clause: &str) -> Result<Vec<T
     let rows = stmt.query_map([], map_track_row)?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
         .map_err(LibraryError::Database)
+}
+
+fn all_tracks_order(sort: AllTracksSort, desc: bool) -> String {
+    let dir = if desc { "DESC" } else { "ASC" };
+    let artist_expr = "COALESCE(\
+        (SELECT COALESCE(NULLIF(a.sort_name, ''), a.name) \
+         FROM track_artists ta JOIN artists a ON a.id = ta.artist_id \
+         WHERE ta.track_id = t.id ORDER BY ta.position, ta.rowid LIMIT 1), \
+        NULLIF(art.sort_name, ''), art.name)";
+    let year_expr = "COALESCE(NULLIF(t.year, 0), NULLIF(al.year, 0))";
+    match sort {
+        AllTracksSort::Artist => format!(
+            "({artist_expr}) IS NULL OR ({artist_expr}) = '' ASC, \
+             ({artist_expr}) COLLATE NOCASE {dir}, \
+             COALESCE(al.year, 0) ASC, al.title COLLATE NOCASE ASC, \
+             t.disc_number ASC, t.track_number IS NULL ASC, t.track_number ASC, \
+             t.title COLLATE NOCASE ASC, t.id ASC"
+        ),
+        AllTracksSort::Title => format!(
+            "t.title = '' ASC, t.title COLLATE NOCASE {dir}, \
+             ({artist_expr}) IS NULL OR ({artist_expr}) = '' ASC, \
+             ({artist_expr}) COLLATE NOCASE ASC, \
+             al.title COLLATE NOCASE ASC, t.id ASC"
+        ),
+        AllTracksSort::Album => format!(
+            "al.title IS NULL OR al.title = '' ASC, al.title COLLATE NOCASE {dir}, \
+             t.disc_number ASC, t.track_number IS NULL ASC, t.track_number ASC, \
+             t.title COLLATE NOCASE ASC, t.id ASC"
+        ),
+        AllTracksSort::Year => format!(
+            "({year_expr}) IS NULL ASC, ({year_expr}) {dir}, \
+             ({artist_expr}) IS NULL OR ({artist_expr}) = '' ASC, \
+             ({artist_expr}) COLLATE NOCASE ASC, \
+             al.title COLLATE NOCASE ASC, t.disc_number ASC, \
+             t.track_number IS NULL ASC, t.track_number ASC, \
+             t.title COLLATE NOCASE ASC, t.id ASC"
+        ),
+        AllTracksSort::Duration => format!(
+            "t.duration_ms IS NULL ASC, t.duration_ms {dir}, \
+             t.title COLLATE NOCASE ASC, t.id ASC"
+        ),
+        AllTracksSort::DateAdded => format!("m.created_at {dir}, t.id {dir}"),
+        AllTracksSort::TrackNumber => format!(
+            "t.track_number IS NULL ASC, t.disc_number {dir}, t.track_number {dir}, \
+             al.title COLLATE NOCASE ASC, t.title COLLATE NOCASE ASC, t.id ASC"
+        ),
+    }
 }
 
 fn genre_track_order(sort: GenreSort, desc: bool) -> String {
@@ -236,9 +283,10 @@ fn map_playlist_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlaylistSum
         pinned: pinned_at.is_some(),
         pinned_at,
         group_id: row.get(7)?,
-        source_id: row.get(8)?,
-        remote_id: row.get(9)?,
-        remote_synced_at: row.get(10)?,
+        position: row.get(8)?,
+        source_id: row.get(9)?,
+        remote_id: row.get(10)?,
+        remote_synced_at: row.get(11)?,
     })
 }
 
@@ -2883,6 +2931,23 @@ impl LibraryRepository for SqliteLibrary {
         display_ordered_tracks(&conn, "")
     }
 
+    fn all_tracks_sorted(&self, sort: AllTracksSort, desc: bool) -> Result<Vec<Track>> {
+        let conn = self.conn.lock().unwrap();
+        let order = all_tracks_order(sort, desc);
+        let sql = format!(
+            "SELECT {TRACK_COLUMNS_T} FROM tracks t \
+             JOIN media_items m ON m.id = t.id \
+             LEFT JOIN albums al ON al.id = t.album_id \
+             LEFT JOIN album_artists aa ON aa.album_id = al.id AND aa.position = 0 \
+             LEFT JOIN artists art ON art.id = aa.artist_id \
+             ORDER BY {order}",
+        );
+        let mut stmt = conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map([], map_track_row)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(LibraryError::Database)
+    }
+
     fn track_count(&self) -> Result<i64> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare_cached("SELECT COUNT(*) FROM tracks")?;
@@ -3034,6 +3099,7 @@ impl LibraryRepository for SqliteLibrary {
                 p.cover_art_id,
                 p.pinned_at,
                 p.group_id,
+                p.position,
                 p.source_id,
                 p.remote_id,
                 p.remote_synced_at
@@ -3044,7 +3110,9 @@ impl LibraryRepository for SqliteLibrary {
             HAVING p.file_path IS NULL OR COUNT(pt.track_id) > 0
             ORDER BY
                 p.pinned_at IS NULL,
-                p.pinned_at ASC,
+                CASE WHEN p.pinned_at IS NOT NULL THEN p.pinned_at END ASC,
+                p.position IS NULL,
+                p.position ASC,
                 p.file_path IS NOT NULL,
                 CASE WHEN p.file_path IS NULL THEN p.created_at END,
                 CASE WHEN p.file_path IS NULL THEN p.id END,
@@ -3172,9 +3240,176 @@ impl LibraryRepository for SqliteLibrary {
     fn set_playlist_group(&self, playlist_id: i64, group_id: Option<i64>) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "UPDATE playlists SET group_id = ?2 WHERE id = ?1 AND id != ?3",
+            "UPDATE playlists SET group_id = ?2, position = NULL WHERE id = ?1 AND id != ?3",
             rusqlite::params![playlist_id, group_id, self.liked_playlist_id],
         )?;
+        Ok(())
+    }
+
+    fn move_playlist(
+        &self,
+        playlist_id: i64,
+        pinned: bool,
+        target_group_id: Option<i64>,
+        anchor_playlist_id: Option<i64>,
+        insert_after: bool,
+    ) -> Result<()> {
+        if playlist_id == self.liked_playlist_id || anchor_playlist_id == Some(playlist_id) {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+
+        if pinned {
+            let mut rows: Vec<(i64, i64)> = {
+                let mut stmt = tx.prepare(
+                    "SELECT id, pinned_at FROM playlists \
+                     WHERE id != ?1 AND pinned_at IS NOT NULL \
+                     ORDER BY pinned_at ASC, id ASC",
+                )?;
+                let mapped = stmt.query_map([self.liked_playlist_id], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+                })?;
+                mapped.collect::<std::result::Result<Vec<_>, _>>()?
+            };
+            let Some(from_ix) = rows.iter().position(|(id, _)| *id == playlist_id) else {
+                tx.commit()?;
+                return Ok(());
+            };
+            let base = rows
+                .iter()
+                .map(|(_, ts)| *ts)
+                .min()
+                .unwrap_or_else(unix_now_ms)
+                .max(1);
+            let moved = rows.remove(from_ix);
+            let insert_ix = match anchor_playlist_id
+                .and_then(|aid| rows.iter().position(|(id, _)| *id == aid))
+            {
+                Some(ix) => {
+                    if insert_after {
+                        ix + 1
+                    } else {
+                        ix
+                    }
+                }
+                None => {
+                    if insert_after {
+                        rows.len()
+                    } else {
+                        0
+                    }
+                }
+            };
+            rows.insert(insert_ix.min(rows.len()), moved);
+            let mut update = tx.prepare("UPDATE playlists SET pinned_at = ?2 WHERE id = ?1")?;
+            for (ix, (id, _)) in rows.iter().enumerate() {
+                update.execute(rusqlite::params![id, base.saturating_add(ix as i64)])?;
+            }
+            drop(update);
+            tx.commit()?;
+            return Ok(());
+        }
+
+        // Verify target group exists when moving into a group.
+        let group_ids: Vec<i64> = {
+            let mut stmt = tx.prepare("SELECT id FROM playlist_groups ORDER BY position, id")?;
+            let mapped = stmt.query_map([], |row| row.get(0))?;
+            mapped.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        if let Some(gid) = target_group_id
+            && !group_ids.contains(&gid)
+        {
+            tx.commit()?;
+            return Ok(());
+        }
+
+        let all_unpinned: Vec<(i64, Option<i64>)> = {
+            let mut stmt = tx.prepare(
+                "SELECT p.id, p.group_id FROM playlists p \
+                 WHERE p.id != ?1 AND p.pinned_at IS NULL \
+                 ORDER BY \
+                     p.position IS NULL, \
+                     p.position ASC, \
+                     p.file_path IS NOT NULL, \
+                     CASE WHEN p.file_path IS NULL THEN p.created_at END, \
+                     CASE WHEN p.file_path IS NULL THEN p.id END, \
+                     p.name COLLATE NOCASE, \
+                     p.file_path, \
+                     p.id",
+            )?;
+            let mapped = stmt.query_map([self.liked_playlist_id], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?))
+            })?;
+            mapped.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+
+        if !all_unpinned.iter().any(|(id, _)| *id == playlist_id) {
+            tx.commit()?;
+            return Ok(());
+        }
+
+        let known_groups: HashSet<i64> = group_ids.iter().copied().collect();
+        let mut group_buckets: HashMap<i64, Vec<i64>> =
+            group_ids.iter().map(|&gid| (gid, Vec::new())).collect();
+        let mut ungrouped: Vec<i64> = Vec::new();
+
+        for (id, gid) in all_unpinned {
+            if id == playlist_id {
+                continue;
+            }
+            if let Some(gid) = gid.filter(|g| known_groups.contains(g)) {
+                if let Some(bucket) = group_buckets.get_mut(&gid) {
+                    bucket.push(id);
+                }
+            } else {
+                ungrouped.push(id);
+            }
+        }
+
+        let target_bucket: &mut Vec<i64> = match target_group_id {
+            Some(gid) => group_buckets.entry(gid).or_default(),
+            None => &mut ungrouped,
+        };
+        let insert_ix = match anchor_playlist_id
+            .and_then(|aid| target_bucket.iter().position(|&id| id == aid))
+        {
+            Some(ix) => {
+                if insert_after {
+                    ix + 1
+                } else {
+                    ix
+                }
+            }
+            None => {
+                if insert_after {
+                    target_bucket.len()
+                } else {
+                    0
+                }
+            }
+        };
+        target_bucket.insert(insert_ix.min(target_bucket.len()), playlist_id);
+
+        tx.execute(
+            "UPDATE playlists SET group_id = ?2 WHERE id = ?1",
+            rusqlite::params![playlist_id, target_group_id],
+        )?;
+
+        let mut ordered: Vec<i64> = Vec::new();
+        for gid in &group_ids {
+            if let Some(bucket) = group_buckets.remove(gid) {
+                ordered.extend(bucket);
+            }
+        }
+        ordered.extend(ungrouped);
+
+        let mut update = tx.prepare("UPDATE playlists SET position = ?2 WHERE id = ?1")?;
+        for (pos, id) in ordered.iter().enumerate() {
+            update.execute(rusqlite::params![id, pos as i64])?;
+        }
+        drop(update);
+        tx.commit()?;
         Ok(())
     }
 
@@ -3195,6 +3430,7 @@ impl LibraryRepository for SqliteLibrary {
                 p.cover_art_id,
                 p.pinned_at,
                 p.group_id,
+                p.position,
                 p.source_id,
                 p.remote_id,
                 p.remote_synced_at
