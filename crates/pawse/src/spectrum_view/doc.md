@@ -19,9 +19,10 @@ screen (`main_view.rs`, `pawse/src/doc.md`, "Main view").
   `shared` (the feed of the newest main window, a weak global); `placement` (overlay on
   the cover, block in the stack or strip along the view's bottom, each with its gap and
   height range) and the layout constants the cover view uses.
-- `paint.rs` — the styles drawn with paths, quads and shaped lines; label formatting;
-  `fold_bars` / `bar_range` / `monstercat_filter`, which the backdrop reuses.
-- `backdrop.rs` — `SpectrumBackdrop`, the soft spectrum behind the whole window:
+- `look::spectrum_paint` — the styles drawn with paths, quads and lines of text; label
+  formatting; `fold_bars` / `bar_range` / `monstercat_filter`, which the backdrop reuses.
+  `look::wavetrain` — the 3D ones. `paint.rs` — the gpui window behind their `Canvas`.
+- `backdrop.rs` (its shapes in `look::backdrop`) — `SpectrumBackdrop`, the soft spectrum behind the whole window:
   `shape` (Rise, Mirror, Radial per style), `glows` (bars to soft boxes), `Fade`
   (its show / hide envelope). Pure parts unit-tested.
 - `mini.rs` — `MiniSpectrumOverlay` and `MiniSlot`, a crisp small copy for page headers

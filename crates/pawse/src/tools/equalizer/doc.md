@@ -66,7 +66,7 @@ page (`tools/doc.md`), the bit-perfect reason (`audio_output/src/doc.md`).
   previous selection. Typing selects the best match. Up / Down move the selection from the search
   field: they are caught in the capture phase, because the single-line input swallows
   them.
-- Search is `crate::fuzzy` over model names, best first (equal scores keep the name
+- Search is `app_core::fuzzy` over model names, best first (equal scores keep the name
   order). It runs on the background executor; each keystroke bumps a generation and only
   the newest result is applied, so typing never waits for matching. "No headphones
   match" waits for that result instead of flashing for a stale empty one.

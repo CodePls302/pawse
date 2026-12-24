@@ -5153,6 +5153,7 @@ dependencies = [
  "app_core",
  "i18n",
  "image",
+ "serde_json",
  "spectrum",
 ]
 
@@ -10045,6 +10046,7 @@ dependencies = [
  "gpui-pre",
  "i18n",
  "log",
+ "look",
  "rust-embed",
 ]
 

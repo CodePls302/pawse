@@ -3142,7 +3142,7 @@ mod tests {
         use gpui_component::theme::ThemeSet;
         use ui_components::cyber::{NIGHT_CITY_NAME, TRAUMA_TEAM_NAME};
 
-        let raw = include_str!("../../ui_resources/themes/cyberpunk2077.json");
+        let raw = include_str!("../../look/themes/cyberpunk2077.json");
         let theme_set: ThemeSet = serde_json::from_str(raw).expect("valid ThemeSet");
         assert_eq!(theme_set.themes.len(), 2);
         assert!(
@@ -3246,7 +3246,7 @@ mod tests {
         };
 
         // 1. Vintage Paper (warm aged-paper light theme)
-        let vp_raw = include_str!("../../ui_resources/themes/vintage-paper.json");
+        let vp_raw = include_str!("../../look/themes/vintage-paper.json");
         let vp_set: ThemeSet = serde_json::from_str(vp_raw).expect("valid Vintage Paper ThemeSet");
         assert_eq!(vp_set.themes.len(), 1);
         assert_eq!(vp_set.themes[0].name.as_ref(), "Vintage Paper");
@@ -3269,7 +3269,7 @@ mod tests {
         );
 
         // 2. Monochrome Noir (strictly achromatic black-and-white dark theme)
-        let mn_raw = include_str!("../../ui_resources/themes/monochrome-noir.json");
+        let mn_raw = include_str!("../../look/themes/monochrome-noir.json");
         let mn_set: ThemeSet =
             serde_json::from_str(mn_raw).expect("valid Monochrome Noir ThemeSet");
         assert_eq!(mn_set.themes.len(), 1);

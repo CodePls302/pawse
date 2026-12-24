@@ -861,9 +861,39 @@ pub fn strings() -> &'static Strings {
     active().strings()
 }
 
+/// The active language's text for `field` or `table.field`, the table being named after its
+/// module: `play`, `tools.timer_start`. `None` for a name that does not exist.
+///
+/// Only tables a phone has a use for are listed, since each one listed is linked in.
+pub fn text(name: &str) -> Option<&'static str> {
+    match name.split_once('.') {
+        None => strings().get(name),
+        Some(("crossfade", field)) => crossfade_strings().get(field),
+        Some(("equalizer", field)) => equalizer_strings().get(field),
+        Some(("import", field)) => playlist_import_strings().get(field),
+        Some(("normalization", field)) => normalization_strings().get(field),
+        Some(("playlist", field)) => playlist_features_strings().get(field),
+        Some(("spectrum", field)) => spectrum_strings().get(field),
+        Some(("tools", field)) => tools_strings().get(field),
+        Some(("track", field)) => track_menu_strings().get(field),
+        Some(("track_spectrum", field)) => track_spectrum_strings().get(field),
+        Some(("view", field)) => view_menu_strings().get(field),
+        Some(_) => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_by_name() {
+        assert_eq!(text("play"), Some("Play"));
+        assert_eq!(text("tools.tools_timer"), Some("Sleep timer"));
+        assert_eq!(text("plural"), None);
+        assert_eq!(text("tools.play"), None);
+        assert_eq!(text("nothing.play"), None);
+    }
 
     #[test]
     fn twenty_languages() {

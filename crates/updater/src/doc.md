@@ -7,7 +7,7 @@ OS and arch, stages it, applies it on the user's click or, on Windows, at quit. 
 
 Not here: the Settings switch, the app-menu item and the header update button (`pawse`:
 `settings_view.rs`, `app_menu.rs`, `main_view/header.rs`, each gated on `is_supported()`);
-toast strings (`ui_resources/src/doc.md`, read at toast time — this crate's only use of it).
+toast strings (`i18n/src/doc.md`, read at toast time — this crate's only use of it).
 
 ## Files
 

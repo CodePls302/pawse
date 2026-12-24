@@ -22,7 +22,7 @@ App shell:
 - `keyboard_shortcuts.rs` — key bindings. `app_menu.rs` — localized application menu.
   `localization.rs` — saved language to `tr()`. `pickers.rs` — theme and language
   dropdowns. `theme_colors.rs` — `Colors`, the theme lookups views use.
-- `fuzzy.rs` — the fuzzy filter (nucleo) with a minimum score per typed character; the
+- `app_core::fuzzy` — the fuzzy filter (nucleo) with a minimum score per typed character; the
   library views' search and the equalizer's headphone search.
 - `frame_grid.rs` — the shared tick grid for frame loops (`FASTEST` 120 fps, `FAST` 60,
   `SLOW` 30, `SLOWEST` for reduce motion; each is every other tick of the one before, so
@@ -44,7 +44,7 @@ Playback and now playing:
   (`Rc<Track>`).
 - `playback_status.rs` — `PlaybackStatus`: current track id, phase, duration.
 - `crossfade.rs` — whether the next track is mixed into the end of the current one
-  (`next_to_arm`, `continues_album`), `Arming` (what the local engine holds), and the
+  (`next_to_arm`, `continues_album`, both in `app_core`), `Arming` (what the local engine holds), and the
   engine-event glue. `crossfade_settings.rs` — its group in Settings → General.
 - `queue_view.rs` — the queue panel (rows from `track_list`, plus "Next in queue" /
   "Next from: …" separators while a user-queued block is pending); the mini player hosts
@@ -52,8 +52,8 @@ Playback and now playing:
   line in a short window, a locate button while the current track is out of view,
   `mini_player/doc.md`). `panel_header.rs` — the
   header row of the side panels. `playlist_popup.rs` — the add-to-playlist popup.
-- `lyrics_view.rs` — lyrics panel. `lyrics_fill.rs` — its pure half: rows, active row,
-  fill geometry, the full-screen edge fade. `lyrics_wave.rs` — the autoscroll wave:
+- `lyrics_view.rs` — lyrics panel. `app_core::lyric_rows` — its pure half: rows, active row, fill times.
+  `lyrics_fill.rs` — fill geometry, the full-screen edge fade. `app_core::lyrics_wave` — the autoscroll wave:
   per-row spring offsets. Blurred rows are `lyrics_blur/`.
 - `now_playing.rs` — footer's left block. `footer.rs` — footer layout and toggles.
   `track_progress_slider.rs` — progress slider, labels, keyboard seek.
@@ -77,7 +77,7 @@ Library and sources:
   dialog) and the source/sync entry points.
 - `remote_sync.rs` — one server's sync (listing, covers), star and playlist import;
   `copy_into_playlists`, shared with the file import.
-- `playlist_files.rs` — playlist files: the file import, the folder playlist sync and the
+- `app_core::playlist_files` — playlist files: the file import, the folder playlist sync and the
   entry-to-item resolution both use.
 - `subsonic_settings.rs`, `jellyfin_settings.rs`, `dlna_settings.rs`,
   `torrent_settings.rs` — each kind's connect/add flow and group.
@@ -284,8 +284,8 @@ Integrations:
 
 ## Localization (`localization.rs`)
 
-- The tables and the active-language atomic live in `ui_resources`; the dependency stays
-  one-way, `pawse -> ui_resources`. `tr()` is an atomic load and a match, safe inside
+- The tables and the active-language atomic live in the `i18n` crate, re-exported by `ui_resources`; the
+  dependency stays one-way, `pawse -> i18n`. `tr()` is an atomic load and a match, safe inside
   `render`. The saved choice (`System` via the OS locale, `Named(code)` via
   `Lang::from_code`, English if unknown) is resolved only at sync points, never per
   render: `sync_active_lang` at startup, `notify_lang_changed` after a user change

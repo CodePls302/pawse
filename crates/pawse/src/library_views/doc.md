@@ -24,7 +24,7 @@ trigger (`main_view/doc.md`).
 - `cover_grid.rs` — what Albums and Artists share: the item list (`LibraryItem`,
   `list_layout` / `grid_layout`), grid geometry, the docked section header,
   `width_probe`, `GridCovers` (lazy large covers).
-- `view_order.rs` — order and sections for Albums and Artists (pure). The web remote's
+- `app_core::view_order` — order and sections for Albums and Artists (pure). The web remote's
   `/api/albums` and `/api/artists` sort with it too (`library_service.rs`); the remote
   keeps its own sort choice per browser and never touches the desktop's.
 - `view_menu.rs` — the view-options popover. `menu_surface`, `MenuColors`,
@@ -97,7 +97,7 @@ trigger (`main_view/doc.md`).
 - Every track row is wrapped in `track_list::track_context_menu` (right click). The row
   hands it its track, its heart state, its place (`MenuPlace`) and its own click as Play;
   album pages pass `album_page`, artist pages `page_artist`, an own playlist `Playlist`.
-- Search: the trimmed query is fuzzy-matched (`crate::fuzzy`) against haystacks built at
+- Search: the trimmed query is fuzzy-matched (`app_core::fuzzy`) against haystacks built at
   load, best first; the list scrolls to the top.
 
 ## Albums and Artists tabs

@@ -14,7 +14,7 @@ peeks (`stops_at_track_end`, the stop is not used up) so no crossfade runs into 
 
 - `mod.rs` — `SleepTimer`: armed state, precomputed badge / status texts, the tick task,
   fade-out, automatic arming.
-- `schedule.rs` — the pure parts, with their tests: `window_opened_on`, labels, fade window,
+- `app_core::sleep_schedule` — the pure parts, with their tests: `window_opened_on`, labels, fade window,
   gain curve, `settled_fade`, tick spacing.
 - `controls.rs` — `SleepTimerControls`: the window-bound editor states (time fields, duration
   inputs, fade slider). `MainView` creates one and hands it to the Settings pages and to
