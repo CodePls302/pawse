@@ -4,6 +4,7 @@
 pub mod ai_prompt;
 pub mod covers;
 pub mod crossfade;
+pub mod eq_profiles;
 pub mod fuzzy;
 pub mod lyric_rows;
 pub mod lyrics_wave;

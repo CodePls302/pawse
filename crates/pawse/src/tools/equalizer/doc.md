@@ -16,7 +16,7 @@ page (`tools/doc.md`), the bit-perfect reason (`audio_output/src/doc.md`).
   state, the dropdown's label and state), the switch, the toolbar and the profile menu
   (profiles, Save as…, import / export, folder, delete), the save-as and delete dialogs,
   `import` / `export`, `page`.
-- `profiles.rs` — the profile files: `folder`, `list`, `read`, `write`, `delete`,
+- `profiles.rs` and `app_core::eq_profiles` — the profile files: `folder`, `list`, `read`, `write`, `delete`,
   `clean_name`, `same_name` / `contains`, `normalized`.
 - `graph.rs` — the axes (20 Hz–20 kHz log, ±15 dB), `curve`, `Plot`: grid and curve
   painting, the cached curve path; used by the editor and the dialog's preview.

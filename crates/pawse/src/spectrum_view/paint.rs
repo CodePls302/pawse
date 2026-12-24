@@ -7,7 +7,7 @@ use gpui::{
 use look::canvas::{Canvas, Face, Fill, Path, Point};
 pub use look::spectrum_paint::{
     COVER_RADIUS, Frame, Palette, bar_range, db_value, draw, fold_bars_into, hover_index,
-    monstercat_filter, plot_width, point_step, readout_text, shows_readout, uses_peaks,
+    monstercat_filter, readout_text, shows_readout, uses_peaks,
 };
 
 use crate::cover_skin::color::{ours, theirs};
