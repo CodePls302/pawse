@@ -967,6 +967,13 @@ impl Library {
                 }
             }
             View::Liked => summary.title = strings().tab_liked.to_string(),
+            View::Genre(key) => {
+                let genre = self
+                    .rows(&View::Genres)?
+                    .into_iter()
+                    .find(|row| row.key == *key);
+                summary.title = genre.map(|row| row.title).unwrap_or_default();
+            }
             _ => {}
         }
         if matches!(view, View::Playlist(_) | View::Liked | View::Genre(_)) {

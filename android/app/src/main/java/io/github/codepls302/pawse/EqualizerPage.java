@@ -33,6 +33,7 @@ final class EqualizerPage extends Page {
     private final TextView preamp, profile;
     private final LinearLayout editor;
     private final List<JSONObject> bands;
+    private TextView chosenNumbers;
     private int chosen = -1;
     private int asked;
 
@@ -85,6 +86,7 @@ final class EqualizerPage extends Page {
     private void changed(boolean several) {
         settings.set("equalizer", "bands", new JSONArray(bands));
         if (several) fillEditor();
+        else if (chosen >= 0 && chosenNumbers != null) chosenNumbers.setText(describe(bands.get(chosen)));
         curve.invalidate();
         ask();
     }
@@ -131,7 +133,9 @@ final class EqualizerPage extends Page {
             LinearLayout row = ui.row();
             row.setMinimumHeight(ui.px(46));
             row.addView(ui.text(kind(band), 15, i == chosen ? Theme.ACCENT : Theme.TEXT, i == chosen), ui.rest());
-            row.addView(ui.text(describe(band), 13, Theme.MUTED, false));
+            TextView numbers = ui.text(describe(band), 13, Theme.MUTED, false);
+            if (i == chosen) chosenNumbers = numbers;
+            row.addView(numbers);
             row.addView(ui.icon(R.drawable.close, tr("equalizer.remove_band"), Theme.MUTED, v -> {
                 bands.remove(at);
                 chosen = -1;
