@@ -649,7 +649,8 @@ public final class MainActivity extends Activity {
         miniPlay = ui.icon(R.drawable.play, tr("play"), Theme.ACCENT, v -> player.toggle());
         View next = ui.icon(R.drawable.next, tr("next"), Theme.TEXT, v -> player.skip(true));
         LinearLayout row = ui.row();
-        row.setPadding(ui.px(12), 0, ui.px(6), 0);
+        row.setPadding(ui.px(12), ui.px(4), ui.px(6), ui.px(4));
+        row.setMinimumHeight(ui.px(62));
         LinearLayout.LayoutParams square = ui.size(ui.px(44), ui.px(44));
         square.rightMargin = ui.px(12);
         row.addView(miniCover, square);
@@ -660,7 +661,7 @@ public final class MainActivity extends Activity {
         miniProgress.setPivotX(0);
         LinearLayout mini = Ui.colored(ui.column(), Theme.BAR);
         mini.addView(miniProgress, ui.size(Ui.MATCH, ui.px(2)));
-        mini.addView(row, ui.size(Ui.MATCH, ui.px(62)));
+        mini.addView(row, ui.size(Ui.MATCH, Ui.WRAP));
         mini.setContentDescription(tr("settings_now_playing"));
         mini.setOnClickListener(v -> open(new NowPlayingPage(this)));
         mini.setVisibility(View.GONE);

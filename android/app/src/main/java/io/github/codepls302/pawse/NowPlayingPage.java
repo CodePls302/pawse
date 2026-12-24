@@ -54,6 +54,8 @@ final class NowPlayingPage extends Page {
         spectrum = new SpectrumView(app, app.motion);
         spectrum.setOnClickListener(v -> setCoverView(!coverView));
         spectrum.setOnLongClickListener(v -> {
+            // There a finger that stays is reading a frequency; the menu is in the bar as well.
+            if (Theme.spectrum.optBoolean("readout")) return false;
             app.menus.spectrum();
             return true;
         });

@@ -6,6 +6,7 @@ import android.graphics.Canvas;
 import android.os.Build;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 
 /** The big spectrum, in any of the desktop's styles. */
 final class SpectrumView extends View implements Motion.Dancer {
@@ -53,8 +54,11 @@ final class SpectrumView extends View implements Motion.Dancer {
     @SuppressLint("ClickableViewAccessibility") // A tap is still a click.
     @Override
     public boolean onTouchEvent(MotionEvent event) {
-        super.onTouchEvent(event);
-        if (!Theme.spectrum.optBoolean("readout")) return true;
+        if (!Theme.spectrum.optBoolean("readout")) return super.onTouchEvent(event);
+        // A finger that stayed or moved was measuring, not tapping.
+        boolean measured = event.getEventTime() - event.getDownTime() > ViewConfiguration.getTapTimeout() * 2L;
+        if (measured) setPressed(false);
+        else super.onTouchEvent(event);
         boolean down = event.getAction() != MotionEvent.ACTION_UP && event.getAction() != MotionEvent.ACTION_CANCEL;
         touch = down ? event.getX() : -1;
         if (event.getAction() == MotionEvent.ACTION_DOWN) getParent().requestDisallowInterceptTouchEvent(true);
