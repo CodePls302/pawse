@@ -21,7 +21,6 @@ use crate::track_list::{
 use nucleo_matcher::{Config, Matcher};
 use ui_components::cover_thumb::cover_thumb;
 
-use crate::fuzzy::fuzzy_sorted;
 use crate::library_service::LibraryEvent;
 use crate::library_views::track_row::{
     CoverTrackRow, TITLE_MIN_WIDTH, TITLE_SHARE, TrackListPrefs, TrackNames, build_haystacks,
@@ -30,6 +29,7 @@ use crate::library_views::track_row::{
 use crate::localization::{LangChanged, tr};
 use crate::services::Services;
 use crate::settings_store::SettingsStore;
+use app_core::fuzzy::fuzzy_sorted;
 
 const TOP_PADDING: f32 = 12.;
 const TRACK_ROW_HEIGHT: f32 = 44.;

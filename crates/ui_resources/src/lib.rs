@@ -3,5 +3,6 @@
 //! See `doc.md`.
 
 pub mod assets;
-pub mod i18n;
 pub mod themes;
+
+pub use i18n;

@@ -9,8 +9,8 @@ use music_indexer::ingest::{clean_artist_names, disc_number, settle_derived_rows
 use music_library::{ArtistGrouping, LibraryRepository, NewTrack, SqliteLibrary};
 
 use crate::library_views::view_order::{self, AlbumKey, ArtistKey};
-use crate::playlist_files::FilesOutcome;
 use crate::settings_store::{AlbumsSort, ArtistsSort};
+use app_core::playlist_files::FilesOutcome;
 
 /// The album-level fields of a tag edit, applied to every track of one album.
 /// Kept separate from [`tag_writer::TrackTagEdits`] because these describe a
@@ -1690,7 +1690,7 @@ impl LibraryService {
                     .playlist_imports
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                crate::playlist_files::import_files(&*repo, &paths)
+                app_core::playlist_files::import_files(&*repo, &paths)
             };
             let outcome = match outcome {
                 Ok((outcome, touched)) => {
@@ -1739,7 +1739,7 @@ impl LibraryService {
             let Some(walk) = state.playlist_walk.lock().unwrap().clone() else {
                 return;
             };
-            crate::playlist_files::sync_folder(repo, &walk.files, &walk.offline, full)
+            app_core::playlist_files::sync_folder(repo, &walk.files, &walk.offline, full)
         } else {
             repo.clear_file_playlists()
                 .map(|listing| music_library::FilePlaylistChanges {
@@ -1909,8 +1909,10 @@ impl LibraryService {
                         .folder_sync
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    match crate::playlist_files::refresh_single_file(&*repo, Path::new(&file_path))
-                    {
+                    match app_core::playlist_files::refresh_single_file(
+                        &*repo,
+                        Path::new(&file_path),
+                    ) {
                         Ok(changes) => {
                             if changes.listing {
                                 let _ = event_tx.send(LibraryEvent::PlaylistsChanged);

@@ -1,0 +1,27 @@
+[package]
+name = "app_core"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "Logic the desktop and the Android app share, free of any UI toolkit"
+
+[dependencies]
+equalizer = { path = "../equalizer" }
+i18n = { path = "../i18n" }
+lyrics = { path = "../lyrics", default-features = false }
+music_indexer = { path = "../music_indexer" }
+music_library = { path = "../music_library" }
+playlist_file = { path = "../playlist_file" }
+log = { workspace = true }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+nucleo-matcher = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+rstest = "0.26"
+tempfile = "3"
+
+[lints]
+workspace = true

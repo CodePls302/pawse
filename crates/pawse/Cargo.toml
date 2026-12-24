@@ -17,6 +17,8 @@ default = ["self-update"]
 self-update = ["updater/self-update"]
 
 [dependencies]
+app_core = { path = "../app_core" }
+look = { path = "../look" }
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component.workspace = true

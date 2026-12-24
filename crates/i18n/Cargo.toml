@@ -1,0 +1,13 @@
+[package]
+name = "i18n"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "The translations of every UI string, for the desktop and the Android app"
+
+[dependencies]
+# gpui's own string type, on its own: `gpui::SharedString` is a re-export of it.
+gpui_shared_string = { package = "gpui-pre-shared-string", version = "=0.3.12" }
+
+[lints]
+workspace = true

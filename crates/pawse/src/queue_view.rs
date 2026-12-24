@@ -83,7 +83,7 @@ struct QueueRowParams {
 impl QueueRowParams {
     fn from_cx(list_room: Option<f32>, cx: &mut Context<QueueView>) -> Self {
         let settings = cx.global::<SettingsStore>();
-        let rem = f32::from(settings.font_scale().px());
+        let rem = settings.font_scale().px();
         let artist_row_h = rem * 3.0 + 1.;
         let show_queue_artist = settings.show_queue_artist()
             && list_room.is_none_or(|room| room >= artist_row_h * MINI_ARTIST_ROWS);

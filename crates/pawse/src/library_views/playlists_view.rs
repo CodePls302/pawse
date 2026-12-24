@@ -26,7 +26,6 @@ use ui_components::tooltip::NativeTooltip;
 use ui_resources::i18n::{playlist_features_strings, playlist_import_strings};
 
 use crate::cover_art_cache::CoverArtCache;
-use crate::fuzzy::fuzzy_sorted;
 use crate::library_service::{LibraryEvent, LibraryService};
 use crate::library_views::playlist_appearance_dialog::open_playlist_appearance_dialog;
 use crate::library_views::playlist_context_menu::{
@@ -49,6 +48,7 @@ use crate::spectrum_view::playlist_waveform::{
 };
 use crate::theme_colors::Colors;
 use crate::track_list::LIKE_ROW_GROUP;
+use app_core::fuzzy::fuzzy_sorted;
 
 #[derive(Clone, Debug)]
 pub struct PlaylistSelectedEvent {

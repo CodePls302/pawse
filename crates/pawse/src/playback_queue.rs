@@ -4,35 +4,7 @@ use std::rc::Rc;
 use music_library::Track;
 use rand::seq::SliceRandom;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum RepeatMode {
-    #[default]
-    Off,
-    All,
-    One,
-    StopAfterTrack,
-}
-
-/// Where the current queue came from. Used by the UI to decide whether
-/// per-track "remove from playlist" controls should be visible.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum QueueSource {
-    #[default]
-    Unknown,
-    Playlist(i64),
-    AllTracks,
-}
-
-impl RepeatMode {
-    pub fn cycle(self) -> Self {
-        match self {
-            Self::Off => Self::All,
-            Self::All => Self::One,
-            Self::One => Self::StopAfterTrack,
-            Self::StopAfterTrack => Self::Off,
-        }
-    }
-}
+pub use app_core::queue::{QueueSource, RepeatMode};
 
 pub struct PlaybackQueue {
     tracks: Vec<Rc<Track>>,

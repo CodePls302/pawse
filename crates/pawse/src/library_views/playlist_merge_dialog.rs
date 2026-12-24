@@ -25,14 +25,14 @@ use ui_resources::i18n::playlist_features_strings;
 use crate::library_service::LibraryService;
 use crate::library_views::playlist_hero::fmt_total;
 use crate::localization::tr;
-use crate::playlist_merge::{
+use crate::services::Services;
+use crate::theme_colors::Colors;
+use crate::track_list::fmt_duration;
+use app_core::playlist_merge::{
     LosslessFilter, MergeEvaluation, MergeFacets, MergeFilter, MergeOrder, MergeSetMode,
     MergeTrackMeta, TrackOrigin, compute_facets, evaluate_merge, extract_format,
     parse_duration_secs, parse_year, source_kind_label, suggested_merge_name,
 };
-use crate::services::Services;
-use crate::theme_colors::Colors;
-use crate::track_list::fmt_duration;
 
 const DIALOG_WIDTH: f32 = 880.;
 const BODY_HEIGHT: f32 = 430.;

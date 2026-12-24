@@ -255,6 +255,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "app_core"
+version = "1.0.0"
+dependencies = [
+ "chrono",
+ "equalizer",
+ "i18n",
+ "image",
+ "log",
+ "lyrics",
+ "music_indexer",
+ "music_library",
+ "nucleo-matcher",
+ "playlist_file",
+ "rstest",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "arbitrary"
 version = "1.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3950,6 +3970,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "i18n"
+version = "1.0.0"
+dependencies = [
+ "gpui-pre-shared-string",
+]
+
+[[package]]
 name = "iana-time-zone"
 version = "0.1.65"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5117,6 +5144,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "look"
+version = "1.0.0"
+dependencies = [
+ "app_core",
+ "i18n",
+ "image",
+ "spectrum",
 ]
 
 [[package]]
@@ -6561,6 +6598,7 @@ name = "pawse"
 version = "1.0.0"
 dependencies = [
  "anyhow",
+ "app_core",
  "artist_info",
  "audio_common",
  "audio_decoder",
@@ -6586,6 +6624,7 @@ dependencies = [
  "interprocess",
  "jellyfin",
  "log",
+ "look",
  "loudness",
  "lyrics",
  "media_integration",
@@ -10004,6 +10043,7 @@ dependencies = [
  "dirs 6.0.0",
  "gpui-component",
  "gpui-pre",
+ "i18n",
  "log",
  "rust-embed",
 ]

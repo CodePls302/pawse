@@ -17,7 +17,6 @@ use crate::theme_colors::Colors;
 use nucleo_matcher::{Config, Matcher};
 use ui_components::cover_thumb::cover_thumb;
 
-use crate::fuzzy::fuzzy_sorted;
 use crate::library_service::{LibraryAccess, LibraryEvent};
 use crate::library_views::albums_grid::{self, TileParams, TileSubtitle};
 use crate::library_views::cover_grid::{
@@ -28,6 +27,7 @@ use crate::localization::{LangChanged, tr};
 use crate::services::Services;
 use crate::settings_store::{AlbumsArtistDisplay, AlbumsSort, LibraryLayout, SettingsStore};
 use crate::similar_tracks::genres;
+use app_core::fuzzy::fuzzy_sorted;
 
 #[derive(Clone, Debug)]
 pub struct AlbumSelectedEvent {
@@ -210,7 +210,7 @@ impl AlbumsView {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (prefs, rem_size) = {
             let settings = cx.global::<SettingsStore>();
-            (AlbumsPrefs::read(cx), f32::from(settings.font_scale().px()))
+            (AlbumsPrefs::read(cx), settings.font_scale().px())
         };
         let services = cx.global::<Services>();
         let library_event_bus = services.library_event_bus.clone();
@@ -254,7 +254,7 @@ impl AlbumsView {
         let settings_observer = cx.observe_global::<SettingsStore>(|this, cx| {
             let (prefs, rem_size) = {
                 let settings = cx.global::<SettingsStore>();
-                (AlbumsPrefs::read(cx), f32::from(settings.font_scale().px()))
+                (AlbumsPrefs::read(cx), settings.font_scale().px())
             };
             let old = this.prefs;
             let rem_changed = this.rem_size != rem_size;

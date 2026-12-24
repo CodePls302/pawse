@@ -1,9 +1,7 @@
-mod folder;
-mod plan;
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use app_core::covers::{folder, plan};
 use cover_search::{Candidate, Finder, Source};
 use gpui::{
     AnyElement, App, AppContext, Axis, Entity, InteractiveElement, IntoElement, ParentElement,

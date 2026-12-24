@@ -1,5 +1,4 @@
 pub mod controls;
-mod schedule;
 pub mod settings;
 
 use std::sync::atomic::Ordering;
@@ -15,7 +14,7 @@ use crate::localization::LangChanged;
 use crate::services::Services;
 use crate::settings_store::SettingsStore;
 
-pub use schedule::clock_label;
+pub use app_core::sleep_schedule::{self as schedule, clock_label};
 
 const RESTORE_DELAY: Duration = Duration::from_secs(2);
 pub const EXTEND_MIN: u32 = 5;

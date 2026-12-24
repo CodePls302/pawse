@@ -1,3 +1,4 @@
+use app_core::lyrics_wave::{self, Wave};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -17,7 +18,6 @@ use crate::library_service::{LibraryEvent, LyricsAccess};
 use crate::localization::tr;
 use crate::lyrics_blur::{self, BlurStyle, LyricsBlur};
 use crate::lyrics_fill::{self, EdgeFade, FillPlan, LineFont, LineShape};
-use crate::lyrics_wave::{self, Wave};
 use crate::panel_header::{
     panel_header, panel_header_actions, panel_header_button, panel_header_segment,
     panel_header_segments,
@@ -939,7 +939,7 @@ impl LyricsView {
         let (from, to) = self
             .scroll_anim
             .map_or((offset, offset), |anim| (-anim.from, -anim.to));
-        let margin = view * lyrics_blur::NEAR + self.wave.reach();
+        let margin = view * lyrics_blur::NEAR + px(self.wave.reach());
         let top = offset.min(from).min(to) - margin;
         let bottom = offset.max(from).max(to) + view + margin;
         let mut built: Option<Range<usize>> = None;
@@ -982,7 +982,7 @@ impl LyricsView {
         }
         let em = self.font.map_or(px(0.), |font| font.size);
         if cx.global::<SettingsStore>().lyrics_wave()
-            && lyrics_wave::fits(from - to, em)
+            && lyrics_wave::fits(f32::from(from - to), f32::from(em))
             && !cx.reduce_motion()
         {
             let mut offset = self.scroll_handle.offset();
@@ -990,7 +990,8 @@ impl LyricsView {
             self.scroll_handle.set_offset(offset);
             self.scroll_anim = None;
             self._scroll_task = None;
-            self.wave.push(from, to, Instant::now());
+            self.wave
+                .push(f32::from(from), f32::from(to), Instant::now());
             return;
         }
         self.scroll_seq = self.scroll_seq.wrapping_add(1);
@@ -1266,8 +1267,8 @@ impl Render for LyricsView {
             let list_bounds = scroll_handle.bounds();
             let wave = self.wave.frame(
                 now,
-                list_bounds.top() + list_bounds.size.height * CENTER_BIAS,
-                font.size,
+                f32::from(list_bounds.top() + list_bounds.size.height * CENTER_BIAS),
+                f32::from(font.size),
             );
             let scroll_y = scroll_handle.offset().y;
             let fade = self
@@ -1276,7 +1277,7 @@ impl Render for LyricsView {
                 .then(|| {
                     let shift_at = |edge: Pixels| {
                         wave.as_ref()
-                            .map_or(px(0.), |wave| wave.offset(edge - scroll_y))
+                            .map_or(px(0.), |wave| px(wave.offset(f32::from(edge - scroll_y))))
                     };
                     EdgeFade::new(
                         list_bounds,
@@ -1336,7 +1337,7 @@ impl Render for LyricsView {
                         .then(|| scroll_handle.bounds_for_item(ix))
                         .flatten();
                     let shift = match (&wave, item) {
-                        (Some(wave), Some(item)) => wave.offset(item.top()),
+                        (Some(wave), Some(item)) => px(wave.offset(f32::from(item.top()))),
                         _ => px(0.),
                     };
                     let alpha = match (fade, item) {

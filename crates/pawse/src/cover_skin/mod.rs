@@ -1,5 +1,4 @@
 pub mod color;
-mod palette;
 mod scheme;
 
 use std::time::{Duration, Instant};
@@ -12,7 +11,7 @@ use crate::playback_status::StatusChanged;
 use crate::services::Services;
 use crate::settings_store::{SettingsStore, ThemeChoice, apply_theme};
 use color::to_oklch;
-use palette::palette_from_thumbnail;
+use look::palette::palette_from_image;
 use scheme::{LIGHT_COVER, MIN_TINT_STRENGTH, Tint, anchors, matches, mix, relit, tinted};
 
 const FADE: Duration = Duration::from_millis(320);
@@ -253,7 +252,7 @@ impl CoverSkin {
 
         let palette = cx
             .background_executor()
-            .spawn(async move { palette_from_thumbnail(&thumbnail) });
+            .spawn(async move { palette_from_image(thumbnail.bytes()) });
         self._task = Some(cx.spawn(async move |this, cx| {
             let palette = palette.await;
             let _ = this.update(cx, |this, cx| {

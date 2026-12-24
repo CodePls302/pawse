@@ -4,19 +4,16 @@ pub(crate) mod paint;
 pub mod playlist_waveform;
 pub mod quick_menu;
 pub mod settings;
-pub mod wavetrain;
-
-use std::sync::Arc;
+pub use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use audio_engine::EngineEvent;
 use audio_output::SignalTap;
 use gpui::{
-    App, AppContext, Bounds, Context, DispatchPhase, Entity, EntityId, Font, Global,
-    InteractiveElement, IntoElement, MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window,
-    canvas, div,
+    App, AppContext, Bounds, Context, DispatchPhase, Entity, EntityId, Global, InteractiveElement,
+    IntoElement, MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, canvas, div,
 };
 use gpui_component::ActiveTheme;
 use spectrum::{Analyzer, Settings, ZONES};
@@ -74,17 +71,19 @@ fn palette(color: SpectrumColor, cx: &App) -> Palette {
             .map_or_else(|| Colors::primary(cx), |c| gpui::rgb(c).into()),
     };
     let cyber_chrome = cyber::chrome(cx);
-    Palette {
+    paint::Colors {
         accent,
         fg: Colors::foreground(cx),
         muted: Colors::muted_foreground(cx),
         signal: cyber_chrome.map_or(accent, |c| c.signal),
         yellow: cyber_chrome.map_or(accent, |c| c.yellow),
         yellow_ink: cyber_chrome.map_or(Colors::background(cx), |c| c.yellow_ink),
-        is_dark: cx.theme().mode.is_dark(),
-        rainbow: color == SpectrumColor::Rainbow,
-        themed: color == SpectrumColor::Theme,
     }
+    .palette(
+        cx.theme().mode.is_dark(),
+        color == SpectrumColor::Rainbow,
+        color == SpectrumColor::Theme,
+    )
 }
 
 pub struct Block {
@@ -194,7 +193,7 @@ fn release_seconds(style: SpectrumStyle) -> f32 {
 
 pub struct SpectrumView {
     analyzer: Analyzer,
-    wavetrain: wavetrain::WavetrainHistory,
+    wavetrain: look::wavetrain::WavetrainHistory,
     style: SpectrumStyle,
     color: SpectrumColor,
     gain: SpectrumGain,
@@ -266,7 +265,7 @@ impl SpectrumView {
             cx.observe_global::<CastState>(|this: &mut Self, cx| this.wake_from_sleep(cx));
         let mut view = Self {
             analyzer: Analyzer::new(),
-            wavetrain: wavetrain::WavetrainHistory::default(),
+            wavetrain: look::wavetrain::WavetrainHistory::default(),
             style: SpectrumStyle::default(),
             color: SpectrumColor::default(),
             gain: SpectrumGain::default(),
@@ -430,11 +429,7 @@ impl SpectrumView {
         cx: &mut App,
     ) {
         let ui_font = window.text_style().font();
-        let mono_font = Font {
-            family: cx.theme().mono_font_family.clone(),
-            ..ui_font.clone()
-        };
-        let name_font = paint::semibold(&ui_font);
+        let fonts = paint::Fonts::new(ui_font, cx.theme().mono_font_family.clone());
         let frame = Frame {
             analyzer: &self.analyzer,
             wavetrain: &self.wavetrain,
@@ -448,11 +443,12 @@ impl SpectrumView {
             readout: None,
             zone_text: &self.zone_text,
             legend: &self.legend,
-            ui_font: &ui_font,
-            name_font: &name_font,
-            mono_font: &mono_font,
         };
-        paint::draw(&frame, bounds, window, cx);
+        paint::draw(
+            &frame,
+            paint::bounds(bounds),
+            &mut paint::Surface::new(window, cx, &fonts),
+        );
     }
 
     /// Paint the inline moving waveform for the currently playing playlist row.
@@ -815,11 +811,7 @@ impl Render for SpectrumView {
         let sweep_phase = (self.sweep_epoch.elapsed().as_secs_f32() / 2.6).fract();
         let gain_db = self.gain.db();
         let ui_font = window.text_style().font();
-        let mono_font = Font {
-            family: cx.theme().mono_font_family.clone(),
-            ..ui_font.clone()
-        };
-        let name_font = paint::semibold(&ui_font);
+        let fonts = paint::Fonts::new(ui_font, cx.theme().mono_font_family.clone());
         let measure = cx.entity();
         let entity = cx.entity();
         let left = cx.entity();
@@ -865,11 +857,12 @@ impl Render for SpectrumView {
                                 readout: this.readout.as_ref().map(|(i, text)| (*i, text)),
                                 zone_text: &this.zone_text,
                                 legend: &this.legend,
-                                ui_font: &ui_font,
-                                name_font: &name_font,
-                                mono_font: &mono_font,
                             };
-                            paint::draw(&frame, bounds, window, cx);
+                            paint::draw(
+                                &frame,
+                                paint::bounds(bounds),
+                                &mut paint::Surface::new(window, cx, &fonts),
+                            );
                         });
                     },
                 )

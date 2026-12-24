@@ -26,7 +26,6 @@ use crate::track_list::{
 use nucleo_matcher::{Config, Matcher};
 use ui_components::cover_thumb::cover_thumb;
 
-use crate::fuzzy::fuzzy_sorted;
 use crate::library_service::{LibraryEvent, LibraryService};
 use crate::library_views::playlist_appearance_dialog::open_playlist_appearance_dialog;
 use crate::library_views::playlist_hero::{self, Hero, HeroColors};
@@ -40,6 +39,7 @@ use crate::playlist_appearance::describe_overrides;
 use crate::services::Services;
 use crate::settings_store::SettingsStore;
 use crate::spectrum_view::mini::{self, MiniSlot};
+use app_core::fuzzy::fuzzy_sorted;
 
 const TOP_PADDING: f32 = 12.;
 const COLUMN_HEADER_HEIGHT: f32 = 30.;
