@@ -228,8 +228,8 @@ final class Ui {
             if (view instanceof Switch toggle) {
                 int[][] states = {{android.R.attr.state_checked}, {}};
                 toggle.setThumbTintList(new ColorStateList(states, new int[] {accent, muted}));
-                toggle.setTrackTintList(new ColorStateList(states,
-                        new int[] {Theme.faded(accent, 110), Theme.color(Theme.LINE)}));
+                // The track is see-through by itself.
+                toggle.setTrackTintList(new ColorStateList(states, new int[] {accent, muted}));
             }
         } else {
             view.setBackgroundColor(Theme.color(role));

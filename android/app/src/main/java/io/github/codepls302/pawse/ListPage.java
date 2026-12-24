@@ -31,6 +31,7 @@ final class ListPage extends Page {
     private final DragLayer layer;
     private final LinearLayout header;
     private final TextView empty;
+    private TextView about;
     private final long[] state = new long[Player.STATE];
     private String query = "", filter = "";
     private volatile int newest;
@@ -81,7 +82,7 @@ final class ListPage extends Page {
         view = layer;
         if (kind == Native.PLAYLISTS) addFilter();
         if (kind == Native.COVERLESS) {
-            TextView about = ui.prose(tr("android.covers_intro"), 14, Theme.MUTED);
+            about = ui.prose(tr("android.covers_intro"), 14, Theme.MUTED);
             about.setPadding(ui.px(20), ui.px(4), ui.px(20), ui.px(12));
             header.addView(about);
         }
@@ -294,6 +295,7 @@ final class ListPage extends Page {
             adapter.show((long) loaded[0], count, (int[]) loaded[2]);
             if (hasHeader()) fillHeader();
             empty.setText(count == 0 ? emptyText() : "");
+            if (about != null) about.setVisibility(count == 0 ? View.GONE : View.VISIBLE);
             if (kind == QUEUE && !placed) showCurrent();
             placed = true;
         });

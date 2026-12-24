@@ -97,7 +97,8 @@ final class NowPlayingPage extends Page {
             }
         });
         times = ui.row(elapsed, new View(app), length);
-        times.getChildAt(1).setLayoutParams(ui.rest());
+        // Its own height would be all there is.
+        times.getChildAt(1).setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1));
         times.setPadding(ui.px(8), 0, ui.px(8), ui.px(6));
 
         shuffle = ui.icon(R.drawable.shuffle, tr("shuffle"), Theme.MUTED,

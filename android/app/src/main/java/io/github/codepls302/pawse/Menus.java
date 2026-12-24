@@ -99,15 +99,20 @@ final class Menus {
         if (row.kind != Row.PLAYLIST && settings.on("playlists_enabled")) {
             sheet.item(R.drawable.playlist_add, tr("add_to_playlist"), () -> player.load(() -> {
                 long list = Native.list(row.inside(), row.id, row.key);
-                List<Long> ids = new ArrayList<>();
-                for (int i = 0; i < Native.count(list); i++) {
-                    Row one = Row.at(list, i);
-                    if (one.kind == Row.TRACK) ids.add(one.id);
-                }
+                List<Long> ids = tracks(list);
                 Native.close(list);
                 return ids;
             }, this::addToPlaylist));
         }
+    }
+
+    private static List<Long> tracks(long list) {
+        List<Long> ids = new ArrayList<>();
+        for (int i = 0; i < Native.count(list); i++) {
+            Row row = Row.at(list, i);
+            if (row.kind == Row.TRACK) ids.add(row.id);
+        }
+        return ids;
     }
 
     private void album(Sheet sheet, long album) {
@@ -120,6 +125,10 @@ final class Menus {
         if (page.kind == Native.ALBUM) {
             sheet.item(R.drawable.next, tr("android.play_next"), () -> enqueue(page.handle(), -1, true));
             sheet.item(R.drawable.queue, tr("add_to_queue"), () -> enqueue(page.handle(), -1, false));
+            if (settings.on("playlists_enabled")) {
+                sheet.item(R.drawable.playlist_add, tr("add_to_playlist"),
+                        () -> player.load(() -> tracks(page.handle()), this::addToPlaylist));
+            }
             album(sheet, page.id);
         } else {
             player.load(() -> Row.parse(rowOf(page.id)), row -> {

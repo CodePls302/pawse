@@ -63,6 +63,6 @@ final class SpectrumForm {
         choice("frame_rate", tr("spectrum.frame_rate"), tr("spectrum.frame_rate_desc"),
                 new String[] {"high_refresh", "smooth", "efficient"}, new String[] {"120", "60", "30"});
         form.section(tr("spectrum.backdrop"));
-        toggle("backdrop", tr("spectrum.backdrop"), tr("android.backdrop_desc"));
+        toggle("backdrop", tr("spectrum.backdrop"), tr("spectrum.backdrop_desc"));
     }
 }

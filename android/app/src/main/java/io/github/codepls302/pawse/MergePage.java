@@ -28,7 +28,7 @@ final class MergePage extends Page {
     private final android.widget.BaseAdapter rows;
     private long list;
     private int size, newest;
-    private boolean named, closed;
+    private boolean named, closed, open;
 
     MergePage(MainActivity app, Row a, Row b) {
         super(app);
@@ -137,7 +137,12 @@ final class MergePage extends Page {
         line("A: " + a.title, "B: " + b.title, null);
         options("set_mode", tr("android.which_tracks"));
         options("order", tr("android.order"));
-        options("lossless", tr("track.format"));
+        line(tr("playlist.merge_filters_heading"), open ? "−" : "+", () -> {
+            open = !open;
+            fillFilters();
+        });
+        if (!open) return;
+        options("lossless", "Lossless");
         for (String[] facet : FACETS) facet(facet[0], tr(facet[1]));
         flag("liked_only", tr("liked_tracks"));
         flag("available_only", tr("android.available_only"));
@@ -184,12 +189,14 @@ final class MergePage extends Page {
 
     /** Several may be ticked; none means all. */
     private void facet(String key, String label) {
-        List<String> all = Json.texts(preview.optJSONArray(key)), now = Json.texts(filter.optJSONArray(key));
-        if (all.size() < 2) return;
+        JSONArray all = preview.optJSONArray(key);
+        List<String> now = Json.texts(filter.optJSONArray(key));
+        if (all.length() < 2) return;
         line(label, now.isEmpty() ? tr("android.all") : String.join(", ", now), () -> {
             Sheet sheet = new Sheet(app, label);
-            for (String one : all) {
-                sheet.pick(one, now.contains(one), () -> {
+            for (int i = 0; i < all.length(); i++) {
+                String one = all.optJSONArray(i).optString(0);
+                sheet.pick(one + "  ·  " + all.optJSONArray(i).optInt(1), now.contains(one), () -> {
                     List<String> next = new ArrayList<>(now);
                     if (!next.remove(one)) next.add(one);
                     set(key, new JSONArray(next));
