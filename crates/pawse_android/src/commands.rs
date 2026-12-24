@@ -327,6 +327,20 @@ fn lyrics(app: &App, args: &Args) -> Answer {
                 }),
         );
     }
+    // A words file that came, changed or went since the scan: the audio file beside it did not
+    // change, so no scan looks there again.
+    if !listed.track.is_cue {
+        variants.retain(|variant| variant.source != lyrics_source::LRC);
+        variants.extend(
+            music_indexer::metadata::read_sidecar_lrc(listed.track.path.as_ref()).map(|text| {
+                music_library::StoredLyrics {
+                    source: lyrics_source::LRC.to_string(),
+                    text,
+                    not_found: false,
+                }
+            }),
+        );
+    }
     let choices = lyrics_source::choices(&variants, false);
     let wanted = args.maybe_text("source");
     let Some(chosen) = choices
@@ -1285,13 +1299,6 @@ mod tests {
         let phone = Phone::new("commands-lyrics", &["one.wav"]);
         let words = "[00:01.00]<00:01.00>𝄞é <00:02.00>zwei\n[00:05.00]Ende";
         std::fs::write(phone.root.join("one.lrc"), words).unwrap();
-        phone
-            .app
-            .library
-            .repo()
-            .invalidate_scan_fingerprint()
-            .unwrap();
-        phone.scan(&["one.wav"]);
         let lyrics = phone.done("lyrics", json!({"track": phone.ids()[0]}));
         assert_eq!(
             (&lyrics["source"], &lyrics["synced"]),

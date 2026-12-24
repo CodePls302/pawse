@@ -259,7 +259,7 @@ fn read_metadata_inner(path: &Path, cache: Option<&CoverCache>) -> anyhow::Resul
     })
 }
 
-pub(crate) fn read_sidecar_lrc(audio_path: &Path) -> Option<String> {
+pub fn read_sidecar_lrc(audio_path: &Path) -> Option<String> {
     let lrc_path = audio_path.with_extension("lrc");
     let bytes = std::fs::read(&lrc_path).ok()?;
     let text = match String::from_utf8(bytes) {

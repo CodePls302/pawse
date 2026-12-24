@@ -398,7 +398,12 @@ final class Player {
 
     private long head() {
         AudioTrack track = output;
-        return track == null ? 0 : wraps + (track.getPlaybackHeadPosition() & 0xffffffffL);
+        if (track == null) return 0;
+        try {
+            return wraps + (track.getPlaybackHeadPosition() & 0xffffffffL);
+        } catch (IllegalStateException released) {
+            return 0; // By the worker, while the main thread was asking.
+        }
     }
 
     /** The head is a 32-bit count, which a long day of hi-res music overflows. */
@@ -483,9 +488,9 @@ final class Player {
     }
 
     private void closeOutput() {
-        if (output == null) return;
-        output.release();
+        AudioTrack last = output;
         output = null;
+        if (last != null) last.release();
     }
 
     private void fill() {
