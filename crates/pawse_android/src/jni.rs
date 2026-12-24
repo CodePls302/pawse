@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use app_core::queue::QueueSource;
+use app_core::settings::NowPlayingDetails;
 use jni::errors::{Error, LogErrorAndDefault};
 use jni::objects::{JByteArray, JByteBuffer, JClass, JFloatArray, JIntArray, JLongArray, JString};
 use jni::sys::{jboolean, jfloat, jint, jlong};
@@ -74,7 +75,7 @@ fn view_of(code: jint, argument: jlong, text: String) -> View {
         0 => View::Tracks,
         1 => View::Albums,
         2 => View::Artists,
-        3 => View::Playlists,
+        3 => View::Playlists(text),
         4 => View::Album(argument),
         5 => View::Artist(argument),
         6 => View::Playlist(argument),
@@ -83,7 +84,8 @@ fn view_of(code: jint, argument: jlong, text: String) -> View {
         9 => View::Genres,
         10 => View::Genre(text),
         11 => View::OwnPlaylists,
-        _ => View::Coverless,
+        12 => View::Coverless,
+        _ => View::EveryPlaylist,
     }
 }
 
@@ -348,6 +350,26 @@ pub extern "system" fn count<'local>(
     list: jlong,
 ) -> jint {
     with(env, |_, app| Ok(app.library.list(list).len() as jint))
+}
+
+/// Where in a list the section headings are: a grid breaks its lines there.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn headings<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    list: jlong,
+) -> JIntArray<'local> {
+    with(env, |env, app| {
+        let list = app.library.list(list);
+        let headings: Vec<jint> = (0..)
+            .zip(list.iter())
+            .filter(|(_, row)| row.kind == Kind::Header)
+            .map(|(at, _)| at)
+            .collect();
+        let out = env.new_int_array(headings.len())?;
+        out.set_region(env, 0, &headings)?;
+        Ok(out)
+    })
 }
 
 #[jni_mangle("io.github.codepls302.pawse.Native")]
@@ -639,7 +661,8 @@ pub extern "system" fn track<'local>(
     })
 }
 
-/// What is playing, technically: `96 kHz · 24-bit`.
+/// The line below the artist: what is playing technically, as in `96 kHz · 24-bit`, or what
+/// the listener wants to see there instead.
 #[jni_mangle("io.github.codepls302.pawse.Native")]
 pub extern "system" fn format<'local>(
     env: EnvUnowned<'local>,
@@ -647,11 +670,17 @@ pub extern "system" fn format<'local>(
     at: jlong,
 ) -> JString<'local> {
     with(env, |env, app| {
-        let line = app
-            .player
-            .now(head(at))
-            .map(|now| now.format.to_string())
-            .unwrap_or_default();
+        let now = app.player.now(head(at));
+        let line = now.and_then(|now| match app.settings.with(|s| s.now_playing_details) {
+            NowPlayingDetails::Specs => Some(now.format.to_string()),
+            NowPlayingDetails::Album => Some(app.library.find(now.entry.track)?.album),
+            NowPlayingDetails::Year => {
+                let year = app.library.find(now.entry.track)?.track.year?;
+                Some(year.to_string())
+            }
+            NowPlayingDetails::Hidden => None,
+        });
+        let line = line.unwrap_or_default();
         JString::from_str(env, line)
     })
 }

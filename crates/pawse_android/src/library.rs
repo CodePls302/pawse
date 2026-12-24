@@ -55,7 +55,10 @@ pub enum View {
     Albums,
     Artists,
     Genres,
-    Playlists,
+    /// With what the listener filters them by.
+    Playlists(String),
+    /// All of them, without their groups.
+    EveryPlaylist,
     /// The playlists a track can be added to.
     OwnPlaylists,
     Album(i64),
@@ -442,7 +445,16 @@ impl Library {
                     })
                     .collect())
             }
-            View::Playlists => self.playlists(&settings),
+            View::Playlists(filter) if filter.trim().is_empty() => self.playlists(&settings),
+            View::Playlists(filter) => {
+                let all = self.rows(&View::EveryPlaylist)?;
+                Ok(pick(filter.trim(), all, |row| row.title.clone()))
+            }
+            View::EveryPlaylist => {
+                let covers = self.repo.playlist_cover_ids()?;
+                let all = self.repo.playlists()?;
+                Ok(all.iter().map(|p| playlist_row(p, &covers)).collect())
+            }
             View::OwnPlaylists => {
                 let covers = self.repo.playlist_cover_ids()?;
                 Ok(self
@@ -489,14 +501,10 @@ impl Library {
                 self.track_rows(shown(tracks, false), Look::of(&settings))
             }
             View::Playlist(id) => {
-                let tracks = self.repo.tracks_for_playlist(*id)?;
-                let tracks = shown(tracks, settings.playlists_show_unavailable);
-                self.track_rows(tracks, Look::of(&settings))
+                self.ordered_rows(self.repo.tracks_for_playlist(*id)?, &settings)
             }
             View::Liked => {
-                let tracks = self.repo.liked_tracks()?;
-                let tracks = shown(tracks, settings.playlists_show_unavailable);
-                self.track_rows(tracks, Look::of(&settings))
+                self.ordered_rows(self.repo.liked_tracks()?, &settings)
             }
             View::Search(query) => self.search(query, &settings),
             View::Coverless => Ok(self
@@ -530,6 +538,18 @@ impl Library {
     fn track_rows(&self, tracks: Vec<Track>, look: Look) -> Result<Vec<Row>> {
         let tracks = self.listed(tracks, look.album)?;
         Ok(tracks.iter().map(|track| look.row(track, false)).collect())
+    }
+
+    /// Rows the listener can move: each knows its place, also when others are hidden.
+    fn ordered_rows(&self, tracks: Vec<Track>, settings: &Preferences) -> Result<Vec<Row>> {
+        let keep = |track: &Track| track.available || settings.playlists_show_unavailable;
+        let places: Vec<usize> = (0..tracks.len()).filter(|&at| keep(&tracks[at])).collect();
+        let tracks = shown(tracks, settings.playlists_show_unavailable);
+        let mut rows = self.track_rows(tracks, Look::of(settings))?;
+        for (row, place) in rows.iter_mut().zip(places) {
+            row.key = place.to_string();
+        }
+        Ok(rows)
     }
 
     fn album_tracks(&self, tracks: Vec<Track>, settings: &Preferences) -> Result<Vec<Row>> {
@@ -701,10 +721,9 @@ impl Library {
             Vec::new()
         };
         let playlists = if settings.playlists_enabled {
-            let covers = self.repo.playlist_cover_ids()?;
-            let all = self.repo.playlists()?;
-            let all = all.iter().map(|p| playlist_row(p, &covers)).collect();
-            pick(query, all, |row| row.title.clone())
+            pick(query, self.rows(&View::EveryPlaylist)?, |row| {
+                row.title.clone()
+            })
         } else {
             Vec::new()
         };

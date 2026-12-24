@@ -1,54 +1,81 @@
 package io.github.codepls302.pawse;
 
+import static io.github.codepls302.pawse.Words.tr;
+
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.view.GestureDetector;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
-import android.widget.FrameLayout;
+import android.view.ViewGroup;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
+import org.json.JSONObject;
+
 import java.util.Locale;
 
-/** The track that is playing, across the whole screen. */
+/**
+ * The track that is playing, across the whole screen. A tap on the cover turns it into the
+ * desktop's cover view: the cover, the spectrum, and of the rest only what the settings say.
+ */
 final class NowPlayingPage extends Page {
+    private static final int[] REPEAT_ICONS = {
+        R.drawable.repeat, R.drawable.repeat, R.drawable.repeat_one, R.drawable.stop_after,
+    };
+    private static final String[] REPEAT_NAMES = {"repeat_off", "repeat_all", "repeat_one", "stop_after_track"};
+    private static final int COVER_KEEP = 140;
+
+    private final Settings settings;
     private final ImageView cover;
-    private final TextView title, artist, format, elapsed, length;
+    private final TextView title, artist, third, elapsed, length;
     private final SeekBar seek;
     private final ImageView like, shuffle, repeat, play;
-    private final View spectrum;
-    private final LinearLayout layout, controls;
-    private final long[] state = new long[8];
+    private final SpectrumView spectrum;
+    private final Stack stack;
+    private final LinearLayout layout, controls, names, times, transport;
+    private final long[] state = new long[Player.STATE];
     private final Runnable tick = this::tick;
     private Row shown;
-    private boolean dragging, liked;
+    private boolean dragging, liked, coverView;
 
     NowPlayingPage(MainActivity app) {
         super(app);
+        settings = player.settings;
         cover = new ImageView(app);
         cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        ListPage.round(cover, ui.px(14));
-        FrameLayout art = new Square(app);
-        FrameLayout.LayoutParams centred = new FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH, Gravity.CENTER);
-        art.addView(cover, centred);
+        cover.setContentDescription(tr("cover_mode"));
+        Ui.round(cover, ui.px(12));
+        spectrum = new SpectrumView(app, app.motion);
+        spectrum.setOnClickListener(v -> setCoverView(!coverView));
+        spectrum.setOnLongClickListener(v -> {
+            app.menus.spectrum();
+            return true;
+        });
+        stack = new Stack(app);
+        stack.addView(cover);
+        stack.addView(spectrum);
+        listenToCover();
 
         title = ui.text("", 22, Theme.TEXT, true);
         artist = ui.text("", 16, Theme.MUTED, false);
-        artist.setOnClickListener(v -> app.openRelated(state[0], true));
-        format = ui.text("", 12, Theme.MUTED, false);
-        like = ui.icon(R.drawable.heart, "Like", Theme.MUTED, v -> toggleLike());
-        LinearLayout names = ui.row(ui.column(title, artist), like);
+        artist.setOnClickListener(v -> app.menus.openRelated(state[0], true));
+        third = ui.text("", 12, Theme.MUTED, false);
+        like = ui.icon(R.drawable.heart, "", Theme.MUTED, v -> toggleLike());
+        names = ui.row(ui.column(title, artist, third), like);
         names.getChildAt(0).setLayoutParams(ui.rest());
         like.setLayoutParams(ui.size(ui.px(48), ui.px(48)));
 
-        spectrum = new SpectrumView(app, player);
         seek = Ui.colored(new SeekBar(app), Theme.ACCENT);
         seek.setPadding(ui.px(8), ui.px(8), ui.px(8), ui.px(8));
-        seek.setContentDescription("Position");
+        seek.setContentDescription(tr("android.position"));
+        elapsed = ui.text("", 12, Theme.MUTED, false);
+        length = ui.text("", 12, Theme.MUTED, false);
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar bar, int progress, boolean byUser) {
@@ -69,20 +96,18 @@ final class NowPlayingPage extends Page {
                 player.seek(bar.getProgress());
             }
         });
-        elapsed = ui.text("", 12, Theme.MUTED, false);
-        length = ui.text("", 12, Theme.MUTED, false);
-        format.setGravity(Gravity.CENTER);
-        LinearLayout times = ui.row(elapsed, format, length);
-        format.setLayoutParams(ui.rest());
+        times = ui.row(elapsed, new View(app), length);
+        times.getChildAt(1).setLayoutParams(ui.rest());
+        times.setPadding(ui.px(8), 0, ui.px(8), ui.px(6));
 
-        shuffle = ui.icon(R.drawable.shuffle, "Shuffle", Theme.MUTED,
+        shuffle = ui.icon(R.drawable.shuffle, tr("shuffle"), Theme.MUTED,
                 v -> player.modes(state[4] == 0, (int) state[5]));
-        repeat = ui.icon(R.drawable.repeat, "Repeat", Theme.MUTED,
-                v -> player.modes(state[4] != 0, ((int) state[5] + 1) % 3));
-        play = ui.icon(R.drawable.play, "Play", Theme.ACCENT, v -> player.toggle());
-        View previous = ui.icon(R.drawable.previous, "Previous", Theme.TEXT, v -> player.skip(false));
-        View next = ui.icon(R.drawable.next, "Next", Theme.TEXT, v -> player.skip(true));
-        LinearLayout transport = ui.row();
+        repeat = ui.icon(R.drawable.repeat, "", Theme.MUTED,
+                v -> player.modes(state[4] != 0, ((int) state[5] + 1) % REPEAT_ICONS.length));
+        play = ui.icon(R.drawable.play, tr("play"), Theme.ACCENT, v -> player.toggle());
+        View previous = ui.icon(R.drawable.previous, tr("previous"), Theme.TEXT, v -> player.skip(false));
+        View next = ui.icon(R.drawable.next, tr("next"), Theme.TEXT, v -> player.skip(true));
+        transport = ui.row();
         transport.setGravity(Gravity.CENTER);
         View[] buttons = {shuffle, previous, play, next, repeat};
         int[] sizes = {48, 60, 76, 60, 48};
@@ -94,16 +119,14 @@ final class NowPlayingPage extends Page {
 
         controls = ui.column(names);
         controls.setGravity(Gravity.CENTER_VERTICAL);
-        controls.addView(spectrum, ui.size(Ui.MATCH, ui.px(56)));
         controls.addView(seek, ui.size(Ui.MATCH, ui.px(36)));
-        times.setPadding(ui.px(8), 0, ui.px(8), ui.px(10));
         controls.addView(times);
         controls.addView(transport);
 
-        layout = ui.row(art, controls);
-        layout.setPadding(ui.px(24), ui.px(4), ui.px(24), ui.px(20));
+        layout = ui.row(stack, controls);
         view = layout;
         resized();
+        arrange();
         playerChanged();
         view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override
@@ -118,21 +141,122 @@ final class NowPlayingPage extends Page {
         });
     }
 
-    /** Leaves its cover square whatever space there is. */
-    private static final class Square extends FrameLayout {
-        Square(Context context) {
+    /** The cover, square in whatever space there is, and the spectrum where its style wants it. */
+    private final class Stack extends ViewGroup {
+        Stack(Context context) {
             super(context);
         }
 
-        @SuppressLint("DrawAllocation") // Only one child, and only its bounds.
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            setMeasuredDimension(MeasureSpec.getSize(widthSpec), MeasureSpec.getSize(heightSpec));
+        }
+
         @Override
         protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
-            int width = right - left, height = bottom - top, side = Math.min(width, height);
-            int x = (width - side) / 2, y = (height - side) / 2;
-            View child = getChildAt(0);
-            child.measure(MeasureSpec.makeMeasureSpec(side, MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(side, MeasureSpec.EXACTLY));
-            child.layout(x, y, x + side, y + side);
+            int width = right - left, height = bottom - top;
+            JSONObject look = Theme.spectrum;
+            String slot = look.optBoolean("visible") ? look.optString("slot") : "";
+            float gap = (float) look.optDouble("gap") * ui.dp, block = 0;
+            if (slot.equals("below") || slot.equals("strip")) {
+                block = Math.min(Math.max(height * (float) look.optDouble("share"), (float) look.optDouble("min") * ui.dp),
+                        (float) look.optDouble("max") * ui.dp);
+                // A small screen shows a smaller spectrum rather than none.
+                block = Math.min(block, height - ui.px(COVER_KEEP) - gap);
+                if (block < ui.px(32)) block = 0;
+            }
+            float taken = block == 0 ? 0 : block + gap;
+            int side = Math.round(Math.min(width, height - taken));
+            int x = (width - side) / 2, y = Math.round((height - taken - side) / 2);
+            place(cover, x, y, side, side);
+            boolean overlay = slot.equals("overlay");
+            spectrum.setVisibility(overlay || block > 0 ? VISIBLE : INVISIBLE);
+            if (overlay) place(spectrum, x, y, side, side);
+            else if (slot.equals("strip")) place(spectrum, 0, height - Math.round(block), width, Math.round(block));
+            else place(spectrum, 0, Math.round(y + side + gap), width, Math.round(block));
+        }
+
+        private void place(View child, int x, int y, int width, int height) {
+            child.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY));
+            child.layout(x, y, x + width, y + height);
+        }
+    }
+
+    /** Tap for the cover view, swipe across for the next or previous track, down to close. */
+    @SuppressLint("ClickableViewAccessibility") // The buttons below do the same.
+    private void listenToCover() {
+        GestureDetector gestures = new GestureDetector(app, new GestureDetector.SimpleOnGestureListener() {
+            @Override
+            public boolean onDown(MotionEvent event) {
+                return true;
+            }
+
+            @Override
+            public boolean onSingleTapUp(MotionEvent event) {
+                cover.performClick();
+                return true;
+            }
+
+            @Override
+            public boolean onFling(MotionEvent from, MotionEvent to, float x, float y) {
+                if (Math.abs(x) > Math.abs(y)) player.skip(x < 0);
+                else if (y > 0) app.close(NowPlayingPage.this);
+                return true;
+            }
+        });
+        cover.setOnClickListener(v -> setCoverView(!coverView));
+        cover.setOnTouchListener((v, event) -> gestures.onTouchEvent(event));
+    }
+
+    private void setCoverView(boolean on) {
+        coverView = on;
+        arrange();
+        app.showBar();
+    }
+
+    @Override
+    boolean bare() {
+        return coverView;
+    }
+
+    @Override
+    boolean back() {
+        if (!coverView) return false;
+        setCoverView(false);
+        return true;
+    }
+
+    /** What is there, by the settings. */
+    private void arrange() {
+        boolean progress = !coverView || settings.on("cover_show_progress");
+        boolean buttons = !coverView || settings.on("cover_show_controls");
+        boolean modes = !coverView && settings.on("show_repeat_shuffle");
+        artist.setVisibility(!coverView || settings.on("cover_show_artist") ? View.VISIBLE : View.GONE);
+        third.setVisibility(coverView || settings.text("now_playing_details").equals("hidden") ? View.GONE : View.VISIBLE);
+        like.setVisibility(!coverView && settings.on("liked_enabled") ? View.VISIBLE : View.GONE);
+        seek.setVisibility(progress ? View.VISIBLE : View.GONE);
+        times.setVisibility(progress && !coverView && settings.on("show_time_labels") ? View.VISIBLE : View.GONE);
+        transport.setVisibility(buttons ? View.VISIBLE : View.GONE);
+        shuffle.setVisibility(modes ? View.VISIBLE : View.INVISIBLE);
+        repeat.setVisibility(modes ? View.VISIBLE : View.INVISIBLE);
+        int side = ui.px(coverView ? 12 : 24);
+        layout.setPadding(side, ui.px(4), side, ui.px(16));
+        stack.requestLayout();
+    }
+
+    @Override
+    void settingChanged(String key) {
+        arrange();
+        tick();
+    }
+
+    @Override
+    void styled() {
+        stack.requestLayout();
+        if (shown != null) {
+            showLiked(liked);
+            showModes();
         }
     }
 
@@ -140,22 +264,29 @@ final class NowPlayingPage extends Page {
     void resized() {
         boolean wide = app.getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
         layout.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        layout.getChildAt(0).setLayoutParams(wide
-                ? new LinearLayout.LayoutParams(0, Ui.MATCH, 1)
+        stack.setLayoutParams(wide
+                ? new LinearLayout.LayoutParams(0, Ui.MATCH, 1.2f)
                 : new LinearLayout.LayoutParams(Ui.MATCH, 0, 1));
         LinearLayout.LayoutParams rest = wide
-                ? new LinearLayout.LayoutParams(0, Ui.MATCH, 1.4f)
+                ? new LinearLayout.LayoutParams(0, Ui.MATCH, 1)
                 : new LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP);
-        rest.setMargins(wide ? ui.px(28) : 0, wide ? 0 : ui.px(20), 0, 0);
+        rest.setMargins(wide ? ui.px(28) : 0, wide ? 0 : ui.px(14), 0, 0);
         controls.setLayoutParams(rest);
     }
 
     @Override
     void actions(LinearLayout bar) {
-        bar.addView(ui.icon(R.drawable.spectrum, "Equalizer", Theme.MUTED, v -> app.open(new EqualizerPage(app))));
-        bar.addView(ui.icon(R.drawable.queue, "Queue", Theme.MUTED,
-                v -> app.open(new ListPage(app, ListPage.QUEUE, null))));
-        bar.addView(ui.icon(R.drawable.more, "More", Theme.MUTED, v -> app.trackMenu(v, player.current())));
+        bar.addView(ui.icon(R.drawable.lyrics, tr("lyrics"), Theme.MUTED, v -> app.open(new LyricsPage(app))));
+        bar.addView(ui.icon(R.drawable.spectrum, tr("spectrum.title"), Theme.MUTED, v -> app.menus.spectrum()));
+        bar.addView(ui.icon(R.drawable.queue, tr("queue"), Theme.MUTED,
+                v -> app.open(new ListPage(app, ListPage.QUEUE))));
+        bar.addView(ui.icon(R.drawable.more, tr("android.more"), Theme.MUTED, v -> menu()));
+    }
+
+    private void menu() {
+        Row track = player.current();
+        if (track == null) return;
+        app.menus.playing(track, liked);
     }
 
     @Override
@@ -166,68 +297,82 @@ final class NowPlayingPage extends Page {
         }
         Row row = player.current();
         if (row != null && row != shown) {
-            boolean sameCover = shown != null && shown.cover == row.cover;
+            boolean sameCover = shown != null && shown.cover() == row.cover();
             shown = row;
             title.setText(row.title);
             artist.setText(row.detail);
             seek.setMax(Integer.parseInt(row.trail));
             length.setText(time(Long.parseLong(row.trail)));
             if (!sameCover) showCover(row);
-            player.load(() -> Native.liked(row.id), on -> {
-                if (shown == row) showLiked(on);
-            });
+            readLiked();
         }
         play.setImageResource(player.isPlaying() ? R.drawable.pause : R.drawable.play);
-        play.setContentDescription(player.isPlaying() ? "Pause" : "Play");
-        Ui.colored(shuffle, state[4] != 0 ? Theme.ACCENT : Theme.MUTED);
-        shuffle.setAlpha(state[4] != 0 ? 1f : 0.55f);
-        shuffle.setContentDescription(state[4] != 0 ? "Shuffle is on" : "Shuffle is off");
-        Ui.colored(repeat, state[5] != 0 ? Theme.ACCENT : Theme.MUTED);
-        repeat.setAlpha(state[5] != 0 ? 1f : 0.55f);
-        repeat.setImageResource(state[5] == 2 ? R.drawable.repeat_one : R.drawable.repeat);
-        repeat.setContentDescription(state[5] == 0 ? "Repeat is off" : state[5] == 1 ? "Repeats all" : "Repeats one");
-        spectrum.setVisibility(player.settings.on("spectrum", true) ? View.VISIBLE : View.INVISIBLE);
-        spectrum.invalidate();
+        play.setContentDescription(tr(player.isPlaying() ? "pause" : "play"));
+        showModes();
         tick();
     }
 
+    private void showModes() {
+        Ui.colored(shuffle, state[4] != 0 ? Theme.ACCENT : Theme.MUTED);
+        shuffle.setAlpha(state[4] != 0 ? 1f : 0.55f);
+        shuffle.setSelected(state[4] != 0);
+        int mode = (int) state[5];
+        Ui.colored(repeat, mode != 0 ? Theme.ACCENT : Theme.MUTED);
+        repeat.setAlpha(mode != 0 ? 1f : 0.55f);
+        repeat.setImageResource(REPEAT_ICONS[mode]);
+        repeat.setContentDescription(tr(REPEAT_NAMES[mode]));
+        repeat.setTooltipText(tr(REPEAT_NAMES[mode]));
+    }
+
+    @Override
+    void reload() {
+        if (shown != null) readLiked();
+    }
+
+    private void readLiked() {
+        Row row = shown;
+        player.load(() -> Native.liked(row.id), on -> {
+            if (shown == row) showLiked(on);
+        });
+    }
+
     private void showCover(Row row) {
-        Bitmap ready = row.cover == 0 ? null : Covers.cached(row.cover, 1);
-        if (ready != null) {
-            cover.setImageTintList(null);
-            cover.setImageBitmap(ready);
-        } else {
-            placeholder();
-        }
-        if (row.cover == 0) return;
+        Bitmap ready = row.cover() == 0 ? null : Covers.cached(row.cover(), 1);
+        if (ready != null) setCover(ready);
+        else placeholder();
+        if (row.cover() == 0) return;
         int width = Math.min(1440, app.getResources().getDisplayMetrics().widthPixels);
         Covers.original(row.id, width, bitmap -> {
-            if (shown != row) return;
-            cover.setImageTintList(null);
-            cover.setPadding(0, 0, 0, 0);
-            cover.setImageBitmap(bitmap);
+            if (shown == row) setCover(bitmap);
         });
+    }
+
+    private void setCover(Bitmap bitmap) {
+        cover.setTag(null);
+        cover.setImageTintList(null);
+        cover.setBackground(null);
+        cover.setPadding(0, 0, 0, 0);
+        cover.setImageBitmap(bitmap);
     }
 
     private void placeholder() {
         int inset = ui.px(90);
         cover.setPadding(inset, inset, inset, inset);
-        cover.setBackgroundColor(Theme.surface);
+        cover.setBackgroundColor(Theme.faded(Theme.color(Theme.SURFACE), 180));
         cover.setImageResource(R.drawable.notes);
-        cover.setImageTintList(android.content.res.ColorStateList.valueOf(Theme.muted));
+        Ui.colored(cover, Theme.MUTED);
     }
 
     private void toggleLike() {
         boolean on = !liked;
-        long track = state[0];
         showLiked(on);
-        app.like(track, on);
+        app.like(state[0], on);
     }
 
     private void showLiked(boolean on) {
         liked = on;
         like.setImageResource(on ? R.drawable.heart_fill : R.drawable.heart);
-        like.setContentDescription(on ? "Unlike" : "Like");
+        like.setContentDescription(tr(on ? "remove_from_liked" : "add_to_liked"));
         Ui.colored(like, on ? Theme.ACCENT : Theme.MUTED);
     }
 
@@ -240,11 +385,11 @@ final class NowPlayingPage extends Page {
             elapsed.setText(time(state[1]));
         }
         String line = player.format();
-        if (line != null && !line.contentEquals(format.getText())) format.setText(line);
+        if (line != null && !line.contentEquals(third.getText())) third.setText(line);
         if (player.isPlaying() && app.visible()) view.postDelayed(tick, 1005 - state[1] % 1000);
     }
 
-    private static String time(long ms) {
+    static String time(long ms) {
         long seconds = ms / 1000;
         return seconds < 3600
                 ? String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60)

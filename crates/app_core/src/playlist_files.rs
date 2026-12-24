@@ -56,6 +56,14 @@ pub fn import_files(
     if playlists.is_empty() {
         return Ok((FilesOutcome::Failed, Vec::new()));
     }
+    import_read(repo, playlists)
+}
+
+/// The same for playlists that were read already, with entries relative to where they lie.
+pub fn import_read(
+    repo: &dyn LibraryRepository,
+    playlists: Vec<Playlist>,
+) -> music_library::Result<(FilesOutcome, Vec<i64>)> {
     let resolved = resolve(repo, &playlists, true)?;
     let found = playlists
         .into_iter()

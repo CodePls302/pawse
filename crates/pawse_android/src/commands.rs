@@ -540,7 +540,7 @@ fn tags(app: &App, action: &str, args: &Args) -> Answer {
         "save_album" => {
             let tracks = repo.tracks_for_album(args.id("album")?).map_err(text_of)?;
             let edits = AlbumTagEdits {
-                album: filled("album"),
+                album: filled("title"),
                 album_artists: args.texts("album_artists"),
                 year: args.get("year").map(|_| year("year")),
                 release_year: None,
@@ -557,10 +557,10 @@ fn tags(app: &App, action: &str, args: &Args) -> Answer {
     }
 }
 
-/// `playlist`, or the liked tracks without one.
+/// `playlist`, or the liked tracks without one (or with 0).
 fn playlist_tracks(app: &App, args: &Args) -> Result<(String, Vec<Track>), String> {
     let repo = app.library.repo();
-    match args.maybe_id("playlist") {
+    match args.maybe_id("playlist").filter(|id| *id != 0) {
         Some(id) => {
             let all = repo.playlists().map_err(text_of)?;
             let name = all.into_iter().find(|p| p.id == id).map(|p| p.name);
@@ -623,7 +623,18 @@ fn playlist(app: &App, action: &str, args: &Args) -> Answer {
             return Ok(json!({ "name": name, "text": text }));
         }
         "import" => {
-            let imported = playlist_files::import_files(repo, &args.paths("files"));
+            // What was copied out of another app, read as if it lay where it came from.
+            let read = args.paths("files").into_iter().zip(args.paths("places"));
+            let read: Vec<_> = read
+                .filter_map(|(file, place)| {
+                    Some(playlist_file::parse(&std::fs::read(file).ok()?, &place))
+                })
+                .collect();
+            let imported = if read.is_empty() {
+                Ok((FilesOutcome::NoPlaylists, Vec::new()))
+            } else {
+                playlist_files::import_read(repo, read)
+            };
             let s = playlist_import_strings();
             return match imported.map_err(text_of)?.0 {
                 FilesOutcome::Imported(report) => Ok(json!(s.result(
@@ -1182,8 +1193,8 @@ mod tests {
         let file = phone.root.join("elsewhere.m3u8");
         std::fs::write(&file, out["text"].as_str().unwrap()).unwrap();
         phone.done("playlist.rename", json!({"playlist": made, "name": "Old"}));
-        phone.done("playlist.import", json!({"files": [file]}));
-        let lists = phone.rows(&View::Playlists);
+        phone.done("playlist.import", json!({"files": [file], "places": [file]}));
+        let lists = phone.rows(&View::Playlists(String::new()));
         let back = lists.iter().find(|row| row.title == "Mix").unwrap();
         let tracks = phone.rows(&View::Playlist(back.id));
         assert_eq!(
@@ -1206,7 +1217,7 @@ mod tests {
         );
         phone.done("playlist.pin", json!({"playlist": ids[2], "on": true}));
         let titles = || -> Vec<String> {
-            let rows = phone.rows(&View::Playlists);
+            let rows = phone.rows(&View::Playlists(String::new()));
             rows.into_iter().map(|row| row.title).collect()
         };
         assert_eq!(titles(), ["c", "Fold", "a", "b"]);

@@ -1,83 +1,64 @@
 package io.github.codepls302.pawse;
 
+import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.Canvas;
-import android.graphics.Paint;
-import android.graphics.Path;
-import android.os.SystemClock;
+import android.os.Build;
+import android.view.MotionEvent;
 import android.view.View;
 
-/**
- * The desktop's line spectrum: the level filled, the held peaks as a thin line above.
- * It asks for the next frame only while it is in sight and something still moves.
- */
-final class SpectrumView extends View {
-    private static final int POINTS = 128;
-    private static final float FLOOR_DB = -78, CEILING_DB = -12;
-    private static final int FRAME_MS = 14; // 60 a second is plenty, also on a 120 Hz panel.
+/** The big spectrum, in any of the desktop's styles. */
+final class SpectrumView extends View implements Motion.Dancer {
+    private final Motion motion;
+    private final Picture picture;
+    private boolean shown;
+    private float touch = -1;
 
-    private final Player player;
-    private final float[] levels = new float[POINTS * 2];
-    private final Path line = new Path(), area = new Path(), peaks = new Path();
-    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final float dp;
-    private boolean watching;
-    private long last;
-
-    SpectrumView(Context context, Player player) {
+    SpectrumView(Context context, Motion motion) {
         super(context);
-        this.player = player;
-        dp = getResources().getDisplayMetrics().density;
+        this.motion = motion;
+        picture = new Picture(context);
+        // Android draws triangles on the graphics chip only since version 10.
+        if (Build.VERSION.SDK_INT < 29) setLayerType(LAYER_TYPE_SOFTWARE, null);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
     @Override
     public void onVisibilityAggregated(boolean visible) {
         super.onVisibilityAggregated(visible);
-        if (watching == visible) return;
-        watching = visible;
-        Native.watchSpectrum(visible);
+        shown = visible;
+        follow();
+    }
+
+    @Override
+    protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+        follow();
+    }
+
+    private void follow() {
+        motion.follow(this, shown && getWidth() > 0, getWidth() / getResources().getDisplayMetrics().density);
+    }
+
+    @Override
+    public void frame() {
         invalidate();
     }
 
     @Override
     protected void onDraw(Canvas canvas) {
-        if (!watching) return;
-        long now = SystemClock.uptimeMillis();
-        float seconds = Math.min(100, now - last) / 1000f;
-        last = now;
-        // Right after a start there is nothing to show yet, but there will be.
-        boolean moving = Native.spectrum(player.audible(), seconds, levels) | player.isPlaying();
-
-        float width = getWidth(), height = getHeight();
-        trace(line, 0, width, height);
-        trace(peaks, POINTS, width, height);
-        area.set(line);
-        area.lineTo(width, height);
-        area.lineTo(0, height);
-        area.close();
-
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Theme.faded(Theme.accent, 48));
-        canvas.drawPath(area, paint);
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(dp);
-        paint.setColor(Theme.faded(Theme.muted, 110));
-        canvas.drawPath(peaks, paint);
-        paint.setStrokeWidth(1.6f * dp);
-        paint.setColor(Theme.accent);
-        canvas.drawPath(line, paint);
-
-        if (moving) postInvalidateDelayed(FRAME_MS);
+        if (shown && getWidth() > 0) picture.draw(canvas, Native.SPECTRUM, getWidth(), getHeight(), touch);
     }
 
-    private void trace(Path path, int offset, float width, float height) {
-        path.rewind();
-        for (int i = 0; i < POINTS; i++) {
-            float level = Math.min(1, Math.max(0, (levels[offset + i] - FLOOR_DB) / (CEILING_DB - FLOOR_DB)));
-            float x = width * i / (POINTS - 1), y = height - dp - level * (height - 2 * dp);
-            if (i == 0) path.moveTo(x, y);
-            else path.lineTo(x, y);
-        }
+    /** The measuring styles say what is under the finger. */
+    @SuppressLint("ClickableViewAccessibility") // A tap is still a click.
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        super.onTouchEvent(event);
+        if (!Theme.spectrum.optBoolean("readout")) return true;
+        boolean down = event.getAction() != MotionEvent.ACTION_UP && event.getAction() != MotionEvent.ACTION_CANCEL;
+        touch = down ? event.getX() : -1;
+        if (event.getAction() == MotionEvent.ACTION_DOWN) getParent().requestDisallowInterceptTouchEvent(true);
+        invalidate();
+        return true;
     }
 }

@@ -3,63 +3,81 @@ package io.github.codepls302.pawse;
 import android.content.Context;
 import android.content.SharedPreferences;
 
-/** What the listener chose, and pushing it to the native side. */
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.Locale;
+import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * What the listener chose. The native side keeps it, checks it and writes the file; this is
+ * a copy for the views. Main thread, except for {@link #kept}.
+ */
 final class Settings {
-    static final int BANDS = 10;
-    static final int THEME_SYSTEM = 0, THEME_LIGHT = 1, THEME_DARK = 2;
+    /** Things that are remembered but nobody's choice: the last scan, the last colours. */
+    final SharedPreferences kept;
+    private final Executor writer;
+    private final JSONObject all;
+    private final AtomicBoolean unsaved = new AtomicBoolean();
 
-    private final SharedPreferences store;
-
-    Settings(Context context) {
-        store = context.getSharedPreferences("settings", Context.MODE_PRIVATE);
+    Settings(Context context, Executor writer) {
+        this.writer = writer;
+        // The first version kept its settings here; the native side takes them over once.
+        kept = context.getSharedPreferences("settings", Context.MODE_PRIVATE);
+        JSONObject old = kept.contains("moved") ? new JSONObject() : new JSONObject(kept.getAll());
+        all = Json.object(Native.init(context.getFilesDir().getPath(), locale(), old.toString()));
+        if (!kept.contains("moved")) {
+            writer.execute(() -> {
+                Native.saveSettings();
+                kept.edit().putBoolean("moved", true).apply();
+            });
+        }
     }
 
-    int number(String key) {
-        return store.getInt(key, 0);
+    private static String locale() {
+        return Locale.getDefault().toLanguageTag();
     }
 
-    void set(String key, int value) {
-        store.edit().putInt(key, value).apply();
+    boolean on(String key) {
+        return all.optBoolean(key);
     }
 
     String text(String key) {
-        return store.getString(key, "");
+        return Json.text(all, key);
     }
 
-    void set(String key, String value) {
-        store.edit().putString(key, value).apply();
+    float number(String key) {
+        return (float) all.optDouble(key);
     }
 
-    boolean on(String key, boolean otherwise) {
-        return store.getBoolean(key, otherwise);
+    JSONObject object(String key) {
+        JSONObject value = all.optJSONObject(key);
+        return value == null ? new JSONObject() : Json.copy(value);
     }
 
-    void set(String key, boolean value) {
-        store.edit().putBoolean(key, value).apply();
+    JSONArray array(String key) {
+        JSONArray value = all.optJSONArray(key);
+        return value == null ? new JSONArray() : value;
     }
 
-    /** Slider positions in tenths of a dB. */
-    int[] gains() {
-        int[] gains = new int[BANDS];
-        String[] saved = text("gains").split(",");
-        for (int i = 0; i < Math.min(BANDS, saved.length); i++) {
-            if (!saved[i].isEmpty()) gains[i] = Integer.parseInt(saved[i]);
-        }
-        return gains;
+    /** Takes effect at once; saved behind the scenes. */
+    void set(String key, Object value) {
+        Object plain = JSONObject.wrap(value);
+        String text = plain instanceof String string ? JSONObject.quote(string) : String.valueOf(plain);
+        Json.put(all, key, Json.read(Native.set(key, text)));
+        // Dragging a slider changes a setting many times, which is worth one file.
+        if (unsaved.getAndSet(true)) return;
+        writer.execute(() -> {
+            unsaved.set(false);
+            Native.saveSettings();
+        });
     }
 
-    void setGains(int[] gains) {
-        StringBuilder out = new StringBuilder();
-        for (int gain : gains) out.append(gain).append(',');
-        set("gains", out.toString());
-        applySound();
-    }
-
-    void applySound() {
-        float[] bands = new float[on("equalizer", false) ? BANDS : 0];
-        int[] gains = gains();
-        for (int i = 0; i < bands.length; i++) bands[i] = gains[i] / 10f;
-        Native.equalizer(bands);
-        Native.normalize(on("normalize", false));
+    /** Change one field of a setting that has several. */
+    void set(String key, String field, Object value) {
+        JSONObject object = object(key);
+        Json.put(object, field, value);
+        set(key, object);
     }
 }

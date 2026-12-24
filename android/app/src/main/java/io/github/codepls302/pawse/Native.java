@@ -8,12 +8,15 @@ import java.nio.ByteBuffer;
  * playback head in frames.
  */
 final class Native {
-    static final int TRACKS = 0, ALBUMS = 1, ARTISTS = 2, PLAYLISTS = 3;
-    static final int ALBUM = 4, ARTIST = 5, PLAYLIST = 6, LIKED = 7, SEARCH = 8;
+    static final int TRACKS = 0, ALBUMS = 1, ARTISTS = 2, PLAYLISTS = 3, ALBUM = 4, ARTIST = 5;
+    static final int PLAYLIST = 6, LIKED = 7, SEARCH = 8, GENRES = 9, GENRE = 10;
+    static final int OWN_PLAYLISTS = 11, COVERLESS = 12, EVERY_PLAYLIST = 13;
 
     static final int SELECT = 0, REMOVE = 1, MOVE = 2, CLEAR = 3;
 
-    static final int CREATE = 0, RENAME = 1, DELETE = 2, ADD_TRACK = 3, REMOVE_TRACK = 4;
+    static final int REPEAT_ALL = 1, REPEAT_ONE = 2, STOP_AFTER_TRACK = 3;
+
+    static final int SPECTRUM = 0, LIVE_WAVE = 1, RESTING_WAVE = 2;
 
     static {
         System.loadLibrary("pawse");
@@ -21,19 +24,30 @@ final class Native {
 
     private Native() {}
 
-    static native boolean open(String directory);
+    // These work before the library is open, and on the main thread.
+    static native String init(String directory, String locale, String oldSettings);
+    static native String set(String key, String value);
+    static native void saveSettings();
+    static native String text(String name);
+    static native String nTracks(int count);
+
+    static native boolean open();
+    static native String call(String name, String arguments);
     static native void save(long positionMs);
 
     static native int scan(String roots, String files);
     static native int scanProgress();
 
-    static native long list(int view, long argument, String query);
+    static native long list(int view, long argument, String text);
+    static native String summary(int view, long argument, String text);
+    static native long listOf(long[] tracks);
     static native long queueList();
     static native int count(long list);
+    static native int[] headings(long list);
     static native String row(long list, int index);
     static native void close(long list);
 
-    static native boolean play(long list, int index, boolean shuffle);
+    static native boolean play(long list, int index, boolean shuffle, int source, long id, String name);
     static native int enqueue(long list, int index, boolean next);
     static native boolean editQueue(int operation, int a, int b);
     static native void modes(boolean shuffle, int repeat);
@@ -42,6 +56,7 @@ final class Native {
     static native int start(long atMs);
     static native int switchOutput();
     static native int render(ByteBuffer buffer);
+    static native void finished();
     static native boolean advance(long at);
     static native long nextChange(long at);
     static native boolean stale();
@@ -56,10 +71,12 @@ final class Native {
 
     static native boolean liked(long track);
     static native void like(long track, boolean on);
-    static native long editPlaylist(int operation, long playlist, long track, String name);
 
-    static native void equalizer(float[] gains);
-    static native void normalize(boolean on);
     static native void watchSpectrum(boolean on);
-    static native boolean spectrum(long at, float seconds, float[] out);
+    static native boolean spectrum(long at, float seconds, float width);
+    static native int draw(int picture, float width, float height, float density, float touch,
+            float[] corners, int[] colors);
+    static native String labels();
+    static native void glyphs(float[] widths);
+    static native void glow(float width, float height, int columns, int[] pixels);
 }
