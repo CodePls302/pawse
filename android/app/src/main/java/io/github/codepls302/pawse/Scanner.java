@@ -23,7 +23,9 @@ final class Scanner {
     static final Uri AUDIO = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
 
     /** Files Android does not consider media, which the app sees with full access only. */
-    private static final String[] UNRECOGNISED = {"ape", "dsf", "dff", "wv", "cue"};
+    private static final String[] UNRECOGNISED = {
+        "ape", "dsf", "dff", "wv", "cue", "mka", "caf", "mp1", "mp2",
+    };
 
     private static final String[] PLAYLISTS = {"m3u", "m3u8", "pls"};
 
@@ -56,7 +58,8 @@ final class Scanner {
         String state = null;
         if (Build.VERSION.SDK_INT >= 30) {
             // The index counts its changes, so an unchanged library costs one call.
-            state = MediaStore.getVersion(context) + ' '
+            // The number changes when this class looks for more than it did.
+            state = "2 " + MediaStore.getVersion(context) + ' '
                     + MediaStore.getGeneration(context, MediaStore.VOLUME_EXTERNAL_PRIMARY)
                     + ' ' + fullAccess() + ' ' + playlists + ' ' + roots;
             if (!force && state.equals(kept.getString("scanned", null))) return false;

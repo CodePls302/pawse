@@ -10,10 +10,13 @@ use app_core::fuzzy::fuzzy_sorted;
 use app_core::settings::LibraryLayout;
 use app_core::view_order::{self, AlbumKey, ArtistKey, SectionKey};
 use app_core::{playlist_files, playlist_summary};
+use audio_common::AudioSource as _;
 use audio_common::ReplayGain;
 use i18n::strings;
 use music_indexer::ingest::{settle_derived_rows, to_scan_track};
-use music_indexer::{AUDIO_EXTENSIONS, CUE_EXTENSIONS, ScanEvent, SourceSet, StampedFile};
+use music_indexer::{
+    AUDIO_EXTENSIONS, CUE_EXTENSIONS, ScanEvent, ScannedTrack, SourceSet, StampedFile,
+};
 use music_library::{
     AlbumSummary, AllTracksSort, LibraryRepository, LocalFolder, NO_METADATA_ALBUM_ID,
     NO_METADATA_ARTIST_ID, PlaylistSummary, Result, SqliteLibrary, StoredLoudness, Track,
@@ -217,6 +220,38 @@ fn track_file(track: &Track) -> Option<TrackFile> {
     })
 }
 
+/// Music the decoder plays, in containers the tag reader does not know.
+const UNTAGGED_EXTENSIONS: &[&str] = &["mka", "caf", "mp1", "mp2"];
+
+/// A track that goes by its file's name, provided the decoder can play it.
+fn without_tags(path: &Path) -> anyhow::Result<ScannedTrack> {
+    if let Ok(track) = music_indexer::metadata::read_metadata(path) {
+        return Ok(track);
+    }
+    let decoder = audio_decoder::Decoder::open(path)?;
+    Ok(ScannedTrack {
+        path: path.to_path_buf(),
+        title: path
+            .file_stem()
+            .map(|name| name.to_string_lossy().into_owned()),
+        artist_names: Vec::new(),
+        album_artist_names: Vec::new(),
+        album_title: None,
+        track_number: None,
+        disc_number: None,
+        year: None,
+        release_id: None,
+        release_year: None,
+        genres: Vec::new(),
+        duration_ms: decoder.duration().map(|length| length.as_millis() as u64),
+        cover_art: None,
+        start_offset_ms: None,
+        bitrate: None,
+        is_cue: false,
+        lyrics: Vec::new(),
+    })
+}
+
 impl Library {
     pub fn open(database: &Path, settings: Arc<Store>) -> Result<Self> {
         Ok(Self {
@@ -278,6 +313,7 @@ impl Library {
                 .map(|file| PathBuf::from(&file.path))
                 .collect()
         };
+        let mut untagged = pick(UNTAGGED_EXTENSIONS);
         let sources = SourceSet {
             cue_files: pick(CUE_EXTENSIONS),
             audio_files: pick(AUDIO_EXTENSIONS),
@@ -329,9 +365,16 @@ impl Library {
                 ScanEvent::Track(track) => session.add_track(to_scan_track(track))?,
                 ScanEvent::Progress { scanned } => self.scanned.store(scanned, Ordering::Relaxed),
                 ScanEvent::Error { path, error } => {
-                    log::warn!("cannot index {}: {error}", path.display());
+                    log::warn!("no tags in {}: {error}", path.display());
+                    untagged.push(path);
                 }
                 ScanEvent::Complete => completed = true,
+            }
+        }
+        for path in untagged {
+            match without_tags(&path) {
+                Ok(track) => session.add_track(to_scan_track(track.into_prepared(None)))?,
+                Err(error) => log::warn!("cannot play {}: {error}", path.display()),
             }
         }
         if parser.join().is_err() || !completed {
@@ -799,7 +842,9 @@ impl Library {
                 continue;
             }
             let name = file.file_stem().unwrap_or_default().to_string_lossy();
-            let tags = music_indexer::metadata::read_metadata(file).ok();
+            let tags = music_indexer::metadata::read_metadata(file)
+                .or_else(|_| without_tags(file))
+                .ok();
             let mut guests = lock(&self.guests);
             let id = -(guests.len() as i64) - 1;
             let tags = tags.as_ref();

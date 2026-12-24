@@ -14,7 +14,7 @@ crate-type = ["cdylib"]
 anyhow = { workspace = true }
 app_core = { path = "../app_core" }
 audio_common = { path = "../audio_common" }
-audio_decoder = { path = "../audio_decoder", default-features = false }
+audio_decoder = { path = "../audio_decoder" }
 dsd = { path = "../dsd" }
 equalizer = { path = "../equalizer" }
 i18n = { path = "../i18n" }
