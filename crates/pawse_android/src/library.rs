@@ -500,12 +500,8 @@ impl Library {
                 )?;
                 self.track_rows(shown(tracks, false), Look::of(&settings))
             }
-            View::Playlist(id) => {
-                self.ordered_rows(self.repo.tracks_for_playlist(*id)?, &settings)
-            }
-            View::Liked => {
-                self.ordered_rows(self.repo.liked_tracks()?, &settings)
-            }
+            View::Playlist(id) => self.ordered_rows(self.repo.tracks_for_playlist(*id)?, &settings),
+            View::Liked => self.ordered_rows(self.repo.liked_tracks()?, &settings),
             View::Search(query) => self.search(query, &settings),
             View::Coverless => Ok(self
                 .repo

@@ -25,6 +25,7 @@ pub use gpui_shared_string::SharedString;
 #[macro_use]
 mod named;
 
+mod android;
 mod artist_card;
 mod bit_perfect;
 mod cast;
@@ -62,6 +63,7 @@ mod vi;
 mod view_menu;
 mod zh;
 
+pub use android::{AndroidStrings, android_strings};
 pub use artist_card::{ArtistCardStrings, artist_card_strings_for};
 pub use bit_perfect::{BitPerfectStrings, bit_perfect_strings};
 pub use cast::{CastStrings, cast_strings};
@@ -868,6 +870,7 @@ pub fn strings() -> &'static Strings {
 pub fn text(name: &str) -> Option<&'static str> {
     match name.split_once('.') {
         None => strings().get(name),
+        Some(("android", field)) => android_strings().get(field),
         Some(("crossfade", field)) => crossfade_strings().get(field),
         Some(("equalizer", field)) => equalizer_strings().get(field),
         Some(("import", field)) => playlist_import_strings().get(field),

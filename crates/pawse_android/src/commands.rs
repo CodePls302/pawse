@@ -1193,7 +1193,10 @@ mod tests {
         let file = phone.root.join("elsewhere.m3u8");
         std::fs::write(&file, out["text"].as_str().unwrap()).unwrap();
         phone.done("playlist.rename", json!({"playlist": made, "name": "Old"}));
-        phone.done("playlist.import", json!({"files": [file], "places": [file]}));
+        phone.done(
+            "playlist.import",
+            json!({"files": [file], "places": [file]}),
+        );
         let lists = phone.rows(&View::Playlists(String::new()));
         let back = lists.iter().find(|row| row.title == "Mix").unwrap();
         let tracks = phone.rows(&View::Playlist(back.id));
@@ -1463,5 +1466,58 @@ mod tests {
             2 * graph["slices"].as_u64().unwrap() * graph["bands"].as_u64().unwrap()
         );
         assert_eq!(phone.done("graph", json!({"track": id})), graph);
+    }
+
+    /// The Java half asks for its strings by name, which no compiler checks.
+    #[test]
+    fn every_string_the_views_ask_for_exists() {
+        let views = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../android/app/src/main/java/io/github/codepls302/pawse");
+        let is_name = |text: &str| {
+            !text.is_empty()
+                && text
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || "_.0123456789".contains(c))
+        };
+        let tables = [
+            "android",
+            "crossfade",
+            "equalizer",
+            "import",
+            "normalization",
+            "playlist",
+        ]
+        .into_iter()
+        .chain(["spectrum", "tools", "track", "track_spectrum", "view"]);
+        let tables: Vec<_> = tables.collect();
+        let (mut seen, mut missing) = (0, Vec::new());
+        for file in std::fs::read_dir(views).unwrap() {
+            let source = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            for line in source.lines() {
+                // Every other piece between quotes is a literal.
+                let pieces: Vec<_> = line.split('"').collect();
+                for (before, name) in pieces.iter().zip(&pieces[1..]).step_by(2) {
+                    let table = name.split_once('.').map(|(table, _)| table);
+                    let asked =
+                        before.ends_with("tr(") || table.is_some_and(|t| tables.contains(&t));
+                    let command = ["call(", "callSlowly(", "edit("];
+                    let command = command.iter().any(|call| before.ends_with(call));
+                    if !asked
+                        || command
+                        || !is_name(name)
+                        || name.ends_with(['.', '_'])
+                        || name.ends_with(".txt")
+                    {
+                        continue;
+                    }
+                    seen += 1;
+                    if i18n::text(name).is_none() {
+                        missing.push((*name).to_owned());
+                    }
+                }
+            }
+        }
+        assert!(seen > 300, "{seen}");
+        assert_eq!(missing, Vec::<String>::new());
     }
 }
