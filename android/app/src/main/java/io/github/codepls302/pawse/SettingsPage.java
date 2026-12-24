@@ -276,6 +276,8 @@ final class SettingsPage extends Page {
 
     private void setFolders(List<String> folders) {
         settings.set("music_folders", new JSONArray(new ArrayList<>(folders)));
+        // Should this scan not finish, the next one has to look again.
+        settings.kept.edit().remove("scanned").apply();
         fillLibrary();
         app.scan(true);
     }

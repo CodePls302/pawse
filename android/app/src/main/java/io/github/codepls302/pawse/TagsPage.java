@@ -151,6 +151,11 @@ final class TagsPage extends Page {
         return out;
     }
 
+    @Override
+    void actions(LinearLayout bar) {
+        bar.addView(ui.icon(R.drawable.check, tr("tag_save"), Theme.ACCENT, v -> save()));
+    }
+
     private void save() {
         if (!ready || saving) return;
         JSONObject out = Json.of(

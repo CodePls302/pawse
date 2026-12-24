@@ -64,6 +64,7 @@ public final class MainActivity extends Activity {
 
     /** One at a time, also across a recreated activity. Main thread only. */
     private static boolean scanning;
+    private static boolean scanAgain;
     @SuppressLint("StaticFieldLeak") // Only between onStart and onStop.
     private static MainActivity shown;
 
@@ -309,7 +310,12 @@ public final class MainActivity extends Activity {
     }
 
     void scan(boolean force) {
-        if (scanning || !Scanner.allowed(this)) return;
+        if (!Scanner.allowed(this)) return;
+        if (scanning) {
+            // What was just set, such as a folder, came too late for the scan that is running.
+            scanAgain |= force;
+            return;
+        }
         scanning = true;
         main.post(progress);
         Context context = getApplicationContext();
@@ -330,6 +336,10 @@ public final class MainActivity extends Activity {
                 // Lists opened during the scan show what there was of the library then.
                 for (Page page : app.pages) page.reload();
                 if (force) app.say(tr(changed ? "library_updated" : "library_up_to_date"));
+                if (scanAgain) {
+                    scanAgain = false;
+                    app.scan(true);
+                }
             });
         }, "scan");
         thread.setPriority(Thread.MIN_PRIORITY + 1);
@@ -767,7 +777,6 @@ public final class MainActivity extends Activity {
     private boolean shortcut(int code, KeyEvent event) {
         boolean control = event.isCtrlPressed() || event.isMetaPressed();
         switch (code) {
-            case KeyEvent.KEYCODE_SPACE -> player.toggle();
             case KeyEvent.KEYCODE_J -> {
                 return top().step(1);
             }
@@ -792,12 +801,17 @@ public final class MainActivity extends Activity {
 
     private static final int SEEK_MS = 5000;
 
-    /** Before the views, since a list keeps the arrows for itself. */
+    /** Before the views, which keep some keys for themselves: a list the arrows, a button Space. */
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         boolean typing = getCurrentFocus() instanceof EditText;
         int code = event.getKeyCode();
         boolean arrow = code >= KeyEvent.KEYCODE_DPAD_UP && code <= KeyEvent.KEYCODE_DPAD_RIGHT;
+        // A focused button would take Space for a press; Enter does that already.
+        if (!typing && code == KeyEvent.KEYCODE_SPACE) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) player.toggle();
+            return true;
+        }
         if (!typing && arrow && event.getAction() == KeyEvent.ACTION_DOWN) {
             if (event.isAltPressed() && code <= KeyEvent.KEYCODE_DPAD_DOWN) {
                 return top().step(code == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : -1);

@@ -737,9 +737,19 @@ fn group_of_playlists(app: &App, action: &str, args: &Args) -> Answer {
     match action {
         "list" => {
             let groups = repo.playlist_groups().map_err(text_of)?;
+            // The group of the playlist that is asked for is marked.
+            let own = match args.maybe_id("playlist") {
+                Some(id) => repo
+                    .playlists()
+                    .map_err(text_of)?
+                    .into_iter()
+                    .find(|playlist| playlist.id == id)
+                    .and_then(|playlist| playlist.group_id),
+                None => None,
+            };
             return Ok(groups
                 .iter()
-                .map(|group| json!([group.id, group.name]))
+                .map(|group| json!([group.id, group.name, own == Some(group.id)]))
                 .collect());
         }
         "create" => {
@@ -1232,6 +1242,10 @@ mod tests {
             "playlist.group",
             json!({"playlist": ids[0], "group": group}),
         );
+        let own = |playlist: &Value| {
+            phone.done("group.list", json!({"playlist": playlist}))[0][2].clone()
+        };
+        assert_eq!((own(&ids[0]), own(&ids[1])), (json!(true), json!(false)));
         phone.done("playlist.pin", json!({"playlist": ids[2], "on": true}));
         let titles = || -> Vec<String> {
             let rows = phone.rows(&View::Playlists(String::new()));

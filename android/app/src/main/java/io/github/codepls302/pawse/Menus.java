@@ -226,16 +226,20 @@ final class Menus {
     }
 
     private void chooseGroup(long playlist) {
-        app.call("group.list", Json.of(), groups -> {
+        app.call("group.list", Json.of("playlist", playlist), groups -> {
             Sheet sheet = new Sheet(app, tr("playlist.move_to_group"));
             JSONArray list = (JSONArray) groups;
+            boolean grouped = false;
             for (int i = 0; i < list.length(); i++) {
                 JSONArray group = list.optJSONArray(i);
-                sheet.item(R.drawable.folder, group.optString(1), () -> app.edit("playlist.group",
+                grouped |= group.optBoolean(2);
+                sheet.pick(group.optString(1), group.optBoolean(2), () -> app.edit("playlist.group",
                         Json.of("playlist", playlist, "group", group.optLong(0))));
             }
-            sheet.item(R.drawable.close, tr("playlist.remove_from_group"),
-                    () -> app.edit("playlist.group", Json.of("playlist", playlist)));
+            if (grouped) {
+                sheet.item(R.drawable.close, tr("playlist.remove_from_group"),
+                        () -> app.edit("playlist.group", Json.of("playlist", playlist)));
+            }
             sheet.item(R.drawable.plus, tr("playlist.new_group"), () -> newGroup(group -> app.edit("playlist.group",
                     Json.of("playlist", playlist, "group", group))));
             sheet.show();
