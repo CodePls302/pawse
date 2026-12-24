@@ -7,7 +7,7 @@ description = "Offline analysis of one audio file, for both apps"
 
 [dependencies]
 audio_common = { path = "../audio_common" }
-audio_decoder = { path = "../audio_decoder", default-features = false }
+audio_decoder = { path = "../audio_decoder" }
 spectrum = { path = "../spectrum", default-features = false }
 
 [dev-dependencies]

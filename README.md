@@ -119,14 +119,16 @@ flatpak run io.github.popovpsk.pawse
 
 ### Android
 
-A small native app for the music on the phone itself, Android 8.0 and up, about 5 MB. It shares the desktop's decoder, indexer, equalizer and library, so formats, tags and gapless playback behave the same.
+A native app for the music on the phone itself, Android 8.0 and up, about 8 MB. It shares the desktop's decoder, library, equalizer, themes and spectrum, so formats, tags and gapless playback behave the same.
 
-<img alt="Pawse on Android: an album, the player, and all tracks in the cover's colours" src=".docs/screenshots/android.jpg" width="720">
+<img alt="Pawse on Android: albums, the player, synced lyrics, and the equalizer" src=".docs/screenshots/android.jpg" width="720">
 
-- Albums, artists, tracks, playlists, likes and search; queue, shuffle, repeat, gapless, ReplayGain, ten-band equalizer, spectrum; light, dark, or colours from the cover.
-- Plays in the background with notification, lock-screen and headset controls.
-- Asks for access to audio files and nothing else, and has no internet permission. Android does not count **APE and DSD files, cue sheets and folder covers** as audio; Settings → *Read all files* adds them.
-- No streaming services or servers, lyrics, tag editor, casting, crossfade or radio. The full list is in the [crate's notes](crates/pawse_android/src/doc.md).
+- Albums, artists, genres, tracks and playlists with the desktop's sorts and layouts; playlist files, covers, groups and merging; a tag editor for tracks and albums.
+- Gapless playback, crossfade, volume normalization, a parametric equalizer, sleep timer, and a queue you can reorder.
+- Synced and karaoke lyrics from tags and `.lrc` files, every spectrum style, all themes and all 20 languages.
+- Plays in the background with notification, lock-screen and headset controls, and rests when paused.
+- Asks for access to audio files and nothing else, and has no internet permission. Android does not count **APE and DSD files, cue sheets, folder covers and `.lrc` files** as audio; Settings → Library → *Read all files* adds them.
+- Not there yet: servers and streaming services, casting, web lyrics, scrobbling, radio. [What works and what is missing](.docs/android-parity.md), feature by feature.
 
 There are no releases yet. Take the APK from the latest [test build](https://github.com/CodePls302/pawse/actions/workflows/test-build.yml) (`pawse-android-arm64-v8a` for any current phone; needs a GitHub login) or [build it](.docs/building.md#android). Test builds are signed with a throwaway key, so uninstall the previous one before installing the next.
 

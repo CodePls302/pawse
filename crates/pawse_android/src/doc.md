@@ -6,28 +6,51 @@ owns what only Android can give: the audio output, media session, permissions an
 
 It is a separate front end because GPUI has no Android backend. Everything below the UI is
 the desktop's: `music_library`, `music_indexer`, `audio_decoder`, `dsd`, `loudness`,
-`equalizer`, `spectrum`. `audio_engine` is not used, it depends on GPUI and on an output
-that pulls; this player is pulled from by one Java thread instead.
+`equalizer`, `spectrum`, `lyrics`, `tag_writer`, `track_analysis`, and the parts of the desktop
+app that need no window: `app_core` (rules and maths), `look` (themes, spectrum painting) and
+`i18n` (texts). A feature both apps have belongs there, not here. `audio_engine` is not used,
+it depends on GPUI and on an output that pulls; this player is pulled from by one Java thread
+instead.
+
+What the app has and what is still missing against the desktop: `.docs/android-parity.md`.
 
 ## Files
 
 Rust:
 - `jni.rs` — every exported function, the process-wide `App`, the logcat logger. The only
   file with unsafe code; the rest of the crate denies it.
+- `app.rs` — `App`: library, player and settings together, and `look`, the colours and the
+  spectrum in force.
+- `commands.rs` — what is asked for once in a while, by name and with JSON both ways
+  (`Native.call("playlist.merge", …)`). A new feature starts as a command; only what runs per
+  row or frame gets a function in `jni.rs`.
+- `prefs.rs` — the settings, one JSON file with the desktop's keys. Unknown keys are kept, so
+  an older version or a later stage's server accounts lose nothing.
 - `player.rs` — `Player`: decode, gain and equalizer into the output's buffer, what follows
-  what, the spectrum tap. `queue.rs` — order, shuffle, repeat, saving. `timeline.rs` — which
-  track and position the playback head is at. `stream.rs` — one file as stereo `f32`.
+  what, the crossfade, the spectrum tap. `queue.rs` — order, shuffle, repeat, what was queued
+  by hand, saving. `timeline.rs` — which track and position the playback head is at.
+  `stream.rs` — one file as stereo `f32`. `timer.rs` — the sleep timer.
 - `library.rs` — `Library`: scan, the lists, search, covers. `rows.rs` — a list row and its
   encoding.
+- `visual.rs` — everything that moves with the music. `mesh.rs` — `look`'s canvas as one
+  triangle buffer for `Canvas.drawVertices`.
 
 Java, in `android/app/src/main/java/io/github/codepls302/pawse/`:
-- `Native` — the declarations. `Row` — the decoder for `rows.rs`.
-- `Player` — the output and the thread that feeds it, audio focus, commands from the UI.
-  `PlaybackService` — foreground service, media session, notification.
-- `Scanner` — MediaStore to `Native.scan`. `Covers` — bitmap loading and cache.
-- `MainActivity` — the window, page stack, mini player, menus. `Page` and its subclasses —
-  one screen each. `RowView`, `RowAdapter`, `SpectrumView` — drawn by hand. `Ui`, `Theme` —
-  building and colouring views. `Settings` — preferences.
+- `Native` — the declarations. `Row` — the decoder for `rows.rs`. `Json`, `Words` — commands'
+  arguments and answers, `i18n` strings by name.
+- `Player` — the output and the thread that feeds it, audio focus, commands from the UI, the
+  listening history. `PlaybackService` — foreground service, media session, notification.
+- `Scanner` — MediaStore to `Native.scan`. `Covers` — bitmap loading and cache. `Files` —
+  pickers, import, export, what other apps open or share.
+- `MainActivity` — the window, page stack, tabs, mini player, keyboard. `Page` and its
+  subclasses — one screen each: `ListPage` for every list, `NowPlayingPage`, `LyricsPage`,
+  `SettingsPage`, `ToolsPage`, … `Menus` — the menus of rows and pages, `Sheet` — one of them
+  on screen, `Form` — rows of settings.
+- `RowView`, `RowAdapter`, `LyricsView`, `SpectrumView`, `Backdrop` — drawn by hand. `Motion` —
+  the one clock for all that moves, off when none of it is in sight. `Picture` — one buffer
+  of `mesh.rs`.
+- `Ui`, `Theme`, `Fonts` — building and colouring views. `Settings` — a copy of the
+  preferences for the views.
 
 ## Rules
 
@@ -42,6 +65,8 @@ Java, in `android/app/src/main/java/io/github/codepls302/pawse/`:
   the output at the new rate. An edit that changes what comes next makes the buffer `stale`,
   and it is refilled from the audible position.
 - Files above 192 kHz (DSD, 352.8 kHz PCM) are halved until the mixer takes them.
+- A track that fades into the next is mixed by `render`; the timeline moves on at the start
+  of the fade, like the desktop's.
 - No timers while paused or in the background. The feeding thread sleeps until the output's
   buffer is half empty and not at all when paused; the output, file and decoder are released
   30 s after a pause. Progress and spectrum ticks run only while on screen.
@@ -50,12 +75,22 @@ Java, in `android/app/src/main/java/io/github/codepls302/pawse/`:
 - A panic must not cross into Java: `with` catches it and returns the type's default. That
   is why the profile unwinds; with `panic = "abort"` one bad file would end the app.
 - Without *Read all files* the app sees only what MediaStore calls audio. That leaves out
-  `.ape`, `.dsf`, `.dff`, `.cue`, folder covers and `.lrc`.
+  `.ape`, `.dsf`, `.dff`, `.cue`, `.mka`, `.caf`, `.mp1`, `.mp2`, folder covers and `.lrc`, and
+  Android asks before each change to a file's tags.
+- Files the tag reader does not know (Matroska, CAF, ADPCM) are listed under their file name
+  if the decoder can play them. The desktop leaves them out.
+- A `.lrc` is read when the lyrics page opens, not from the last scan: MediaStore does not say
+  when one changes.
+- The views ask for texts by name (`Words.tr`). `every_string_the_views_ask_for_exists` reads
+  the Java sources and fails on one that is not in `i18n`.
+- `Theme` darkens or lightens secondary text until it can be read, and `Backdrop` thickens its
+  veil where a cover would swallow the text. The desktop does neither, its text lies on panels.
 
 ## Size
 
 Choices behind the `android` profile, for arm64 and measured on an emulator on an M-series
-Mac (decoding speed as a multiple of real time; `stream.rs`, `decode_speed` repeats it):
+Mac with the first version of the app (decoding speed as a multiple of real time;
+`stream.rs`, `decode_speed` repeats it):
 
 | `opt-level` | library | FLAC | MP3 | AAC | ALAC 96/24 | Opus | DSD64 |
 |---|---|---|---|---|---|---|---|
@@ -66,9 +101,7 @@ Mac (decoding speed as a multiple of real time; `stream.rs`, `decode_speed` repe
 `3` for the decoders only, on top of `z`, comes out no smaller than `s` and no faster where
 it matters. Fat LTO needs `crate-type = ["cdylib"]` alone, an `rlib` beside it disables it.
 
-## Left out
-
-Jellyfin, Subsonic, DLNA, Spotify, YouTube Music, torrents, casting and the web remote (the
-app has no network code and no internet permission), scrobbling, Discord, crossfade, lyrics,
-tag editing, genres, `.m3u` files, radio and similar tracks, transcription, 3D cover art,
-further themes, spectrum styles and languages, MKV, CAF, ADPCM, MP1 and MP2.
+`build.rs` packs the relocations in Android's own format, which Android 8 reads: 0.5 MB less.
+What the larger parts cost in the APK: nine free fonts 0.6 MB (`assets/fonts`, with their
+licence), the formats beyond the common ones 0.2 MB. In the library lofty is the biggest
+(0.7 MB), then libopus, Rust's `core` and SQLite.

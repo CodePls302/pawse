@@ -241,6 +241,7 @@ final class EqualizerPage extends Page {
 
     private final class Curve extends View {
         private static final int REACH = 48;
+        private static final int[] GRID = {50, 100, 200, 500, 1000, 2000, 5000, 10_000};
         final float[] values = new float[POINTS];
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path path = new Path();
@@ -280,7 +281,7 @@ final class EqualizerPage extends Page {
             paint.setTypeface(Ui.plain);
             paint.setTextSize(10 * ui.dp);
             paint.setStrokeWidth(ui.dp);
-            for (int hz : new int[] {50, 100, 200, 500, 1000, 2000, 5000, 10_000}) {
+            for (int hz : GRID) {
                 paint.setColor(Theme.faded(muted, 40));
                 canvas.drawLine(x(hz), 0, x(hz), bottom, paint);
                 paint.setColor(muted);

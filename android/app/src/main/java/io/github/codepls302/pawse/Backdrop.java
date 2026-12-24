@@ -33,6 +33,7 @@ final class Backdrop extends View implements Motion.Dancer {
     private Bitmap cover, blurred, before, glow;
     private int[] pixels = {};
     private int average;
+    private int veilHeight, veilTop, veilBottom;
     private float sigma = -1, progress = 1;
     private boolean onCoverPage, blur, glowing, shown;
     private ValueAnimator fade;
@@ -117,9 +118,8 @@ final class Backdrop extends View implements Motion.Dancer {
             int color = Theme.color(Theme.BACKGROUND);
             float strength = settings.number("blur_interface_opacity") / 100;
             float needed = blurred == null ? 0 : readable(color);
-            veil.setShader(new LinearGradient(0, 0, 0, height,
-                    faded(color, Math.max(needed, VEIL_TOP * strength)),
-                    faded(color, Math.max(needed, VEIL_BOTTOM * strength)), Shader.TileMode.CLAMP));
+            setVeil(height, faded(color, Math.max(needed, VEIL_TOP * strength)),
+                    faded(color, Math.max(needed, VEIL_BOTTOM * strength)));
             canvas.drawRect(0, 0, width, height, veil);
         }
         if (glowing && !drawnAlready() && app.player.isOpen()) {
@@ -135,6 +135,14 @@ final class Backdrop extends View implements Motion.Dancer {
             target.set(0, 0, width, height);
             canvas.drawBitmap(glow, null, target, paint);
         }
+    }
+
+    private void setVeil(int height, int top, int bottom) {
+        if (height == veilHeight && top == veilTop && bottom == veilBottom) return;
+        veilHeight = height;
+        veilTop = top;
+        veilBottom = bottom;
+        veil.setShader(new LinearGradient(0, 0, 0, height, top, bottom, Shader.TileMode.CLAMP));
     }
 
     /**
