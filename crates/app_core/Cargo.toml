@@ -12,6 +12,8 @@ lyrics = { path = "../lyrics", default-features = false }
 music_indexer = { path = "../music_indexer" }
 music_library = { path = "../music_library" }
 playlist_file = { path = "../playlist_file" }
+tag_writer = { path = "../tag_writer" }
+anyhow = { workspace = true }
 log = { workspace = true }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }

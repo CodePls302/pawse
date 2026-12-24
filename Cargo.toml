@@ -45,6 +45,7 @@ members = [
     "crates/transcription",
     "crates/equalizer",
     "crates/loudness",
+    "crates/track_analysis",
     "crates/autoeq",
     "crates/text_blur",
     "crates/system_tray",

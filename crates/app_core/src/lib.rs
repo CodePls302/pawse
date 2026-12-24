@@ -15,4 +15,5 @@ pub mod playlist_summary;
 pub mod queue;
 pub mod settings;
 pub mod sleep_schedule;
+pub mod tag_edit;
 pub mod view_order;

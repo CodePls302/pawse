@@ -258,6 +258,7 @@ dependencies = [
 name = "app_core"
 version = "1.0.0"
 dependencies = [
+ "anyhow",
  "chrono",
  "equalizer",
  "i18n",
@@ -271,6 +272,7 @@ dependencies = [
  "rstest",
  "serde",
  "serde_json",
+ "tag_writer",
  "tempfile",
 ]
 
@@ -6658,6 +6660,7 @@ dependencies = [
  "tempfile",
  "text_blur",
  "torrent",
+ "track_analysis",
  "transcription",
  "ui_components",
  "ui_resources",
@@ -9748,6 +9751,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
+]
+
+[[package]]
+name = "track_analysis"
+version = "1.0.0"
+dependencies = [
+ "audio_common",
+ "audio_decoder",
+ "spectrum",
+ "tempfile",
 ]
 
 [[package]]

@@ -15,7 +15,7 @@ and when — `PlaybackOpener`, `Player`, the AirPlay and cast targets (`pawse/sr
 
 - `engine.rs` — `AudioEngine` (the handle) and `AudioEngineLoop` (the thread): commands,
   fades, seeking, release deadline, arming and starting a crossfade.
-- `crossfade.rs` — the crossfade's pure half: the equal-power curve (`gains`), the fade
+- `crossfade.rs`, `audio_common::crossfade` — the crossfade's pure half: the equal-power curve (`gains`), the fade
   length rule (`fade_length`), which formats mix (`can_mix`), the frame-by-frame mix
   (`Ramp`), and the fading-out track (`Outgoing`, `Mixing`); `trim_to` / `frames_until`
   (the cue cut both tracks use).
@@ -231,7 +231,7 @@ what (`pawse/src/crossfade.rs`); the engine only mixes what it was armed with.
   decode and the end of the track. A seek drops only the mix (`do_seek`): it lands in the
   incoming track and the outgoing one is not heard again; behind a seek fade the jump to unity
   is covered by the fade.
-- Tests: `crossfade.rs` covers the curve, the length rule, the format rule and the mix of two
+- Tests: `audio_common::crossfade` covers the curve, the length rule, the format rule and the mix of two
   lengths; `engine.rs` runs whole crossfades over generated WAVs (overlap and continuity, own
   gains, disarm and a format mismatch, seek, skip and pause during the fade).
 
