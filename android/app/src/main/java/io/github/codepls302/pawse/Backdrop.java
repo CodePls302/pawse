@@ -32,6 +32,7 @@ final class Backdrop extends View implements Motion.Dancer {
     private final RectF target = new RectF();
     private Bitmap cover, blurred, before, glow;
     private int[] pixels = {};
+    private int average;
     private float sigma = -1, progress = 1;
     private boolean onCoverPage, blur, glowing, shown;
     private ValueAnimator fade;
@@ -83,6 +84,7 @@ final class Backdrop extends View implements Motion.Dancer {
     private void show(Bitmap next) {
         before = blurred;
         blurred = next;
+        if (next != null) average = mean(next);
         if (fade != null) fade.cancel();
         fade = ValueAnimator.ofFloat(0, 1).setDuration(FADE_MS);
         fade.addUpdateListener(animator -> {
@@ -114,8 +116,10 @@ final class Backdrop extends View implements Motion.Dancer {
             drawCover(canvas, blurred, COVER_OPACITY * progress);
             int color = Theme.color(Theme.BACKGROUND);
             float strength = settings.number("blur_interface_opacity") / 100;
-            veil.setShader(new LinearGradient(0, 0, 0, height, faded(color, VEIL_TOP * strength),
-                    faded(color, VEIL_BOTTOM * strength), Shader.TileMode.CLAMP));
+            float needed = blurred == null ? 0 : readable(color);
+            veil.setShader(new LinearGradient(0, 0, 0, height,
+                    faded(color, Math.max(needed, VEIL_TOP * strength)),
+                    faded(color, Math.max(needed, VEIL_BOTTOM * strength)), Shader.TileMode.CLAMP));
             canvas.drawRect(0, 0, width, height, veil);
         }
         if (glowing && !drawnAlready() && app.player.isOpen()) {
@@ -131,6 +135,33 @@ final class Backdrop extends View implements Motion.Dancer {
             target.set(0, 0, width, height);
             canvas.drawBitmap(glow, null, target, paint);
         }
+    }
+
+    /**
+     * The least veil that keeps text legible. The desktop's text sits on panels; here it sits right
+     * on the picture, where a dark cover swallows a light theme.
+     */
+    private float readable(int background) {
+        int text = Theme.color(Theme.TEXT);
+        float veil = 0;
+        int picture = Theme.mix(background, average, COVER_OPACITY);
+        while (veil < 1 && Theme.contrast(text, Theme.mix(picture, background, veil)) < Theme.READABLE) {
+            veil += 0.05f;
+        }
+        return veil;
+    }
+
+    private static int mean(Bitmap picture) {
+        int red = 0, green = 0, blue = 0, count = 0;
+        for (int y = 4; y < RASTER; y += 8) {
+            for (int x = 4; x < RASTER; x += 8, count++) {
+                int color = picture.getPixel(x, y);
+                red += Color.red(color);
+                green += Color.green(color);
+                blue += Color.blue(color);
+            }
+        }
+        return Color.rgb(red / count, green / count, blue / count);
     }
 
     private static int faded(int color, float opacity) {

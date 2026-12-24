@@ -26,7 +26,7 @@ final class LyricsPage extends Page {
         super(app);
         title = tr("lyrics");
         words = new LyricsView(app, this::showIcons);
-        empty = ui.prose("", 15, Theme.MUTED);
+        empty = ui.prose("", 15, Theme.TEXT);
         empty.setGravity(Gravity.CENTER);
         FrameLayout frame = new FrameLayout(app);
         frame.addView(words);

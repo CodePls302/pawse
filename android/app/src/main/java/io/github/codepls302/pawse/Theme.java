@@ -1,5 +1,7 @@
 package io.github.codepls302.pawse;
 
+import android.graphics.Color;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -9,6 +11,8 @@ final class Theme {
     static final int SURFACE = 5, ON_SURFACE = 6, QUIET = 7, LINE = 8, SELECTED = 9, ON_SELECTED = 10;
     static final int ACTIVE = 11, POPOVER = 12, ON_POPOVER = 13, BAR = 14, DANGER = 15;
     private static final int COUNT = 16;
+    /** The least contrast for small text, by the accessibility guidelines. */
+    static final float READABLE = 4.5f;
 
     private static final int[] LIGHT = {
         0xffffffff, 0xff0a0a0a, 0xff737373, 0xff171717, 0xfffafafa, 0xfff5f5f5, 0xff171717, 0xfff5f5f5,
@@ -41,9 +45,19 @@ final class Theme {
         JSONArray list = look.optJSONArray("colors");
         if (list == null || list.length() != COUNT) return;
         for (int i = 0; i < COUNT; i++) colors[i] = list.optInt(i);
+        // Some themes write secondary text fainter than a phone in daylight can show.
+        int muted = colors[MUTED];
+        for (float share = 0.1f; share < 1 && contrast(colors[MUTED], colors[BACKGROUND]) < READABLE; share += 0.1f) {
+            colors[MUTED] = mix(muted, colors[TEXT], share);
+        }
         dark = look.optBoolean("dark");
         JSONObject settings = look.optJSONObject("spectrum");
         if (settings != null) spectrum = settings;
+    }
+
+    static float contrast(int a, int b) {
+        float x = Color.luminance(a) + 0.05f, y = Color.luminance(b) + 0.05f;
+        return Math.max(x / y, y / x);
     }
 
     static int faded(int color, int alpha) {
