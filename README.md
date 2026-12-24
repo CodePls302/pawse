@@ -121,7 +121,7 @@ flatpak run io.github.popovpsk.pawse
 
 A native app for the music on the phone itself, Android 8.0 and up, about 8 MB. It shares the desktop's decoder, library, equalizer, themes and spectrum, so formats, tags and gapless playback behave the same.
 
-<img alt="Pawse on Android: albums, the player, synced lyrics, and the equalizer" src=".docs/screenshots/android.jpg" width="720">
+<img alt="Pawse on Android: albums, the player, synced lyrics, the equalizer" src=".docs/screenshots/android.jpg" width="840">
 
 - Albums, artists, genres, tracks and playlists with the desktop's sorts and layouts; playlist files, covers, groups and merging; a tag editor for tracks and albums.
 - Gapless playback, crossfade, volume normalization, a parametric equalizer, sleep timer, and a queue you can reorder.
