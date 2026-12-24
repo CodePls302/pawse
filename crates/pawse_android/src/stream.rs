@@ -22,6 +22,13 @@ pub struct TrackFile {
     pub duration_ms: Option<u64>,
 }
 
+impl TrackFile {
+    /// One track of a cue sheet rather than a file of its own.
+    pub fn is_slice(&self) -> bool {
+        self.start_ms > 0 || self.duration_ms.is_some()
+    }
+}
+
 /// What the file holds, for the line under the title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SourceFormat {
@@ -57,6 +64,8 @@ pub struct Stream {
     skip: u64,
     /// Output frames left before a cue track ends inside its file.
     left: Option<u64>,
+    /// Output frames until the end of the track as far as the file says, for a crossfade.
+    remaining: Option<u64>,
     samples: Vec<f32>,
     planar: [Vec<f32>; 2],
     halved: [Vec<f32>; 2],
@@ -127,6 +136,8 @@ impl Stream {
             },
             skip: frames(target_ms as f64 - landed_ms).min(MAX_SKIP_SECONDS * u64::from(rate)),
             left,
+            remaining: left
+                .or_else(|| whole_ms.map(|whole| frames(whole.saturating_sub(target_ms) as f64))),
             samples: Vec::new(),
             planar: Default::default(),
             halved: Default::default(),
@@ -149,6 +160,11 @@ impl Stream {
 
     pub fn format(&self) -> SourceFormat {
         self.format
+    }
+
+    /// Frames left to decode. `None` if the file does not say how long it is.
+    pub fn remaining(&self) -> Option<u64> {
+        self.remaining
     }
 
     pub fn replay_gain(&self) -> Option<ReplayGain> {
@@ -183,6 +199,9 @@ impl Stream {
                 self.halve(out);
             }
             self.trim(out);
+        }
+        if let Some(remaining) = &mut self.remaining {
+            *remaining = remaining.saturating_sub(out.len() as u64 / 2);
         }
         Ok(true)
     }

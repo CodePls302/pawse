@@ -11,29 +11,38 @@
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use equalizer::{Band, Kind as BandKind};
+use app_core::queue::QueueSource;
 use jni::errors::{Error, LogErrorAndDefault};
-use jni::objects::{JByteArray, JByteBuffer, JClass, JFloatArray, JLongArray, JString};
+use jni::objects::{JByteArray, JByteBuffer, JClass, JFloatArray, JIntArray, JLongArray, JString};
 use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::{Env, EnvUnowned, jni_mangle};
-use music_library::{AllTracksSort, LibraryRepository};
+use music_library::LibraryRepository;
 
-use crate::library::{Library, MediaFile, Scanned, View};
-use crate::player::{Player, Rendered};
-use crate::queue::{Queue, Repeat};
+use crate::app::{App, lock, speak};
+use crate::commands;
+use crate::library::{MediaFile, Scanned, View};
+use crate::mesh::{FACES, GLYPHS, RECORD};
+use crate::player::{Rendered, Tracks};
+use crate::prefs::Store;
+use crate::queue::{Source, repeat_code, repeat_from_code};
 use crate::rows::{Kind, Row, SEPARATOR};
+use crate::visual::Picture;
 
-const RECORD: char = '\u{1e}';
-/// Centre of the first equalizer slider; each next one is an octave up.
-const LOWEST_BAND_HZ: f64 = 31.25;
-
-struct App {
-    library: Arc<Library>,
-    player: Player,
-    session: PathBuf,
+/// What there is before the library is open: enough to show the first frame.
+struct Start {
+    directory: PathBuf,
+    locale: String,
+    settings: Arc<Store>,
 }
 
+static START: OnceLock<Start> = OnceLock::new();
 static APP: OnceLock<App> = OnceLock::new();
+
+fn started() -> Result<&'static Start, Error> {
+    START
+        .get()
+        .ok_or_else(|| Error::ParseFailed("init was not called".into()))
+}
 
 fn app() -> Result<&'static App, Error> {
     APP.get()
@@ -60,51 +69,151 @@ fn head(value: jlong) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
 
+fn view_of(code: jint, argument: jlong, text: String) -> View {
+    match code {
+        0 => View::Tracks,
+        1 => View::Albums,
+        2 => View::Artists,
+        3 => View::Playlists,
+        4 => View::Album(argument),
+        5 => View::Artist(argument),
+        6 => View::Playlist(argument),
+        7 => View::Liked,
+        8 => View::Search(text),
+        9 => View::Genres,
+        10 => View::Genre(text),
+        11 => View::OwnPlaylists,
+        _ => View::Coverless,
+    }
+}
+
 fn track_ids(rows: &[Row]) -> impl Iterator<Item = i64> + '_ {
     rows.iter()
         .filter(|row| row.kind == Kind::Track)
         .map(|row| row.id)
 }
 
+/// Read the settings, choose the language, and return the settings as JSON. `old` is what the
+/// first version kept in shared preferences. Quick enough for the main thread.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn init<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    directory: JString<'local>,
+    locale: JString<'local>,
+    old: JString<'local>,
+) -> JString<'local> {
+    env.with_env(|env| -> Result<JString<'local>, Error> {
+        if START.get().is_none() {
+            #[cfg(target_os = "android")]
+            logcat::init();
+            let directory = PathBuf::from(directory.try_to_string(env)?);
+            let settings = Arc::new(Store::open(&directory, &old.try_to_string(env)?));
+            let locale = locale.try_to_string(env)?;
+            speak(&settings.get().language, &locale);
+            let _ = START.set(Start {
+                directory,
+                locale,
+                settings,
+            });
+        }
+        JString::from_str(env, started()?.settings.snapshot())
+    })
+    .resolve::<LogErrorAndDefault>()
+}
+
+/// Change one setting and return it as it was understood. Both ways are JSON.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn set<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    key: JString<'local>,
+    value: JString<'local>,
+) -> JString<'local> {
+    env.with_env(|env| -> Result<JString<'local>, Error> {
+        let start = started()?;
+        let key = key.try_to_string(env)?;
+        let value = serde_json::from_str(&value.try_to_string(env)?).unwrap_or_default();
+        let kept = start.settings.set(&key, value);
+        if key == "language" {
+            speak(&start.settings.get().language, &start.locale);
+        }
+        if let Some(app) = APP.get() {
+            app.apply(&key);
+        }
+        JString::from_str(env, kept.unwrap_or_default().to_string())
+    })
+    .resolve::<LogErrorAndDefault>()
+}
+
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn save_settings<'local>(mut env: EnvUnowned<'local>, _class: JClass<'local>) {
+    env.with_env(|_| -> Result<(), Error> {
+        started()?.settings.save();
+        Ok(())
+    })
+    .resolve::<LogErrorAndDefault>()
+}
+
+/// A string of the interface in the language in use, by the name the desktop has for it.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn text<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    name: JString<'local>,
+) -> JString<'local> {
+    env.with_env(|env| -> Result<JString<'local>, Error> {
+        let name = name.try_to_string(env)?;
+        JString::from_str(env, i18n::text(&name).unwrap_or(&name))
+    })
+    .resolve::<LogErrorAndDefault>()
+}
+
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn n_tracks<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    count: jint,
+) -> JString<'local> {
+    env.with_env(|env| -> Result<JString<'local>, Error> {
+        JString::from_str(env, i18n::strings().n_tracks(i64::from(count)))
+    })
+    .resolve::<LogErrorAndDefault>()
+}
+
 #[jni_mangle("io.github.codepls302.pawse.Native")]
 pub extern "system" fn open<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
-    directory: JString<'local>,
 ) -> jboolean {
-    env.with_env(|env| -> Result<jboolean, Error> {
+    env.with_env(|_| -> Result<jboolean, Error> {
         if APP.get().is_some() {
             return Ok(true);
         }
-        #[cfg(target_os = "android")]
-        logcat::init();
-        let directory = PathBuf::from(directory.try_to_string(env)?);
-        let library = match Library::open(&directory.join("library.db")) {
-            Ok(library) => Arc::new(library),
+        let start = started()?;
+        match App::open(&start.directory, Arc::clone(&start.settings)) {
+            Ok(app) => Ok(APP.set(app).is_ok()),
             Err(error) => {
                 log::error!("cannot open the library: {error}");
-                return Ok(false);
+                Ok(false)
             }
-        };
-        let files = Arc::clone(&library);
-        let player = Player::new(Box::new(move |id| files.track_file(id)));
-        let session = directory.join("session");
-        if let Ok(saved) = std::fs::read_to_string(&session)
-            && let Some((queue, position)) = saved.split_once('\n')
-            && let Some(queue) = Queue::restore(queue)
-        {
-            *player.queue() = queue;
-            player.unload(position.trim().parse().unwrap_or(0));
         }
-        Ok(APP
-            .set(App {
-                library,
-                player,
-                session,
-            })
-            .is_ok())
     })
     .resolve::<LogErrorAndDefault>()
+}
+
+/// Run one of the commands of `commands.rs`.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn call<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    name: JString<'local>,
+    arguments: JString<'local>,
+) -> JString<'local> {
+    with(env, |env, app| {
+        let (name, arguments) = (name.try_to_string(env)?, arguments.try_to_string(env)?);
+        JString::from_str(env, commands::call(app, &name, &arguments))
+    })
 }
 
 #[jni_mangle("io.github.codepls302.pawse.Native")]
@@ -114,13 +223,7 @@ pub extern "system" fn save<'local>(
     position_ms: jlong,
 ) {
     with(env, |_, app| {
-        let text = format!("{}\n{}", app.player.queue().save(), head(position_ms));
-        let fresh = app.session.with_extension("new");
-        if let Err(error) =
-            std::fs::write(&fresh, text).and_then(|()| std::fs::rename(&fresh, &app.session))
-        {
-            log::warn!("cannot save the queue: {error}");
-        }
+        app.save_session(head(position_ms));
         Ok(())
     });
 }
@@ -179,26 +282,51 @@ pub extern "system" fn list<'local>(
     _class: JClass<'local>,
     view: jint,
     argument: jlong,
-    query: JString<'local>,
+    text: JString<'local>,
 ) -> jlong {
     with(env, |env, app| {
-        let view = match view {
-            0 => View::Tracks(match argument {
-                1 => AllTracksSort::Artist,
-                2 => AllTracksSort::Album,
-                3 => AllTracksSort::DateAdded,
-                _ => AllTracksSort::Title,
-            }),
-            1 => View::Albums,
-            2 => View::Artists,
-            3 => View::Playlists,
-            4 => View::Album(argument),
-            5 => View::Artist(argument),
-            6 => View::Playlist(argument),
-            7 => View::Liked,
-            _ => View::Search(query.try_to_string(env)?),
-        };
-        Ok(app.library.open_list(stored(app.library.rows(&view))))
+        let text = text.try_to_string(env)?;
+        let rows = stored(app.library.rows(&view_of(view, argument, text)));
+        Ok(app.library.open_list(rows))
+    })
+}
+
+/// What the top of a page says: `title␟subtitle␟detail␟covers␟flags␟tracks`.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn summary<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    view: jint,
+    argument: jlong,
+    text: JString<'local>,
+) -> JString<'local> {
+    with(env, |env, app| {
+        let text = text.try_to_string(env)?;
+        let summary = stored(app.library.summary(&view_of(view, argument, text)));
+        let covers: Vec<String> = summary.covers.iter().map(i64::to_string).collect();
+        let fields = [
+            summary.title,
+            summary.subtitle,
+            summary.detail,
+            covers.join(","),
+            summary.flags,
+            summary.tracks.to_string(),
+        ];
+        JString::from_str(env, fields.join(&SEPARATOR.to_string()))
+    })
+}
+
+/// A list of just these tracks.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn list_of<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    tracks: JLongArray<'local>,
+) -> jlong {
+    with(env, |env, app| {
+        let mut ids = vec![0; tracks.len(env)?];
+        tracks.get_region(env, 0, &mut ids)?;
+        Ok(app.library.open_list(stored(app.library.rows_for(&ids))))
     })
 }
 
@@ -208,11 +336,8 @@ pub extern "system" fn queue_list<'local>(
     _class: JClass<'local>,
 ) -> jlong {
     with(env, |_, app| {
-        let tracks: Vec<i64> = {
-            let queue = app.player.queue();
-            queue.entries().iter().map(|entry| entry.track).collect()
-        };
-        Ok(app.library.open_list(stored(app.library.rows_for(&tracks))))
+        let rows = stored(commands::queue_rows(app));
+        Ok(app.library.open_list(rows))
     })
 }
 
@@ -250,6 +375,7 @@ pub extern "system" fn close<'local>(env: EnvUnowned<'local>, _class: JClass<'lo
 }
 
 /// Replace the queue with a list's tracks. `index` is a row, or -1 for no particular one.
+/// `kind` says where the list comes from: 1 the playlist `id`, 2 all tracks, 0 elsewhere.
 #[jni_mangle("io.github.codepls302.pawse.Native")]
 pub extern "system" fn play<'local>(
     env: EnvUnowned<'local>,
@@ -257,8 +383,11 @@ pub extern "system" fn play<'local>(
     list: jlong,
     index: jint,
     shuffle: jboolean,
+    kind: jint,
+    id: jlong,
+    name: JString<'local>,
 ) -> jboolean {
-    with(env, |_, app| {
+    with(env, |env, app| {
         let rows = app.library.list(list);
         let tracks: Vec<i64> = track_ids(&rows).collect();
         if tracks.is_empty() {
@@ -269,7 +398,15 @@ pub extern "system" fn play<'local>(
             Err(_) if shuffle => (crate::queue::random_seed() % tracks.len() as u64) as usize,
             Err(_) => 0,
         };
-        app.player.queue().replace(&tracks, start, shuffle);
+        let source = Source {
+            kind: match kind {
+                1 => QueueSource::Playlist(id),
+                2 => QueueSource::AllTracks,
+                _ => QueueSource::Unknown,
+            },
+            name: name.try_to_string(env)?,
+        };
+        app.player.queue().replace(&tracks, start, shuffle, source);
         Ok(true)
     })
 }
@@ -290,13 +427,8 @@ pub extern "system" fn enqueue<'local>(
             Err(_) => &rows[..],
         };
         let tracks: Vec<i64> = track_ids(picked).collect();
-        let mut queue = app.player.queue();
-        if next {
-            queue.play_next(&tracks);
-        } else {
-            queue.append(&tracks);
-        }
-        Ok(tracks.len() as jint)
+        let unique = app.settings.with(|settings| settings.queue_deduplication);
+        Ok(app.player.queue().enqueue(&tracks, next, unique) as jint)
     })
 }
 
@@ -322,7 +454,7 @@ pub extern "system" fn edit_queue<'local>(
                 false
             }
             _ => {
-                queue.replace(&[], 0, false);
+                queue.replace(&[], 0, false, Source::default());
                 true
             }
         })
@@ -337,7 +469,7 @@ pub extern "system" fn modes<'local>(
     repeat: jint,
 ) {
     with(env, |_, app| {
-        app.player.set_modes(shuffle, Repeat::from_code(repeat));
+        app.player.set_modes(shuffle, repeat_from_code(repeat));
         Ok(())
     });
 }
@@ -407,6 +539,14 @@ pub extern "system" fn render<'local>(
 }
 
 #[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn finished<'local>(env: EnvUnowned<'local>, _class: JClass<'local>) {
+    with(env, |_, app| {
+        app.player.finished();
+        Ok(())
+    });
+}
+
+#[jni_mangle("io.github.codepls302.pawse.Native")]
 pub extern "system" fn advance<'local>(
     env: EnvUnowned<'local>,
     _class: JClass<'local>,
@@ -447,7 +587,8 @@ pub extern "system" fn unload<'local>(
     });
 }
 
-/// `[track, position ms, queue index, queue length, shuffle, repeat, queue revision, slot]`
+/// `[track, position ms, queue index, queue length, shuffle, repeat, queue revision, slot,
+/// made by hand, playlist it came from]`
 #[jni_mangle("io.github.codepls302.pawse.Native")]
 pub extern "system" fn now<'local>(
     env: EnvUnowned<'local>,
@@ -457,13 +598,17 @@ pub extern "system" fn now<'local>(
 ) -> jboolean {
     with(env, |env, app| {
         let now = app.player.now(head(at));
+        let mut state = [0; 10];
         let (shuffle, repeat, revision) = {
             let queue = app.player.queue();
+            state[8] = jlong::from(queue.is_custom());
+            if let QueueSource::Playlist(id) = queue.source().kind {
+                state[9] = id;
+            }
             (queue.is_shuffled(), queue.repeat(), queue.revision())
         };
-        let mut state = [0; 8];
         state[4] = jlong::from(shuffle);
-        state[5] = jlong::from(repeat.code());
+        state[5] = jlong::from(repeat_code(repeat));
         state[6] = jlong::from(revision);
         if let Some(now) = &now {
             state[0] = now.entry.track;
@@ -578,72 +723,7 @@ pub extern "system" fn like<'local>(
 ) {
     with(env, |_, app| {
         stored(app.library.repo().set_liked(track, on));
-        Ok(())
-    });
-}
-
-/// 0 create (returns the id), 1 rename, 2 delete, 3 add a track, 4 remove a track.
-#[jni_mangle("io.github.codepls302.pawse.Native")]
-pub extern "system" fn edit_playlist<'local>(
-    env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    operation: jint,
-    playlist: jlong,
-    track: jlong,
-    name: JString<'local>,
-) -> jlong {
-    with(env, |env, app| {
-        let repo = app.library.repo();
-        match operation {
-            0 => return Ok(stored(repo.create_playlist(&name.try_to_string(env)?))),
-            1 => stored(repo.rename_playlist(playlist, &name.try_to_string(env)?)),
-            2 => stored(repo.delete_playlist(playlist)),
-            3 => stored(repo.add_track_to_playlist(playlist, track)),
-            _ => stored(repo.remove_track_from_playlist(playlist, track)),
-        }
-        Ok(playlist)
-    })
-}
-
-/// One gain in dB per octave band from 31 Hz up; an empty array switches it off.
-#[jni_mangle("io.github.codepls302.pawse.Native")]
-pub extern "system" fn equalizer<'local>(
-    env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    gains: JFloatArray<'local>,
-) {
-    with(env, |env, app| {
-        let mut values = vec![0.0; gains.len(env)?];
-        gains.get_region(env, 0, &mut values)?;
-        let bands: Vec<Band> = values
-            .iter()
-            .enumerate()
-            .map(|(octave, &gain)| {
-                let hz = LOWEST_BAND_HZ * f64::from(1u32 << octave.min(16));
-                Band::new(
-                    BandKind::Peak,
-                    hz,
-                    f64::from(gain),
-                    std::f64::consts::SQRT_2,
-                )
-                .clamped()
-            })
-            .collect();
-        app.player
-            .equalizer()
-            .set((!bands.is_empty()).then_some(bands));
-        Ok(())
-    });
-}
-
-#[jni_mangle("io.github.codepls302.pawse.Native")]
-pub extern "system" fn normalize<'local>(
-    env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    on: jboolean,
-) {
-    with(env, |_, app| {
-        app.player.normalize(on);
+        app.library.forget();
         Ok(())
     });
 }
@@ -660,23 +740,105 @@ pub extern "system" fn watch_spectrum<'local>(
     });
 }
 
-/// Levels then peaks in dB. Pass -1 for `at` while paused. `false` once nothing moves.
+/// Bring the spectrum up to `at`, or -1 while paused. `width` is that of the big one in
+/// density-independent pixels, 0 when only small ones show. `false` once nothing moves.
 #[jni_mangle("io.github.codepls302.pawse.Native")]
 pub extern "system" fn spectrum<'local>(
     env: EnvUnowned<'local>,
     _class: JClass<'local>,
     at: jlong,
     seconds: jfloat,
-    out: JFloatArray<'local>,
+    width: jfloat,
 ) -> jboolean {
-    with(env, |env, app| {
-        let mut values = vec![0.0; out.len(env)?];
-        let moving = app
-            .player
-            .spectrum(u64::try_from(at).ok(), seconds, &mut values);
-        out.set_region(env, 0, &values)?;
-        Ok(moving)
+    with(env, |_, app| {
+        let head = u64::try_from(at).ok();
+        Ok(lock(&app.visual).advance(&app.player, head, seconds, width))
     })
+}
+
+/// Draw 0 the spectrum, 1 the playing playlist's wave or 2 that at rest into `corners` and
+/// `colors`. Returns how many corners there are: more than fit means nothing was copied.
+/// `touch` is where a finger is, or -1.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn draw<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    picture: jint,
+    width: jfloat,
+    height: jfloat,
+    density: jfloat,
+    touch: jfloat,
+    corners: JFloatArray<'local>,
+    colors: JIntArray<'local>,
+) -> jint {
+    with(env, |env, app| {
+        let picture = match picture {
+            0 => Picture::Spectrum,
+            1 => Picture::LiveWave,
+            _ => Picture::RestingWave,
+        };
+        let mut visual = lock(&app.visual);
+        visual.draw(
+            picture,
+            width,
+            height,
+            density,
+            (touch >= 0.).then_some(touch),
+        );
+        let mesh = &visual.mesh;
+        if mesh.colors.len() <= colors.len(env)? && mesh.corners.len() <= corners.len(env)? {
+            corners.set_region(env, 0, &mesh.corners)?;
+            colors.set_region(env, 0, &mesh.colors)?;
+        }
+        Ok(mesh.colors.len() as jint)
+    })
+}
+
+/// The words of what [`draw`] drew last: `face␟size␟colour␟x␟middle␟text␞`.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn labels<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+) -> JString<'local> {
+    with(env, |env, app| {
+        JString::from_str(env, &lock(&app.visual).mesh.labels)
+    })
+}
+
+/// Widths of the characters from space to `~` in the three faces, at size 1.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn glyphs<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    widths: JFloatArray<'local>,
+) {
+    with(env, |env, app| {
+        let mut values = vec![0.; widths.len(env)?];
+        widths.get_region(env, 0, &mut values)?;
+        if values.len() == GLYPHS * FACES {
+            lock(&app.visual).mesh.glyphs = values;
+        }
+        Ok(())
+    });
+}
+
+/// The glow behind the app, for a screen of this size, as a small picture to stretch.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn glow<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    width: jfloat,
+    height: jfloat,
+    columns: jint,
+    pixels: JIntArray<'local>,
+) {
+    with(env, |env, app| {
+        let mut out = vec![0; pixels.len(env)?];
+        let columns = usize::try_from(columns).unwrap_or(1);
+        lock(&app.visual).glow(width, height, columns, &mut out);
+        pixels.set_region(env, 0, &out)?;
+        Ok(())
+    });
 }
 
 #[cfg(target_os = "android")]

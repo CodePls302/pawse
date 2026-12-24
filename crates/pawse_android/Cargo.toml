@@ -11,19 +11,32 @@ name = "pawse"
 crate-type = ["cdylib"]
 
 [dependencies]
+anyhow = { workspace = true }
+app_core = { path = "../app_core" }
 audio_common = { path = "../audio_common" }
 audio_decoder = { path = "../audio_decoder", default-features = false }
 dsd = { path = "../dsd" }
 equalizer = { path = "../equalizer" }
+i18n = { path = "../i18n" }
+look = { path = "../look" }
 loudness = { path = "../loudness" }
+lyrics = { path = "../lyrics", default-features = false }
+playlist_file = { path = "../playlist_file" }
 spectrum = { path = "../spectrum", default-features = false }
 music_library = { path = "../music_library" }
 music_indexer = { path = "../music_indexer" }
+tag_writer = { path = "../tag_writer" }
+track_analysis = { path = "../track_analysis" }
 flume = "0.12.0"
 jni = "0.22.4"
 log = { workspace = true }
+nucleo-matcher = "0.3"
+chrono = { version = "0.4", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
 rstest = "0.26"
 
 # Not `workspace = true`: the workspace *forbids* unsafe code, which a module cannot

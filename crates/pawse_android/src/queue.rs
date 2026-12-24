@@ -2,29 +2,23 @@
 
 use std::hash::{BuildHasher, Hasher};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Repeat {
-    #[default]
-    Off,
-    All,
-    One,
+use app_core::queue::{QueueSource, RepeatMode};
+
+pub fn repeat_from_code(code: i32) -> RepeatMode {
+    match code {
+        1 => RepeatMode::All,
+        2 => RepeatMode::One,
+        3 => RepeatMode::StopAfterTrack,
+        _ => RepeatMode::Off,
+    }
 }
 
-impl Repeat {
-    pub fn from_code(code: i32) -> Self {
-        match code {
-            1 => Repeat::All,
-            2 => Repeat::One,
-            _ => Repeat::Off,
-        }
-    }
-
-    pub fn code(self) -> i32 {
-        match self {
-            Repeat::Off => 0,
-            Repeat::All => 1,
-            Repeat::One => 2,
-        }
+pub fn repeat_code(repeat: RepeatMode) -> i32 {
+    match repeat {
+        RepeatMode::Off => 0,
+        RepeatMode::All => 1,
+        RepeatMode::One => 2,
+        RepeatMode::StopAfterTrack => 3,
     }
 }
 
@@ -35,6 +29,13 @@ pub struct Entry {
     pub track: i64,
 }
 
+/// What the queue was filled from. The name is shown above what is left of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Source {
+    pub kind: QueueSource,
+    pub name: String,
+}
+
 #[derive(Debug, Default)]
 pub struct Queue {
     entries: Vec<Entry>,
@@ -42,7 +43,13 @@ pub struct Queue {
     /// shuffle off puts the queue back.
     natural: Option<Vec<u32>>,
     position: usize,
-    repeat: Repeat,
+    /// How many tracks right behind the current one were queued by hand and are yet to
+    /// play. What was playing before goes on after them.
+    queued: usize,
+    /// Changed by hand since it was filled, so replacing it loses something.
+    custom: bool,
+    source: Source,
+    repeat: RepeatMode,
     last_uid: u32,
     revision: u32,
 }
@@ -60,15 +67,27 @@ impl Queue {
         self.entries.get(self.position).copied()
     }
 
+    pub fn queued(&self) -> usize {
+        self.queued
+    }
+
+    pub fn is_custom(&self) -> bool {
+        self.custom
+    }
+
+    pub fn source(&self) -> &Source {
+        &self.source
+    }
+
     pub fn is_shuffled(&self) -> bool {
         self.natural.is_some()
     }
 
-    pub fn repeat(&self) -> Repeat {
+    pub fn repeat(&self) -> RepeatMode {
         self.repeat
     }
 
-    pub fn set_repeat(&mut self, repeat: Repeat) {
+    pub fn set_repeat(&mut self, repeat: RepeatMode) {
         self.repeat = repeat;
     }
 
@@ -85,13 +104,39 @@ impl Queue {
         }
     }
 
-    pub fn replace(&mut self, tracks: &[i64], start: usize, shuffle: bool) {
+    pub fn replace(&mut self, tracks: &[i64], start: usize, shuffle: bool, source: Source) {
         self.entries = tracks.iter().map(|&track| self.entry(track)).collect();
         self.position = start.min(self.entries.len().saturating_sub(1));
         self.natural = None;
+        self.queued = 0;
+        self.custom = false;
+        self.source = source;
         self.revision += 1;
         if shuffle {
             self.set_shuffle(true, random_seed());
+        }
+    }
+
+    /// Follow a playlist that changed while it plays: its new tracks, the same current one
+    /// and what was queued by hand.
+    pub fn refresh(&mut self, tracks: &[i64], seed: u64) {
+        let Some(current) = self.current() else {
+            return;
+        };
+        let queued = self.entries[self.position + 1..][..self.queued].to_vec();
+        let Some(at) = tracks.iter().position(|&track| track == current.track) else {
+            return;
+        };
+        let shuffled = self.natural.take().is_some();
+        let mut entries: Vec<Entry> = tracks.iter().map(|&track| self.entry(track)).collect();
+        entries[at] = current;
+        entries.splice(at + 1..at + 1, queued);
+        self.entries = entries;
+        self.position = at;
+        self.custom = self.queued > 0;
+        self.revision += 1;
+        if shuffled {
+            self.set_shuffle(true, seed);
         }
     }
 
@@ -100,26 +145,36 @@ impl Queue {
     }
 
     pub fn select(&mut self, index: usize) -> bool {
-        let found = index < self.entries.len();
-        if found {
-            self.position = index;
+        if index >= self.entries.len() {
+            return false;
         }
-        found
+        let last_queued = self.position + self.queued;
+        if index != self.position {
+            self.queued = if index > self.position {
+                last_queued.saturating_sub(index)
+            } else {
+                0
+            };
+            self.revision += 1;
+        }
+        self.position = index;
+        true
     }
 
     /// The slot played when `uid` runs out by itself.
     pub fn after(&self, uid: u32) -> Option<Entry> {
         let index = self.find(uid)?;
-        if self.repeat == Repeat::One {
+        if self.repeat == RepeatMode::One {
             return self.entries.get(index).copied();
         }
         self.step_from(index)
     }
 
     fn step_from(&self, index: usize) -> Option<Entry> {
+        let around = matches!(self.repeat, RepeatMode::All | RepeatMode::One);
         self.entries
             .get(index + 1)
-            .or_else(|| self.entries.first().filter(|_| self.repeat != Repeat::Off))
+            .or_else(|| self.entries.first().filter(|_| around))
             .copied()
     }
 
@@ -127,8 +182,8 @@ impl Queue {
     pub fn skip_next(&mut self) -> bool {
         match self.step_from(self.position) {
             Some(entry) => {
-                self.position = self.find(entry.uid).unwrap_or(0);
-                true
+                let index = self.find(entry.uid).unwrap_or(0);
+                self.select(index)
             }
             None => false,
         }
@@ -136,21 +191,40 @@ impl Queue {
 
     pub fn skip_previous(&mut self) -> bool {
         if self.position > 0 {
-            self.position -= 1;
-        } else if self.repeat != Repeat::Off && !self.entries.is_empty() {
-            self.position = self.entries.len() - 1;
+            self.select(self.position - 1)
+        } else if matches!(self.repeat, RepeatMode::All | RepeatMode::One)
+            && !self.entries.is_empty()
+        {
+            self.select(self.entries.len() - 1)
         } else {
-            return false;
+            false
         }
-        true
     }
 
-    pub fn append(&mut self, tracks: &[i64]) {
-        self.insert(self.entries.len(), tracks);
-    }
-
-    pub fn play_next(&mut self, tracks: &[i64]) {
-        self.insert(self.position + 1, tracks);
+    /// Queue tracks by hand: behind the ones queued before, or right behind the current
+    /// track. `unique` leaves out what is in the queue already. Returns how many went in.
+    pub fn enqueue(&mut self, tracks: &[i64], next: bool, unique: bool) -> usize {
+        let mut fresh = Vec::with_capacity(tracks.len());
+        for &track in tracks {
+            let known =
+                fresh.contains(&track) || self.entries.iter().any(|entry| entry.track == track);
+            if !(unique && known) {
+                fresh.push(track);
+            }
+        }
+        if fresh.is_empty() {
+            return 0;
+        }
+        let playing = !self.entries.is_empty();
+        let ahead = if next { 0 } else { self.queued };
+        self.insert(self.position + 1 + ahead, &fresh);
+        if playing {
+            self.queued += fresh.len();
+        } else {
+            self.source = Source::default();
+        }
+        self.custom = true;
+        fresh.len()
     }
 
     fn insert(&mut self, at: usize, tracks: &[i64]) {
@@ -159,7 +233,6 @@ impl Queue {
         if let Some(natural) = &mut self.natural {
             let slot = at
                 .checked_sub(1)
-                .filter(|_| at < self.entries.len())
                 .and_then(|before| {
                     let uid = self.entries[before].uid;
                     natural.iter().position(|&known| known == uid)
@@ -181,12 +254,17 @@ impl Queue {
             natural.retain(|&uid| uid != removed.uid);
         }
         let was_current = index == self.position;
+        if index >= self.position && index <= self.position + self.queued {
+            self.queued = self.queued.saturating_sub(1);
+        }
         if index < self.position {
             self.position -= 1;
         }
         if self.position >= self.entries.len() {
             self.position = 0;
+            self.queued = 0;
         }
+        self.custom = !self.entries.is_empty();
         self.revision += 1;
         was_current
     }
@@ -195,12 +273,25 @@ impl Queue {
         if from >= self.entries.len() || to >= self.entries.len() || from == to {
             return;
         }
-        let current = self.current().map(|entry| entry.uid);
+        let before = self.position;
+        let playing = self.entries[before].uid;
+        let was_queued = from > before && from <= before + self.queued;
         let entry = self.entries.remove(from);
         self.entries.insert(to, entry);
-        if let Some(index) = current.and_then(|uid| self.find(uid)) {
-            self.position = index;
-        }
+        self.position = self.find(playing).unwrap_or(0);
+        let lands_in = |current: usize| to > current && to <= current + self.queued;
+        self.queued = if from == before {
+            if lands_in(before) {
+                before + self.queued - to
+            } else {
+                0
+            }
+        } else if lands_in(self.position) {
+            self.queued + usize::from(!was_queued)
+        } else {
+            self.queued - usize::from(was_queued)
+        };
+        self.custom = true;
         self.revision += 1;
     }
 
@@ -208,6 +299,10 @@ impl Queue {
     pub fn retain(&mut self, known: impl Fn(i64) -> bool) {
         let before = self.entries.len();
         let current = self.current().map(|entry| entry.uid);
+        let queued: Vec<u32> = (self.entries.iter().skip(self.position + 1))
+            .take(self.queued)
+            .map(|entry| entry.uid)
+            .collect();
         self.entries.retain(|entry| known(entry.track));
         if self.entries.len() == before {
             return;
@@ -216,7 +311,15 @@ impl Queue {
         if let Some(natural) = &mut self.natural {
             natural.retain(|uid| entries.iter().any(|entry| entry.uid == *uid));
         }
-        self.position = current.and_then(|uid| self.find(uid)).unwrap_or(0);
+        let place = current.and_then(|uid| self.find(uid));
+        self.position = place.unwrap_or(0);
+        self.queued = match place {
+            Some(_) => queued
+                .iter()
+                .filter(|&&uid| self.find(uid).is_some())
+                .count(),
+            None => 0,
+        };
         self.revision += 1;
     }
 
@@ -224,26 +327,44 @@ impl Queue {
         if on == self.is_shuffled() {
             return;
         }
-        let current = self.current().map(|entry| entry.uid);
+        let current = self.current();
         if on {
             self.natural = Some(self.entries.iter().map(|entry| entry.uid).collect());
-            if !self.entries.is_empty() {
-                self.entries.swap(0, self.position);
-                shuffle(&mut self.entries[1..], seed);
+            if let Some(current) = current {
+                let kept = 1 + self.queued;
+                let mut rest = self.entries.split_off(self.position + kept);
+                let mut head = self.entries.split_off(self.position);
+                rest.append(&mut self.entries);
+                shuffle(&mut rest, seed);
+                debug_assert_eq!(head[0], current);
+                head.append(&mut rest);
+                self.entries = head;
             }
             self.position = 0;
         } else if let Some(natural) = self.natural.take() {
+            let queued: Vec<Entry> = self
+                .entries
+                .iter()
+                .skip(self.position + 1)
+                .take(self.queued)
+                .copied()
+                .collect();
             let mut ordered = Vec::with_capacity(self.entries.len());
             for uid in natural {
-                ordered.extend(self.entries.iter().find(|entry| entry.uid == uid).copied());
+                if queued.iter().all(|entry| entry.uid != uid) {
+                    ordered.extend(self.entries.iter().find(|entry| entry.uid == uid).copied());
+                }
             }
             self.entries = ordered;
-            self.position = current.and_then(|uid| self.find(uid)).unwrap_or(0);
+            self.position = current.and_then(|entry| self.find(entry.uid)).unwrap_or(0);
+            let behind = (self.position + 1).min(self.entries.len());
+            self.entries.splice(behind..behind, queued);
         }
         self.revision += 1;
     }
 
-    /// `position repeat;tracks;natural order as indices` — enough to rebuild the queue.
+    /// `position repeat queued custom;tracks;natural order as indices;source` — enough to
+    /// rebuild the queue. The first app version wrote the first two numbers and no source.
     pub fn save(&self) -> String {
         let join = |values: Vec<String>| values.join(",");
         let tracks = join(self.entries.iter().map(|e| e.track.to_string()).collect());
@@ -256,10 +377,18 @@ impl Queue {
                     .collect(),
             )
         });
+        let kind = match self.source.kind {
+            QueueSource::Unknown => "u".to_string(),
+            QueueSource::AllTracks => "a".to_string(),
+            QueueSource::Playlist(id) => format!("p{id}"),
+        };
         format!(
-            "{} {};{tracks};{natural}",
+            "{} {} {} {};{tracks};{natural};{kind} {}",
             self.position,
-            self.repeat.code()
+            repeat_code(self.repeat),
+            self.queued,
+            u8::from(self.custom),
+            self.source.name.replace(['\n', '\r'], " "),
         )
     }
 
@@ -270,13 +399,31 @@ impl Queue {
                 .map(|value| value.parse().ok())
                 .collect()
         }
-        let mut parts = saved.split(';');
-        let (position, repeat) = parts.next()?.split_once(' ')?;
+        let mut parts = saved.splitn(4, ';');
+        let mut state = parts.next()?.split(' ');
+        let position: usize = state.next()?.parse().ok()?;
+        let repeat: i32 = state.next()?.parse().ok()?;
+        let queued: usize = state.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+        let custom = state.next() == Some("1");
         let tracks: Vec<i64> = numbers(parts.next()?)?;
         let order: Vec<usize> = numbers(parts.next()?)?;
+        let (kind, name) = parts
+            .next()
+            .and_then(|source| source.split_once(' '))
+            .unwrap_or_default();
+        let kind = match kind.split_at_checked(1) {
+            Some(("p", id)) => id
+                .parse()
+                .map_or(QueueSource::Unknown, QueueSource::Playlist),
+            Some(("a", _)) => QueueSource::AllTracks,
+            _ => QueueSource::Unknown,
+        };
         let mut queue = Queue::default();
-        queue.replace(&tracks, position.parse().ok()?, false);
-        queue.repeat = Repeat::from_code(repeat.parse().ok()?);
+        let name = name.to_string();
+        queue.replace(&tracks, position, false, Source { kind, name });
+        queue.repeat = repeat_from_code(repeat);
+        queue.queued = queued.min(tracks.len().saturating_sub(queue.position + 1));
+        queue.custom = custom;
         let mut seen = order.clone();
         seen.sort_unstable();
         if !order.is_empty() && seen.into_iter().eq(0..tracks.len()) {
@@ -309,7 +456,7 @@ mod tests {
 
     fn queue(tracks: &[i64], start: usize) -> Queue {
         let mut queue = Queue::default();
-        queue.replace(tracks, start, false);
+        queue.replace(tracks, start, false, Source::default());
         queue
     }
 
@@ -318,12 +465,12 @@ mod tests {
     }
 
     #[rstest]
-    #[case::off_middle(Repeat::Off, 1, Some(30))]
-    #[case::off_end(Repeat::Off, 2, None)]
-    #[case::all_end(Repeat::All, 2, Some(10))]
-    #[case::one(Repeat::One, 1, Some(20))]
+    #[case::off_middle(RepeatMode::Off, 1, Some(30))]
+    #[case::off_end(RepeatMode::Off, 2, None)]
+    #[case::all_end(RepeatMode::All, 2, Some(10))]
+    #[case::one(RepeatMode::One, 1, Some(20))]
     fn what_follows_a_finished_track(
-        #[case] repeat: Repeat,
+        #[case] repeat: RepeatMode,
         #[case] at: usize,
         #[case] expected: Option<i64>,
     ) {
@@ -336,7 +483,7 @@ mod tests {
     #[test]
     fn asking_for_the_next_track_leaves_repeat_one() {
         let mut queue = queue(&[10, 20], 0);
-        queue.set_repeat(Repeat::One);
+        queue.set_repeat(RepeatMode::One);
         assert!(queue.skip_next());
         assert_eq!(queue.current().unwrap().track, 20);
     }
@@ -364,11 +511,12 @@ mod tests {
     fn a_track_queued_while_shuffled_stays_behind_its_neighbour() {
         let mut queue = queue(&[1, 2, 3, 4], 1);
         queue.set_shuffle(true, 5);
-        queue.play_next(&[99]);
+        queue.enqueue(&[99], false, false);
         assert_eq!(tracks(&queue)[..2], [2, 99]);
-        queue.append(&[100]);
+        queue.enqueue(&[100], false, false);
         queue.set_shuffle(false, 0);
-        assert_eq!(tracks(&queue), [1, 2, 99, 3, 4, 100]);
+        assert_eq!(tracks(&queue), [1, 2, 99, 100, 3, 4]);
+        assert_eq!(queue.queued(), 2);
     }
 
     #[rstest]
@@ -400,15 +548,107 @@ mod tests {
     #[test]
     fn a_shuffled_queue_survives_a_restart() {
         let mut queue = queue(&[10, 20, 30, 40, 50], 3);
-        queue.set_repeat(Repeat::All);
+        queue.set_repeat(RepeatMode::All);
         queue.set_shuffle(true, 7);
         queue.skip_next();
         let mut restored = Queue::restore(&queue.save()).unwrap();
         assert_eq!(tracks(&restored), tracks(&queue));
         assert_eq!(restored.position(), 1);
-        assert_eq!(restored.repeat(), Repeat::All);
+        assert_eq!(restored.repeat(), RepeatMode::All);
         restored.set_shuffle(false, 0);
         assert_eq!(tracks(&restored), [10, 20, 30, 40, 50]);
+    }
+
+    #[test]
+    fn what_was_queued_by_hand_plays_first_and_in_order() {
+        let mut queue = queue(&[10, 20, 30], 0);
+        assert_eq!(queue.enqueue(&[1, 2], false, false), 2);
+        queue.enqueue(&[3], false, false);
+        queue.enqueue(&[4], true, false);
+        assert_eq!(tracks(&queue), [10, 4, 1, 2, 3, 20, 30]);
+        assert_eq!(queue.queued(), 4);
+        assert!(queue.is_custom());
+        queue.skip_next();
+        assert_eq!(queue.queued(), 3);
+        queue.select(3);
+        assert_eq!(queue.queued(), 1);
+        queue.select(0);
+        assert_eq!(queue.queued(), 0);
+    }
+
+    #[test]
+    fn a_track_already_queued_can_be_left_out() {
+        let mut queue = queue(&[10, 20], 0);
+        assert_eq!(queue.enqueue(&[20, 5, 5], false, true), 1);
+        assert_eq!(tracks(&queue), [10, 5, 20]);
+        assert_eq!(queue.enqueue(&[5], false, true), 0);
+    }
+
+    #[rstest]
+    #[case::out_of_the_block(1, 4, 1)]
+    #[case::into_the_block(4, 2, 3)]
+    #[case::within(1, 2, 2)]
+    #[case::elsewhere(4, 5, 2)]
+    #[case::the_current_one_past_it(0, 3, 0)]
+    fn dragging_keeps_count_of_the_block(
+        #[case] from: usize,
+        #[case] to: usize,
+        #[case] queued: usize,
+    ) {
+        let mut queue = queue(&[10, 20, 30, 40], 0);
+        queue.enqueue(&[1, 2], false, false);
+        queue.move_entry(from, to);
+        assert_eq!(queue.queued(), queued);
+    }
+
+    #[test]
+    fn shuffle_leaves_the_hand_queued_block_alone() {
+        let all: Vec<i64> = (0..20).collect();
+        let mut queue = queue(&all, 4);
+        queue.enqueue(&[100, 101], false, false);
+        queue.set_shuffle(true, 3);
+        assert_eq!(tracks(&queue)[..3], [4, 100, 101]);
+        assert_eq!(queue.queued(), 2);
+        queue.set_shuffle(false, 0);
+        assert_eq!(tracks(&queue)[4..8], [4, 100, 101, 5]);
+    }
+
+    #[test]
+    fn a_playlist_that_changed_keeps_what_plays() {
+        let mut queue = queue(&[10, 20, 30], 1);
+        queue.enqueue(&[7], false, false);
+        let uid = queue.current().unwrap().uid;
+        queue.refresh(&[5, 20, 40], 1);
+        assert_eq!(tracks(&queue), [5, 20, 7, 40]);
+        assert_eq!(queue.current().unwrap().uid, uid);
+        queue.refresh(&[1, 2], 1);
+        assert_eq!(tracks(&queue), [5, 20, 7, 40]);
+    }
+
+    #[test]
+    fn a_session_of_the_first_version_still_opens() {
+        let queue = Queue::restore("1 2;10,20,30;2,0,1").unwrap();
+        assert_eq!(tracks(&queue), [10, 20, 30]);
+        assert_eq!(queue.position(), 1);
+        assert_eq!(queue.repeat(), RepeatMode::One);
+        assert!(queue.is_shuffled());
+        assert_eq!(*queue.source(), Source::default());
+    }
+
+    #[test]
+    fn the_source_and_the_block_survive_a_restart() {
+        let mut queue = Queue::default();
+        let source = Source {
+            kind: QueueSource::Playlist(12),
+            name: "Slow; late\nnight".into(),
+        };
+        queue.replace(&[1, 2, 3], 0, false, source);
+        queue.enqueue(&[9], false, false);
+        let restored = Queue::restore(&queue.save()).unwrap();
+        assert_eq!(restored.queued(), 1);
+        assert!(restored.is_custom());
+        assert_eq!(restored.source().kind, QueueSource::Playlist(12));
+        assert_eq!(restored.source().name, "Slow; late night");
     }
 
     #[rstest]

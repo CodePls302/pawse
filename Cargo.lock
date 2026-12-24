@@ -6675,18 +6675,31 @@ dependencies = [
 name = "pawse_android"
 version = "1.0.0"
 dependencies = [
+ "anyhow",
+ "app_core",
  "audio_common",
  "audio_decoder",
+ "chrono",
  "dsd",
  "equalizer",
  "flume",
+ "i18n",
+ "image",
  "jni 0.22.4",
  "log",
+ "look",
  "loudness",
+ "lyrics",
  "music_indexer",
  "music_library",
+ "nucleo-matcher",
+ "playlist_file",
  "rstest",
+ "serde",
+ "serde_json",
  "spectrum",
+ "tag_writer",
+ "track_analysis",
 ]
 
 [[package]]
