@@ -15,6 +15,7 @@ use music_library::remote;
 use online::remote_media::{RemoteMedia, StreamControl};
 use online::servers::RemoteError;
 
+use crate::network::describe;
 use crate::stream::{Next, SourceFormat, Stream, TrackFile};
 
 /// Decoded music kept ready. The whole file is being downloaded behind it.
@@ -169,6 +170,7 @@ impl Relay {
         let job = Job {
             shared: Arc::clone(&shared),
             track: track.clone(),
+            chosen: previous.is_none(),
         };
         let spawned = std::thread::Builder::new()
             .name("relay".into())
@@ -269,6 +271,8 @@ impl Relay {
 struct Job {
     shared: Arc<Shared>,
     track: RemoteTrack,
+    /// Not a jump within a track that was playing.
+    chosen: bool,
 }
 
 struct Source {
@@ -316,7 +320,7 @@ impl Job {
             log::warn!("server track: {}", failure.message);
             failures += u32::from(!failure.network);
             let began = *trouble.get_or_insert_with(Instant::now);
-            let first = self.shared.lock().opened.is_none();
+            let first = self.chosen && self.shared.lock().opened.is_none();
             let patience = if first { FIRST_PATIENCE } else { PATIENCE };
             let hopeless = if failure.network {
                 began.elapsed() + pause > patience || (first && !(self.track.connected)())
@@ -324,6 +328,12 @@ impl Job {
                 first || failures > REOPENS
             };
             if hopeless {
+                let message = if failure.network {
+                    describe(&RemoteError::Unreachable(failure.message))
+                } else {
+                    failure.message
+                };
+                let failure = Failure { message, ..failure };
                 return self.shared.update(|state| state.failure = Some(failure));
             }
             self.shared.rest(pause);

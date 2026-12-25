@@ -247,23 +247,27 @@ public final class MainActivity extends Activity {
 
     /** Run a command and hand over what it says. What goes wrong is shown. */
     void call(String name, JSONObject arguments, Consumer<Object> done) {
-        player.load(() -> Json.read(Native.call(name, arguments.toString())), answer -> take(answer, done, null));
+        player.load(() -> Json.read(Native.call(name, arguments.toString())), answer -> take(answer, done, this::say));
     }
 
     /** For commands that take their time. */
     void callSlowly(String name, JSONObject arguments, Consumer<Object> done, Runnable failed) {
+        ask(name, arguments, done, error -> {
+            say(error);
+            if (failed != null) failed.run();
+        });
+    }
+
+    /** Like {@link #callSlowly}, for a page with a place of its own for what goes wrong. */
+    void ask(String name, JSONObject arguments, Consumer<Object> done, Consumer<String> failed) {
         player.loadSlowly(() -> Json.read(Native.call(name, arguments.toString())),
                 answer -> take(answer, done, failed));
     }
 
-    private void take(Object answer, Consumer<Object> done, Runnable failed) {
+    private void take(Object answer, Consumer<Object> done, Consumer<String> failed) {
         if (isDestroyed()) return;
-        if (answer instanceof JSONObject object && object.has("error")) {
-            say(object.optString("error"));
-            if (failed != null) failed.run();
-        } else {
-            done.accept(answer);
-        }
+        if (answer instanceof JSONObject object && object.has("error")) failed.accept(object.optString("error"));
+        else done.accept(answer);
     }
 
     /** Change playlists or likes, then show it. */

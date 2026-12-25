@@ -141,15 +141,11 @@ final class ServersPage extends Page {
         button.setEnabled(false);
         button.setAlpha(0.5f);
         status.setText(tr("android.buffering"));
-        Runnable again = () -> {
+        app.ask(command, arguments, done -> added(), error -> {
             button.setEnabled(true);
             button.setAlpha(1);
-            status.setText("");
-        };
-        app.callSlowly(command, arguments, done -> {
-            again.run();
-            added();
-        }, again);
+            status.setText(error);
+        });
     }
 
     private void added() {
@@ -198,7 +194,7 @@ final class ServersPage extends Page {
         search.setOnClickListener(v -> {
             search.setEnabled(false);
             page.status.setText(tr("android.buffering"));
-            app.callSlowly("servers.discover", Json.of(), answer -> {
+            app.ask("servers.discover", Json.of(), answer -> {
                 search.setEnabled(true);
                 JSONArray devices = (JSONArray) answer;
                 page.status.setText(devices.length() == 0 ? tr("dlna_nothing_found") : "");
@@ -211,7 +207,10 @@ final class ServersPage extends Page {
                 }
                 list.view.removeView(list.column);
                 found.addView(list.column);
-            }, () -> search.setEnabled(true));
+            }, error -> {
+                search.setEnabled(true);
+                page.status.setText(error);
+            });
         });
         form.buttons(search);
         page.status = form.note("");
@@ -270,7 +269,7 @@ final class ServersPage extends Page {
         TextView connect = page.ui.button(tr("streaming.youtube_connect"), true, null);
         connect.setOnClickListener(v -> {
             page.status.setText(tr("streaming.youtube_preparing"));
-            app.callSlowly("youtube.accounts", Json.of("cookie", text(cookie)), answer -> {
+            app.ask("youtube.accounts", Json.of("cookie", text(cookie)), answer -> {
                 page.status.setText("");
                 List<String> accounts = Json.texts((JSONArray) answer);
                 Sheet sheet = new Sheet(app, tr("streaming.youtube_choose_account"),
@@ -281,7 +280,7 @@ final class ServersPage extends Page {
                             () -> page.send(connect, "youtube.choose", Json.of("at", at)));
                 }
                 sheet.show();
-            }, () -> page.status.setText(""));
+            }, page.status::setText);
         });
         form.buttons(connect);
         page.status = form.note("");
