@@ -6749,7 +6749,6 @@ dependencies = [
  "spotify",
  "tag_writer",
  "torrent",
- "tracing",
  "track_analysis",
  "youtube_music",
 ]

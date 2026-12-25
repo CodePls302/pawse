@@ -4,14 +4,14 @@ Seals the secrets the app keeps in its config (server passwords and tokens, scro
 sessions) so the file alone does not give them away. A value is sealed with
 ChaCha20-Poly1305 under a data key. On Windows that key lives in the Credential Manager;
 on macOS and Linux, and wherever the Credential Manager fails, in a file wrapped by a key
-compiled into the binary. GPUI-free; knows nothing of which fields are secret.
+compiled into the binary. On Android the app hands the key in. GPUI-free; knows nothing of which fields are secret.
 
 Not here: which settings fields are sealed and when the file is rewritten
 (`pawse/src/doc.md`, "Settings persistence").
 
 ## Files
 
-- `lib.rs` — `init`, the key set (`Keys`, `assemble`), `conceal` / `reveal`,
+- `lib.rs` — `init`, `init_with`, the key set (`Keys`, `assemble`), `conceal` / `reveal`,
   `watch_reseal`, `Source`.
 - `crypto.rs` — `Key` (id = first 4 bytes of its SHA-256, hex), `seal`, `open`,
   `is_sealed`, the format.
@@ -31,6 +31,9 @@ Not here: which settings fields are sealed and when the file is rewritten
   error → no `K_kc` this run and nothing is created: a new key would orphan every value
   sealed with the old one. An item that is not 32 bytes is left alone too. Elsewhere there
   is never a `K_kc`.
+- `init_with(key)` replaces `init` on Android: the 32 bytes come from the app, which keeps
+  them wrapped by a key of the Android Keystore, and no file is made here (`Source::App`). Values
+  sealed with E open as well.
 - The file key is read when its file exists. It is created only when there is no `K_kc`.
   A file that does not open with this build's E is never overwritten: it belongs to a
   build with another E. The id of E in the name keeps such builds apart. It is written

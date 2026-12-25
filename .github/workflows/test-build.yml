@@ -266,8 +266,6 @@ jobs:
           PAWSE_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.PAWSE_ANDROID_KEYSTORE_PASSWORD }}
           PAWSE_ANDROID_KEY_ALIAS: ${{ secrets.PAWSE_ANDROID_KEY_ALIAS }}
           PAWSE_ANDROID_KEY_PASSWORD: ${{ secrets.PAWSE_ANDROID_KEY_PASSWORD }}
-          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
-          LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
         run: android/gradlew -p android assembleRelease -Pabi=${{ matrix.abi }} --console=plain
 
       # Devices with 16 KB memory pages, all of them 64-bit, refuse to load a library that is

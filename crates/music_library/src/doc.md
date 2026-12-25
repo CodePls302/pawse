@@ -7,8 +7,8 @@ listening history, scrobble deliveries) and the identity layer that keeps the tw
 (`ScanSession`).
 
 Not here: driving scans, probing folders, the scan fingerprint and server sync
-(`library_service.rs`, `remote_sync.rs` in `pawse/src/doc.md`); reading files
-(`music_indexer/src/doc.md`); server protocols (`pawse/src/servers/doc.md`); the
+(`library_service.rs`, `online::remote_sync` in `pawse/src/doc.md`); reading files
+(`music_indexer/src/doc.md`); server protocols (`online/src/servers/doc.md`); the
 scrobble engine (`scrobble/src/doc.md`); running the sound analysis
 (`pawse/src/similar_tracks/doc.md`).
 
@@ -171,6 +171,9 @@ Nothing here depends on the kind beyond `'local'` versus not.
 - A NULL key marks a song whose picture is not fetched yet. The first `source_path`
   stored for an image may carry an older key; Navidrome ignores the `_<timestamp>`
   suffix, so it still works.
+- `project_remote` does the server half of a scan alone: remote rows out, listings projected
+  again, ids kept. Android calls it after a sync, where a full scan would ask MediaStore
+  and read local files for nothing. The caller settles the derived rows.
 - `project_remote_tracks`, at the end of every scan, inserts a `tracks` row from
   `remote_tracks` for each present binding of an enabled, available server whose item
   got none from a local file: local wins, and no network is needed.

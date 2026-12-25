@@ -1,12 +1,12 @@
 # remote_media
 
 Getting the bytes of a track that is not a local file. `RemoteMedia` is the facade (used
-through `playback_opener::LibraryBackend`, which `crate::cast` shares for renderers, and by
+through `pawse::playback_opener::LibraryBackend`, which `crate::cast` shares for renderers, and by
 the engine's resolver, gapless prefetch, the cache settings, `similar_tracks`, `cache_fill`,
 `album_export`); behind it each source id maps to a `SourceMedia`, and every source writes
 into the one on-disk cache.
 
-Not here: protocols (`servers/doc.md`); the download machinery (`media_stream/src/doc.md`);
+Not here: protocols (`online/src/servers/doc.md`); the download machinery (`media_stream/src/doc.md`);
 opening a track for playback, saving or moving albums, the cache group in Settings
 (`pawse/src/doc.md`).
 

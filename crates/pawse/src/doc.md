@@ -1,10 +1,11 @@
 # pawse (crate root)
 
 The GPUI app: the files directly in `crates/pawse/src` that have no folder of their own.
-Folder modules (`library_views`, `track_list`, `servers`, `remote_media`, `cast`,
+Folder modules (`library_views`, `track_list`, `cast`,
 `similar_tracks`, `tools`, `sleep_timer`, `cover_skin`, `main_view`, `spectrum_view`,
 `lyrics_blur`, `mini_player`, `normalization`) have their own
-`doc.md`; the library crates have theirs.
+`doc.md`; the library crates have theirs. What the Android app does as well is in `app_core`,
+`look` and `online`; where this file describes the rules of such code, it names the crate.
 
 ## Files
 
@@ -75,7 +76,8 @@ Library and sources:
 - `library_scan_indicator.rs` — global entity, the icon left of the search field.
 - `remote_settings.rs` — what the server groups share (list, connect form, remove
   dialog) and the source/sync entry points.
-- `remote_sync.rs` — one server's sync (listing, covers), star and playlist import;
+- `online::sync`, `online::remote_sync` — the sync queue and one server's sync (listing,
+  covers), star and playlist import;
   `copy_into_playlists`, shared with the file import.
 - `app_core::playlist_files` — playlist files: the file import, the folder playlist sync and the
   entry-to-item resolution both use.
@@ -85,24 +87,25 @@ Library and sources:
   (PKCE on a loopback port, cancellable), YouTube Music's sign-in imported from a browser or
   pasted, and getting yt-dlp ready (after a connect, and at launch when either is configured).
 - `cache_settings.rs` — the network-cache group; `cache_fill.rs` — saving server tracks
-  into the cache; `album_export.rs` — moving an album into a music folder.
+  into the cache (`online::fill` plans it); `album_export.rs` — moving an album into a music
+  folder (`online::export` plans and places it).
 - `tag_editor_view.rs` — the track and album tag modal.
 - `track_details.rs` — the track details dialog of the track menu: library facts at once,
   codec / sample rate / bit depth / size read from a local file on the background
   executor; a server track's size comes from the sync and its source is the server kind.
   Bit depth only for lossless codecs (a lossy decoder reports its output depth).
 - `cover_art_cache.rs` — small/large cover caches, `TileLru`, `drop_atlas_tile`.
-- `artist_card.rs`, `artist_photos.rs` — artist info indexing, card, photo stores.
+- `artist_card.rs`, `artist_photos.rs` — artist info indexing, card, photo stores; one step of
+  the indexing and the card's lines are `online::artists`.
 
 Integrations:
 - `scrobble_bridge.rs` — events to plays and loves, targets, failure notices, old-queue
-  import. `scrobble_store.rs` — `ScrobbleStore` over `LibraryRepository`.
-  `server_scrobble.rs` — a server as a target. `scrobble_import.rs` — loved-tracks
-  import.
+  import. `online::scrobbling` — what a play becomes, `online::scrobble_store` —
+  `ScrobbleStore` over `LibraryRepository`, `online::server_scrobble` — a server as a target.
+  `scrobble_import.rs` — loved-tracks import (`online::loved`).
 - `scrobble_settings.rs` — the Scrobbling page; `scrobble_rules_settings.rs` — its rule
   groups.
-- `scrobble_flow_tests.rs` — whole-flow tests; a `#[path]` child module of
-  `scrobble_bridge`, so `main.rs` does not list it.
+- `online/src/scrobbling/flow_tests.rs` — whole-flow tests.
 - `discord_bridge.rs`, `media_bridge.rs` — engine events to Discord / the OS now-playing
   surface; `media_bridge::bind_window` rebinds Windows' SMTC to a window.
 - `error_bridge.rs` — `diagnostics` notices and background errors as notifications.
@@ -521,7 +524,7 @@ nothing changes until the user picks a length.
   `Preparing` sets the catalog duration, zeroes the position and clears the DSD rate.
 - Prefetch runs once per loaded track (re-armed on `Loaded`, needs a known duration):
   a remote next track goes to `RemoteMedia::prefetch` `REMOTE_PREFETCH_LEAD` before the
-  end so gapless works (`remote_media/doc.md`); a local one only has its first 64 KiB
+  end so gapless works (`online/src/remote_media/doc.md`); a local one only has its first 64 KiB
   read 2 s before the end, to warm the page cache.
 
 ## Launch restore (`main.rs`)
@@ -584,7 +587,7 @@ nothing changes until the user picks a length.
   hidden; showing it starts them. The web remote can start the same search without the
   panel ("Web remote reader and lyrics access").
 - For a track played from a server, its lyrics are asked each time it is shown
-  (`RemoteMedia::lyrics`), never stored (`servers/doc.md`, Decisions), and take the place
+  (`RemoteMedia::lyrics`), never stored (`online/src/servers/doc.md`, Decisions), and take the place
   of `.lrc`/tag in the ranking against the web ("Prefer lyrics from the internet"). For
   `SERVER_GRACE` the web auto-search waits and a stored source ranked below the server is
   not shown, so the text does not swap under the user; after it the server is no longer
@@ -777,7 +780,7 @@ nothing changes until the user picks a length.
   asked meanwhile is only remembered (`remote_cover_wanted`) and
   the current one loads when the request ends; covers skipped past are never fetched. If
   the server gives nothing (or `HttpMedia::cover` turned its placeholder into `NotFound`,
-  `remote_media/doc.md`), the file fallback runs, else the thumbnail stays with a logged
+  `online/src/remote_media/doc.md`), the file fallback runs, else the thumbnail stays with a logged
   warning. With no full layer the view asks again at the next track of the same album.
 - With the chrome hidden the view shows the caption (title · artists, clickable), the
   optional progress bar and a control bar that slides in on a mouse move over the cover
@@ -1015,7 +1018,7 @@ nothing changes until the user picks a length.
   and any change of the folder or server lists.
 - The shared list/form/remove code is in `remote_settings.rs`; each `*_settings.rs`
   holds only its connect. What differs per kind is asked of `ServerKind`
-  (`servers/doc.md`). Connect pings first (Jellyfin logs in, a DLNA address is
+  (`online/src/servers/doc.md`). Connect pings first (Jellyfin logs in, a DLNA address is
   described) and saves only a server that answered. Removing calls `ServerClient::forget`.
 - Subsonic and Jellyfin rows link "Likes & scrobbling" (`OpenScrobblingSettings`): the
   favorites import lives on that tab and reports through `RemoteStarsImported`.
@@ -1038,16 +1041,16 @@ nothing changes until the user picks a length.
   group, because one cache serves every network source: size (recounted whenever
   Settings opens), Clear, limit (1–32 GB or Unlimited, default 8). The limit is applied
   at launch (`Services::initialize`) and by `apply_cache_limit` on change; Clear and
-  trimming act on `RemoteMedia` (`remote_media/doc.md`); `CacheFill::cache_changed`
+  trimming act on `RemoteMedia` (`online/src/remote_media/doc.md`); `CacheFill::cache_changed`
   makes track rows re-check.
 
-## Server sync (`remote_settings.rs`, `remote_sync.rs`, `library_service.rs`)
+## Server sync (`remote_settings.rs`, `online::sync`, `online::remote_sync`, `library_service.rs`)
 
 - Ping → full listing → `apply_remote_listing` with the covers already known → covers
   not seen before → `apply_remote_listing` again with them. The listing goes in first
   so a big first sync shows its songs at once; a changing listing is rescanned before
   the covers start, so new songs plus covers rescan twice. Adapters clean the listing
-  on the way in (`servers/doc.md`, "RemoteSong").
+  on the way in (`online/src/servers/doc.md`, "RemoteSong").
 - A song whose cover key has no picture yet is written with `cover_key = NULL` and the
   cover its row already shows (`remote_song_cover_hashes`): a re-keyed album keeps its
   art meanwhile. Nothing of an unfinished cover phase survives the session; a key that
@@ -1077,7 +1080,7 @@ nothing changes until the user picks a length.
   pinging first so a dead server shows no "Syncing" flicker. Online servers are not
   re-listed on activation.
 
-## Playlist import (`remote_sync::import_playlists`, `playlist_files::import_files`)
+## Playlist import (`online::remote_sync::import_playlists`, `playlist_files::import_files`)
 
 - A one-time copy: nothing is sent back and no sync touches the result again. Song keys
   become library items through their bindings (`items_by_remote_key`), so a song that is
@@ -1211,7 +1214,7 @@ setting, off by default.
   updates recency; `get` and `holds` don't. `render_tile` swaps R and B: BGRA.
 - Cleared on `TagsSaved` (`services.rs`) and `CatalogChanged` (the Albums tab).
 
-## Artist cards and photos (`artist_card.rs`, `artist_photos.rs`)
+## Artist cards and photos (`artist_card.rs`, `artist_photos.rs`, `online::artists`)
 
 `ArtistCards` (`Services::artist_cards`) indexes artists into the `artist_info` table
 (`artist_info` crate: MusicBrainz facts + Deezer photo), builds the artist-page card and
@@ -1249,7 +1252,7 @@ keeps the Artists tab's bounded photo stores.
   cannot mark it missing. Privacy off clears both and bumps `generation`; a running
   load stops at the first mismatch.
 
-## Saving albums to the cache (`cache_fill.rs`)
+## Saving albums to the cache (`cache_fill.rs`, `online::fill`)
 
 - `plan` lists the remote files not yet cached (`missing_files`; a cue image once) with
   sizes from the library (unknown counts as 0). `CacheFill` fetches them one at a time
@@ -1261,7 +1264,7 @@ keeps the Artists tab's bounded photo stores.
   silently. Saved tracks are ordinary cache entries, evictable: no pinning. "Unlimited"
   is a 100 TB limit (`UNLIMITED_CACHE_GB`), so no code special-cases it.
 
-## Moving an album to a music folder (`album_export.rs`)
+## Moving an album to a music folder (`album_export.rs`, `online::export`)
 
 - Moves an album's server tracks out of the cache into a music folder: one folder is
   used, several ask, none hides the button (a file outside the library folders would
@@ -1284,7 +1287,7 @@ keeps the Artists tab's bounded photo stores.
 - Right after a move `AlbumExport::is_done` hides the album header's cache and move
   buttons until the next `CatalogChanged`. Cancel ends quietly, without an error toast.
 
-## Web remote reader and lyrics access (`library_service.rs`)
+## Web remote reader and lyrics access (`library_service.rs`, `online::lyrics_fetch`)
 
 - `LibraryAccess` implements `pawse_remote::LibraryReader`; the server calls it on
   `net_runtime`'s blocking pool, several requests at once. Albums and artists sort with
@@ -1392,15 +1395,15 @@ Engine, retry, rewrite rules: `scrobble/src/doc.md`; tables: `music_library/src/
   that parses to nothing becomes `.json.unreadable`, so "imported" never names a dropped
   file; a malformed entry costs only itself. Imported plays have NULL `played_secs`:
   guessing would poison the history.
-- `scrobble_store.rs` maps types between `scrobble` and `LibraryRepository` and nothing
+- `online::scrobble_store` maps types between `scrobble` and `LibraryRepository` and nothing
   else; `TargetId::key()` strings are the `target` values.
 
-### Media servers as targets (`server_scrobble.rs`)
+### Media servers as targets (`online::server_scrobble`)
 
 - A Subsonic / Jellyfin server switched on in Settings → Scrobbling → Media servers
   (`ScrobbleSettings::servers`, keyed `kind:uri`; plays and likes separately) is
-  `TargetId::Server(source_id)`, stored as `server:<id>`. `ServerTarget` lives in the
-  app because it needs the library and `ServerClient`.
+  `TargetId::Server(source_id)`, stored as `server:<id>`. `ServerTarget` is not in
+  `scrobble` because it needs the library and `ServerClient`.
 - The server wants its own song id: the target resolves the item's present binding
   (`LibraryRepository::remote_key_for_item`). No binding (a local-only file, a song that
   is gone) is `Unsupported`, settled as dropped. A local file the server also has is
@@ -1412,7 +1415,7 @@ Engine, retry, rewrite rules: `scrobble/src/doc.md`; tables: `music_library/src/
 - Errors keep the usual split, except `NotFound` (Subsonic error 70, Jellyfin favorite
   404): `Unsupported`, dropped quietly, the next sync refreshes the binding.
 
-### Loved-tracks import (`scrobble_import.rs`)
+### Loved-tracks import (`scrobble_import.rs`, `online::loved`)
 
 - `start` pages the loved tracks of Last.fm / Libre.fm or ListenBrainz feedback (200 per
   page, at most 100 pages) on a background task, matches them by `normalize_tag(artist)`
@@ -1453,9 +1456,9 @@ Engine, retry, rewrite rules: `scrobble/src/doc.md`; tables: `music_library/src/
   the library, so it works with an empty library; a test runs it through the engine so
   it cannot drift from the rule.
 
-### Flow tests (`scrobble_flow_tests.rs`)
+### Flow tests (`online/src/scrobbling/flow_tests.rs`)
 
-- Drives the bridge's own `captured_meta` / `love_meta` / `pending_play` / `deliver`
+- Drives `online::scrobbling`'s own `captured_meta` / `love_meta` / `pending_play` / `deliver`
   over real parts: a temp `SqliteLibrary`, `LibraryScrobbleStore`, `ScrobbleHandle` with
   its worker thread, `CsvLog`, `ServerTarget` over a fake `ServerClient`. Only the
   internet services are stand-ins; settings are parsed from JSON as `settings.json`

@@ -3,8 +3,8 @@
 A blocking client for the Subsonic API (Navidrome, Gonic, Airsonic, …) with the OpenSubsonic
 extensions it relies on. It knows nothing about the library database.
 
-Not here: `Song` → `RemoteSong` and `Error` → `RemoteError` (`pawse/src/servers/doc.md`);
-what the app does with a placeholder cover (`pawse/src/remote_media/doc.md`); agent, status
+Not here: `Song` → `RemoteSong` and `Error` → `RemoteError` (`online/src/servers/doc.md`);
+what the app does with a placeholder cover (`online/src/remote_media/doc.md`); agent, status
 classification, ranges, lenient JSON and `redact` (`server_http/src/doc.md`).
 
 ## Files

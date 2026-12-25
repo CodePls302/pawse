@@ -11,7 +11,8 @@ refusing cue tracks (`library_service.rs`) and the modal (`tag_editor_view.rs`),
 
 ## Files
 
-- `lib.rs` — the whole crate: `TrackTagEdits`, `write_metadata`, `CoverEdit` +
+- `lib.rs` — the whole crate: `TrackTagEdits`, `write_metadata`, `write_cover` (only the
+  picture, for an album whose folder takes no `cover.jpg`), `CoverEdit` +
   `cover_bytes_ok`, `RawTag` + `read_raw_tags` + `diff_raw_tags`, `CustomTags` +
   `KeyProblem` + `custom_tags_for`, and the round-trip tests (read back through
   `music_indexer`, a dev-dependency).

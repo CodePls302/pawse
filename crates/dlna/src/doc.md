@@ -6,7 +6,7 @@ discovery, announcements). It knows nothing about the library database. Blocking
 plain UDP sockets.
 
 Not here: `Item` → `RemoteSong`, bitrate and extension rules, the Sync button
-(`pawse/src/servers/doc.md`, "DLNA"); what a cast session does with a `Renderer`
+(`online/src/servers/doc.md`, "DLNA"); what a cast session does with a `Renderer`
 (`cast/src/doc.md`); status classification, ranges and `read_capped` (`server_http/src/doc.md`).
 
 ## Files

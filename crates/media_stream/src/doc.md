@@ -9,7 +9,7 @@ the body starts, the total if known, and whether the server honoured the range);
 nothing about servers or audio.
 
 Not here: cache layout, limit and trimming, the one `RangeFetch` implementation
-(`pawse/src/remote_media/doc.md`); the HTTP range requests (`server_http/src/doc.md`); the sound
+(`online/src/remote_media/doc.md`); the HTTP range requests (`server_http/src/doc.md`); the sound
 analysis that uses `RangeReader` (`pawse/src/similar_tracks/doc.md`).
 
 ## Files

@@ -2,17 +2,17 @@
 
 Self-contained scrobbling engine: no GPUI, no pawse dependencies. It decides when a play counts, keeps every delivery owed to every destination in a store the app supplies, and sends from one worker thread with per-target retry. Every destination (Last.fm, Libre.fm, ListenBrainz, CSV log, media servers) is a `ScrobbleTarget`; the app drives the crate through `ScrobbleHandle`.
 
-Not here: turning engine events into plays, the Settings tab, the loved-tracks import and the media-server target (`crates/pawse/src/doc.md`: `scrobble_bridge.rs`, `scrobble_settings.rs`, `scrobble_rules_settings.rs`, `scrobble_import.rs`, `server_scrobble.rs`); the SQLite tables behind `ScrobbleStore` (`crates/music_library/src/doc.md`).
+Not here: turning engine events into plays, the Settings tab, the loved-tracks import and the media-server target (`crates/pawse/src/doc.md`: `scrobble_bridge.rs`, `scrobble_settings.rs`, `scrobble_rules_settings.rs`, `scrobble_import.rs`, `online::server_scrobble`; on Android `crates/pawse_android/src/doc.md`); the SQLite tables behind `ScrobbleStore` (`crates/music_library/src/doc.md`).
 
 ## Files
 
-- `lib.rs` — `Session`, `NowPlaying`, `Scrobble`; `creds` / `is_available` (Last.fm key and secret: runtime env first, then the value baked in at compile time); client constructors; `primary_artist` (the first credited artist, or all joined by ", "); re-exports.
+- `lib.rs` — `Session`, `NowPlaying`, `Scrobble`; `creds` / `is_available` (Last.fm key and secret: runtime env first, then the value baked in at compile time; an empty one counts as none); client constructors; `primary_artist` (the first credited artist, or all joined by ", "); re-exports.
 - `build.rs` — bakes `LASTFM_API_KEY` / `LASTFM_API_SECRET` from the repo-root `.env` into the binary (same scheme as `discord/build.rs`).
 - `accumulator.rs` — `PlayAccumulator` and `should_scrobble`.
 - `target.rs` — `TargetId`, the `ScrobbleTarget` trait, `SubmitError`.
-- `store.rs` — the `ScrobbleStore` trait and the types crossing it. The crate defines the contract and implements none of it (no rusqlite, no paths); `pawse::scrobble_store::LibraryScrobbleStore` does.
+- `store.rs` — the `ScrobbleStore` trait and the types crossing it. The crate defines the contract and implements none of it (no rusqlite, no paths); `online::scrobble_store::LibraryScrobbleStore` does.
 - `worker.rs` — `ScrobbleHandle`, the `scrobble` worker thread, backoff, `StatusEvent`.
-- `targets/mod.rs` — the shared `ureq` agent (HTTP error statuses are returned, not raised) and the response reader.
+- `targets/mod.rs` — the shared `ureq` agent (HTTP error statuses are returned, not raised; on Android it checks certificates with the phone's own trust store, so a self-hosted Libre.fm or ListenBrainz with a private CA works as its servers do) and the response reader.
 - `targets/audioscrobbler.rs` — AudioScrobbler 2.0 client for Last.fm and Libre.fm (`Profile`), sign-in (`auth_url`, `get_session`, loopback callback listener) and `loved_tracks`.
 - `targets/listenbrainz.rs` — ListenBrainz client: `submit-listens`, `validate` for the login screen, `loved_tracks` (paged `get-feedback`).
 - `targets/csv_log.rs` — `CsvLog` and the `is_pawse_log` guard.
@@ -41,6 +41,7 @@ Not here: turning engine events into plays, the Settings tab, the loved-tracks i
   - `Unsupported` settles the item as `dropped`, never `sent`: the row must say the delivery never happened.
 - A delivery that cannot be recorded stops the run. If `settle` fails after the server took the batch, the worker backs off instead of re-reading the still-pending rows; looping would resubmit the same batch (duplicate CSV rows, abuse to Last.fm).
 - `configure` clears the backoff along with the disabled set: it only runs because the user changed a setting, and a standing 30-minute deadline would make the fix look like it did nothing. It also updates the handle's target lists at once, so a play recorded right after sees the new set.
+- `reconnected` clears the backoff and flushes: Android calls it when the phone gets a network, where a deadline set while offline would only delay what now works.
 - `AuthFailed` and `Rejected` carry the server's own text, because the useful part is often an instruction ("verify your email"). `Transient` raises nothing.
 - Now Playing is never queued: it goes to every non-disabled target, fire-and-forget; an `Auth` failure there disables the target too. Loves are queued (idempotent, worth retrying) and carry the moment they happened; the CSV log writes that time, not the flush time.
 

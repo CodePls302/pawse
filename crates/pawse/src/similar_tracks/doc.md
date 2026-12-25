@@ -8,7 +8,7 @@ sound in the library views, and a progress dialog in Settings.
 
 Not here: decoding, windows and the model (`audio_embedding/src/doc.md`,
 `audio_embedding_gpu/src/doc.md`), the tables and their queries (`music_library/src/doc.md`, "Sound
-vectors"), cache, whole downloads and range reads (`pawse/src/remote_media/doc.md`,
+vectors"), cache, whole downloads and range reads (`online/src/remote_media/doc.md`,
 `media_stream/src/doc.md`), the queue itself (`playback_queue.rs`, `pawse/src/doc.md`), how the
 library views draw genres (`library_views/doc.md`).
 

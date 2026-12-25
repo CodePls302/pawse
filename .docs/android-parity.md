@@ -48,14 +48,14 @@ testing went is in the pull request that set it.
 | Replace or remove embedded covers | done | |
 | Folder covers | done | With *Read all files* |
 | Spectral graph of a track | done | On the desktop it follows the pointer; here it is in Track details |
-| Jellyfin, Subsonic and Navidrome servers | stage 2 | |
-| DLNA media servers | stage 2 | |
-| Torrents and magnet links | stage 2 | |
-| Spotify library | stage 2 | |
-| YouTube Music library | stage 2 | |
-| Network cache, its size and saving albums into it | stage 2 | |
-| Moving a server album into the local library | stage 2 | |
-| Artist photos and biography | stage 2 | |
+| Jellyfin, Subsonic and Navidrome servers | done | Settings → Servers. The same song on several servers and on the phone is one track, and playback moves to another copy when a server drops out |
+| DLNA media servers | done | Found on the network or added by address. Seen against a small server of our own, not against a NAS |
+| Torrents and magnet links | done | Off until turned on, and not on metered networks unless allowed. Seen with our own tracker and seeder |
+| Spotify library | done | Signs in through the browser, with your own client ID as on the desktop. Seen against a mock account; the sound comes from YouTube Music and was real |
+| YouTube Music library | done | The cookie is pasted: Android keeps apps out of the browser. Seen against a mock account. What YouTube does not hand out directly does not play, as there is no yt-dlp here |
+| Network cache, its size and saving albums into it | done | |
+| Moving a server album into the local library | done | Without *Read all files* the cover goes into the music files instead of `cover.jpg`, and albums cut by a cue sheet need it |
+| Artist photos and biography | done | Facts from MusicBrainz, photo from Deezer |
 | Drag and drop of files onto the window | n/a | There is no window to drop on; files are opened and shared into the app instead (below) |
 | Opening an audio or playlist file from another app | done | *Open with* and *Share*, Android's counterpart of file associations and drops |
 
@@ -76,7 +76,7 @@ testing went is in the pull request that set it.
 | Theme and spectrum per playlist | done | |
 | Live waveform beside the playing playlist | done | |
 | Filter the playlist list | done | |
-| Import and sync of server playlists | stage 2 | |
+| Import and sync of server playlists | done | |
 
 ## Playback
 
@@ -116,7 +116,7 @@ testing went is in the pull request that set it.
 | Response curve | done | |
 | Automatic preamp | done | |
 | Equalizer APO import and export | done | |
-| Headphone profiles from AutoEq | stage 2 | |
+| Headphone profiles from AutoEq | done | |
 
 ## Lyrics
 
@@ -126,8 +126,8 @@ testing went is in the pull request that set it.
 | Synced: follow, tap to seek | done | |
 | Word-timed lines (Enhanced LRC) and karaoke fill | done | |
 | Size, bold, italic, dim other lines, blur, wave | done | The blur needs Android 9 |
-| From the web (BiniLyrics, LRCLIB, lrcmux), preference, saving as `.lrc` | stage 2 | |
-| From a media server | stage 2 | |
+| From the web (BiniLyrics, LRCLIB, lrcmux), preference, saving as `.lrc` | done | |
+| From a media server | done | Seen with Navidrome |
 
 ## Look
 
@@ -163,7 +163,7 @@ testing went is in the pull request that set it.
 | Playlist from the AI's answer | done | |
 | Listening history | done | |
 | Covers: save an album's cover next to its files | done | With *Read all files* |
-| Covers: search the web for missing ones | stage 2 | |
+| Covers: search the web for missing ones | done | Saving needs *Read all files* |
 | Chords and notes of a track, MIDI export | stage 3 | |
 | Transcription of every instrument (YourMT3+) | stage 3 | |
 
@@ -171,11 +171,11 @@ testing went is in the pull request that set it.
 
 | Feature | Status | On Android |
 |---|---|---|
-| Scrobbling to Last.fm, Libre.fm, ListenBrainz | stage 2 | |
-| Scrobbling to a media server | stage 2 | |
-| Local CSV scrobble log | stage 2 | Shares the scrobbler's queue and rules |
-| Rewrite rules and presets | stage 2 | |
-| Loved tracks: send and import | stage 2 | |
+| Scrobbling to Last.fm, Libre.fm, ListenBrainz | done | Seen against mock services, sign-in included. Last.fm needs a build with an API key, as on the desktop |
+| Scrobbling to a media server | done | Seen with Navidrome (plays, likes) and Jellyfin (likes, all it takes) |
+| Local CSV scrobble log | done | Kept in the app, exported through the save dialog |
+| Rewrite rules and presets | done | |
+| Loved tracks: send and import | done | Real with Navidrome and Jellyfin, against mocks for Last.fm and the others |
 | Web remote | stage 3 | |
 | Automatic updates | stage 3 | The APK is checked and handed to Android's installer |
 | Keyboard shortcuts | done | For tablets, Chromebooks and TV boxes. Listed under Settings → Help |
