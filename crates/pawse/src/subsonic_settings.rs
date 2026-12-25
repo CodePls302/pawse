@@ -3,9 +3,9 @@ use ui_components::settings::SettingGroup;
 
 use crate::library_sources::{ConnectState, LibrarySources, describe_error};
 use crate::localization::tr;
-use crate::remote_settings::{ServerInputs, added, server_group, set_connecting, subsonic_remote};
+use crate::remote_settings::{ServerInputs, added, server_group, set_connecting};
 use crate::servers::{RemoteConfig, ServerKind};
-use crate::settings_store::{SettingsStore, SubsonicServer, notify_save_error};
+use crate::settings_store::{SettingsStore, SubsonicServer, notify_save_error, subsonic_remote};
 
 fn connect(
     sources: Entity<LibrarySources>,

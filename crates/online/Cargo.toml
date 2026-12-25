@@ -1,0 +1,49 @@
+[package]
+name = "online"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "Media servers, their sync, the network cache and scrobbling, shared by the desktop and the Android app"
+
+[features]
+default = ["yt-dlp"]
+yt-dlp = ["youtube_music/yt-dlp"]
+
+[dependencies]
+app_core = { path = "../app_core" }
+artist_info = { path = "../artist_info" }
+audio_common = { path = "../audio_common" }
+audio_decoder = { path = "../audio_decoder" }
+autoeq = { path = "../autoeq" }
+cover_search = { path = "../cover_search" }
+dlna = { path = "../dlna" }
+jellyfin = { path = "../jellyfin" }
+lyrics = { path = "../lyrics" }
+media_stream = { path = "../media_stream" }
+music_indexer = { path = "../music_indexer" }
+music_library = { path = "../music_library" }
+net_runtime = { path = "../net_runtime" }
+scrobble = { path = "../scrobble" }
+secret_store = { path = "../secret_store" }
+server_http = { path = "../server_http" }
+spotify = { path = "../spotify" }
+subsonic = { path = "../subsonic" }
+tag_writer = { path = "../tag_writer" }
+torrent = { path = "../torrent" }
+youtube_music = { path = "../youtube_music", default-features = false }
+anyhow = { workspace = true }
+log = { workspace = true }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+dirs = "6"
+flume = "0.12.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+rstest = "0.26"
+tempfile = "3"
+torrent = { path = "../torrent", features = ["test-support"] }
+
+[lints]
+workspace = true

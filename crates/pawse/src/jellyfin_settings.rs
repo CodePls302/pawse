@@ -3,9 +3,9 @@ use ui_components::settings::SettingGroup;
 
 use crate::library_sources::{ConnectState, LibrarySources, describe_error};
 use crate::localization::tr;
-use crate::remote_settings::{ServerInputs, added, jellyfin_remote, server_group, set_connecting};
+use crate::remote_settings::{ServerInputs, added, server_group, set_connecting};
 use crate::servers::{RemoteConfig, RemoteError, ServerKind};
-use crate::settings_store::{JellyfinServer, SettingsStore, notify_save_error};
+use crate::settings_store::{JellyfinServer, SettingsStore, jellyfin_remote, notify_save_error};
 
 fn new_device_id(url: &str, username: &str) -> String {
     let nanos = std::time::SystemTime::now()

@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::ffi::OsString;
 use std::io::Read;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -7,14 +6,15 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use server_http::Transport;
 
-use crate::ytdlp::{Tool, last_error};
+#[cfg(feature = "yt-dlp")]
+use crate::ytdlp::Tool;
 use crate::{Error, Jar, RangeBody, now_secs, parse};
 
-const FORMATS: &str = "141/140/bestaudio[ext=m4a]";
-const EXTENSION: &str = "m4a";
-const RESOLVE_TIMEOUT: Duration = Duration::from_secs(60);
+#[cfg(not(feature = "yt-dlp"))]
+pub const NO_DIRECT_STREAM: &str = "YouTube did not give out this song's audio directly";
+pub(crate) const EXTENSION: &str = "m4a";
 const EXPIRY_MARGIN_SECS: u64 = 10 * 60;
-const DEFAULT_LIFETIME_SECS: u64 = 4 * 60 * 60;
+pub(crate) const DEFAULT_LIFETIME_SECS: u64 = 4 * 60 * 60;
 const MAX_CACHED: usize = 256;
 const MAX_SESSIONS: usize = 16;
 const SESSION_TTL: Duration = Duration::from_secs(30 * 60);
@@ -38,7 +38,7 @@ const WARM_UP: [Duration; 6] = [
     Duration::from_secs(2),
     Duration::from_secs(3),
 ];
-const UNAVAILABLE: [&str; 7] = [
+pub(crate) const UNAVAILABLE: [&str; 7] = [
     "Video unavailable",
     "This video is not available",
     "Private video",
@@ -47,14 +47,6 @@ const UNAVAILABLE: [&str; 7] = [
     "not available in your country",
     "who has blocked it",
 ];
-const NETWORK: [&str; 5] = [
-    "Unable to download",
-    "timed out",
-    "getaddrinfo",
-    "Connection reset",
-    "Temporary failure",
-];
-
 #[derive(Clone, PartialEq, Eq)]
 pub struct Stream {
     pub url: String,
@@ -110,7 +102,8 @@ type Slot = Arc<Mutex<Option<Stream>>>;
 type SessionSlot = Arc<Mutex<Option<VisitorSession>>>;
 
 pub struct Streams {
-    tool: Arc<Tool>,
+    #[cfg(feature = "yt-dlp")]
+    pub(crate) tool: Arc<Tool>,
     slots: Mutex<HashMap<String, (Slot, Instant)>>,
     sessions: Mutex<HashMap<String, (SessionSlot, Instant)>>,
     transport: Transport,
@@ -119,17 +112,23 @@ pub struct Streams {
 pub fn streams() -> &'static Streams {
     static STREAMS: OnceLock<Streams> = OnceLock::new();
     STREAMS.get_or_init(|| {
-        let tool = match dirs::data_dir() {
-            Some(dir) => Tool::new(dir.join("pawse").join("tools").join("yt-dlp")),
-            None => Tool::system_only(),
-        };
-        Streams::new(Arc::new(tool))
+        #[cfg(feature = "yt-dlp")]
+        {
+            let tool = match dirs::data_dir() {
+                Some(dir) => Tool::new(dir.join("pawse").join("tools").join("yt-dlp")),
+                None => Tool::system_only(),
+            };
+            Streams::new(Arc::new(tool))
+        }
+        #[cfg(not(feature = "yt-dlp"))]
+        Streams::new()
     })
 }
 
 impl Streams {
-    pub fn new(tool: Arc<Tool>) -> Self {
+    pub fn new(#[cfg(feature = "yt-dlp")] tool: Arc<Tool>) -> Self {
         Self {
+            #[cfg(feature = "yt-dlp")]
             tool,
             slots: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
@@ -137,6 +136,7 @@ impl Streams {
         }
     }
 
+    #[cfg(feature = "yt-dlp")]
     pub fn tool(&self) -> &Arc<Tool> {
         &self.tool
     }
@@ -146,6 +146,7 @@ impl Streams {
     }
 
     pub fn prepare_for(&self, jar: &Jar) -> Result<(), Error> {
+        #[cfg(feature = "yt-dlp")]
         if self.tool.installed().is_some() {
             self.tool.update_in_background();
         }
@@ -256,7 +257,7 @@ impl Streams {
             return Ok((stream.clone(), true));
         }
         let stream = if force_ytdlp {
-            self.resolve_ytdlp(video_id, jar)?
+            self.resolve_ytdlp(video_id, jar, "the address was refused")?
         } else {
             self.resolve(video_id, jar)?
         };
@@ -376,13 +377,14 @@ impl Streams {
     }
 
     fn resolve(&self, video_id: &str, jar: &Jar) -> Result<Stream, Error> {
-        match self.resolve_direct(video_id, jar) {
+        let mut why = match self.resolve_direct(video_id, jar) {
             DirectOutcome::Ready(stream) => return Ok(stream),
             DirectOutcome::Unavailable(reason) => return Err(Error::NotFound(reason)),
             DirectOutcome::Fallback(reason) => {
                 log::debug!("ytmusic: direct resolve of {video_id} fell back ({reason})");
+                reason
             }
-        }
+        };
         if jar.signed_in() {
             let anon = Jar::default();
             match self.resolve_direct(video_id, &anon) {
@@ -392,10 +394,16 @@ impl Streams {
                     log::debug!(
                         "ytmusic: anonymous direct resolve of {video_id} fell back ({reason})"
                     );
+                    why = reason;
                 }
             }
         }
-        self.resolve_ytdlp(video_id, jar)
+        self.resolve_ytdlp(video_id, jar, &why)
+    }
+
+    #[cfg(not(feature = "yt-dlp"))]
+    fn resolve_ytdlp(&self, _video_id: &str, _jar: &Jar, why: &str) -> Result<Stream, Error> {
+        Err(Error::Server(format!("{NO_DIRECT_STREAM} ({why})")))
     }
 
     fn resolve_direct(&self, video_id: &str, jar: &Jar) -> DirectOutcome {
@@ -473,61 +481,6 @@ impl Streams {
             Err(error) => return DirectOutcome::Fallback(format!("bad player json: {error}")),
         };
         direct_stream_from(&value)
-    }
-
-    fn resolve_ytdlp(&self, video_id: &str, jar: &Jar) -> Result<Stream, Error> {
-        if jar.signed_in() {
-            match self.run_resolve(video_id, Some(jar)) {
-                Ok(stream) => return Ok(stream),
-                Err(Error::NotFound(message)) => return Err(Error::NotFound(message)),
-                Err(error) => {
-                    log::info!(
-                        "yt-dlp: signed-in resolve of {video_id} failed ({error}); retrying signed out"
-                    );
-                }
-            }
-        }
-        let resolved = self.run_resolve(video_id, None);
-        if let Err(Error::Server(_)) = &resolved {
-            self.tool.update_in_background();
-        }
-        resolved
-    }
-
-    fn run_resolve(&self, video_id: &str, jar: Option<&Jar>) -> Result<Stream, Error> {
-        let cookie_file = match jar {
-            Some(jar) => Some(
-                self.tool
-                    .scratch("session", jar.netscape().as_bytes())
-                    .map_err(|e| {
-                        Error::Server(format!("cannot pass the YouTube sign-in to yt-dlp: {e}"))
-                    })?,
-            ),
-            None => None,
-        };
-        let mut args: Vec<OsString> = vec![
-            "--no-playlist".into(),
-            "--no-warnings".into(),
-            "--extractor-args".into(),
-            "youtube:skip=hls".into(),
-            "-f".into(),
-            FORMATS.into(),
-            "-J".into(),
-        ];
-        if let Some(file) = &cookie_file {
-            args.push("--cookies".into());
-            args.push(file.path().into());
-        }
-        args.push(format!("https://music.youtube.com/watch?v={video_id}").into());
-        let output = self.tool.run(&args, RESOLVE_TIMEOUT);
-        drop(cookie_file);
-        let output = output?;
-        if !output.status_ok {
-            return Err(classify_failure(&output.stderr));
-        }
-        let value: Value = serde_json::from_slice(&output.stdout)
-            .map_err(|e| Error::Server(format!("yt-dlp printed something unexpected: {e}")))?;
-        stream_from(&value).ok_or_else(|| Error::Server("yt-dlp found no audio stream".into()))
     }
 
     fn get_range(&self, stream: &Stream, start: u64, end: Option<u64>) -> Result<RangeBody, Error> {
@@ -675,70 +628,10 @@ pub(crate) fn direct_stream_from(value: &Value) -> DirectOutcome {
     })
 }
 
-pub fn stream_from(value: &Value) -> Option<Stream> {
-    let url = value.get("url")?.as_str()?;
-    if !url.starts_with("https://") {
-        return None;
-    }
-    let extension = value
-        .get("ext")
-        .and_then(Value::as_str)
-        .unwrap_or(EXTENSION);
-    if extension != EXTENSION {
-        return None;
-    }
-    let extension = extension.to_string();
-    let size = value
-        .get("filesize")
-        .and_then(Value::as_u64)
-        .or_else(|| value.get("filesize_approx").and_then(Value::as_u64));
-    let bitrate_kbps = value
-        .get("abr")
-        .and_then(Value::as_f64)
-        .filter(|abr| *abr > 0.0)
-        .map(|abr| abr.round() as u32);
-    let headers = value
-        .get("http_headers")
-        .and_then(Value::as_object)
-        .map(|headers| {
-            headers
-                .iter()
-                .filter(|(name, _)| !name.eq_ignore_ascii_case("cookie"))
-                .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_string())))
-                .collect()
-        })
-        .unwrap_or_default();
-    let expires_at = query_param(url, "expire")
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_else(|| now_secs() + DEFAULT_LIFETIME_SECS);
-    let available_at = value.get("available_at").and_then(Value::as_u64);
-    Some(Stream {
-        available_at,
-        url: url.to_string(),
-        extension,
-        size,
-        bitrate_kbps,
-        headers,
-        expires_at,
-        direct: false,
-    })
-}
-
-fn query_param<'a>(url: &'a str, name: &str) -> Option<&'a str> {
+pub(crate) fn query_param<'a>(url: &'a str, name: &str) -> Option<&'a str> {
     let (_, query) = url.split_once('?')?;
     query.split('&').find_map(|pair| {
         let (key, value) = pair.split_once('=')?;
         (key == name).then_some(value)
     })
-}
-
-pub fn classify_failure(stderr: &str) -> Error {
-    let message = last_error(stderr).unwrap_or_else(|| "yt-dlp failed".to_string());
-    if UNAVAILABLE.iter().any(|needle| message.contains(needle)) {
-        Error::NotFound(message)
-    } else if NETWORK.iter().any(|needle| message.contains(needle)) {
-        Error::Transient(message)
-    } else {
-        Error::Server(message)
-    }
 }

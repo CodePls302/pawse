@@ -124,12 +124,12 @@ impl Seek for ReaderStream {
     }
 }
 
-impl audio_engine::MediaStream for ReaderStream {
+impl audio_decoder::MediaStream for ReaderStream {
     fn byte_len(&self) -> Option<u64> {
         self.0.byte_len()
     }
 
-    fn give_up_waiting_when(&mut self, superseded: audio_engine::Superseded) {
+    fn give_up_waiting_when(&mut self, superseded: audio_decoder::Superseded) {
         self.0.give_up_waiting_when(superseded);
     }
 }

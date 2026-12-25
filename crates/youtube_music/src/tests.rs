@@ -308,16 +308,16 @@ fn a_resolved_stream_keeps_its_url_size_headers_and_expiry() {
         "available_at": 1_797_269_083u64,
         "http_headers": {"User-Agent": "UA", "Cookie": "secret"}
     });
-    let stream = streams::stream_from(&value).unwrap();
+    let stream = fallback::stream_from(&value).unwrap();
     assert_eq!(stream.extension, "m4a");
     assert_eq!(stream.size, Some(3_449_447));
     assert_eq!(stream.bitrate_kbps, Some(130));
     assert_eq!(stream.headers, vec![("User-Agent".into(), "UA".into())]);
     assert_eq!(stream.expires_at, 1_797_289_666);
     assert_eq!(stream.available_at, Some(1_797_269_083));
-    assert_eq!(streams::stream_from(&json!({"url": "http://x"})), None);
+    assert_eq!(fallback::stream_from(&json!({"url": "http://x"})), None);
     assert_eq!(
-        streams::stream_from(&json!({"url": "https://x/a", "ext": "webm"})),
+        fallback::stream_from(&json!({"url": "https://x/a", "ext": "webm"})),
         None
     );
     assert!(!format!("{stream:?}").contains("googlevideo"));
@@ -365,15 +365,15 @@ fn scratch_files_are_private_and_removed() {
 #[test]
 fn yt_dlp_failures_are_classified() {
     assert!(matches!(
-        streams::classify_failure("WARNING: x\nERROR: [youtube] abc: Video unavailable\n"),
+        fallback::classify_failure("WARNING: x\nERROR: [youtube] abc: Video unavailable\n"),
         Error::NotFound(_)
     ));
     assert!(matches!(
-        streams::classify_failure("ERROR: Unable to download API page: timed out"),
+        fallback::classify_failure("ERROR: Unable to download API page: timed out"),
         Error::Transient(_)
     ));
     assert!(matches!(
-        streams::classify_failure("ERROR: Sign in to confirm you're not a bot"),
+        fallback::classify_failure("ERROR: Sign in to confirm you're not a bot"),
         Error::Server(_)
     ));
 }

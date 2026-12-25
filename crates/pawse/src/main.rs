@@ -10,6 +10,8 @@ use crate::{
     services::{Services, run_engine_events_bus},
 };
 
+pub use online::{remote_media, remote_sync, scrobble_store, server_scrobble, servers};
+
 pub mod album_export;
 pub mod app_menu;
 pub mod artist_card;
@@ -62,17 +64,12 @@ pub mod playlist_appearance;
 pub mod playlist_popup;
 pub mod prev_button;
 pub mod queue_view;
-pub mod remote_media;
 pub mod remote_settings;
-pub mod remote_sync;
 pub mod repeat_button;
 pub mod scrobble_bridge;
 mod scrobble_import;
 mod scrobble_rules_settings;
 mod scrobble_settings;
-pub mod scrobble_store;
-pub mod server_scrobble;
-pub mod servers;
 pub mod services;
 pub mod settings_store;
 pub mod settings_view;

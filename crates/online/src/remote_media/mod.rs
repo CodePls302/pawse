@@ -2,7 +2,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
-use audio_engine::TrackResolver;
 use media_stream::{RangeError, RangeFetch, RangeReader, StopCheck};
 use music_library::remote::{self, Location, RemoteRef};
 
@@ -30,7 +29,7 @@ impl StreamControl for media_stream::AbortHandle {
 }
 
 pub struct PendingStream {
-    pub stream: Box<dyn audio_engine::MediaStream>,
+    pub stream: Box<dyn audio_decoder::MediaStream>,
     pub control: Arc<dyn StreamControl>,
     pub extension: String,
 }
@@ -56,6 +55,8 @@ pub trait SourceMedia: Send + Sync {
     }
 }
 
+pub type TrackResolver = Arc<dyn Fn(&Path) -> Result<PathBuf, String> + Send + Sync>;
+
 type Sources = HashMap<i64, Arc<dyn SourceMedia>>;
 
 #[derive(Clone)]
@@ -68,10 +69,7 @@ pub struct RemoteMedia {
 
 impl Default for RemoteMedia {
     fn default() -> Self {
-        let base = dirs::cache_dir()
-            .unwrap_or_else(std::env::temp_dir)
-            .join("pawse");
-        Self::with_cache(CacheStore::in_app_cache(&base))
+        Self::with_cache(CacheStore::in_app_cache(&crate::paths::cache()))
     }
 }
 
@@ -175,11 +173,13 @@ impl RemoteMedia {
         self.cache.size()
     }
 
-    pub fn set_cache_limit(&self, bytes: u64, executor: &gpui::BackgroundExecutor) {
-        if self.cache.set_limit(bytes) {
-            let cache = self.cache.clone();
-            executor.spawn(async move { cache.trim() }).detach();
-        }
+    /// True when `trim_cache` has something to do, which can take a while on a big cache.
+    pub fn set_cache_limit(&self, bytes: u64) -> bool {
+        self.cache.set_limit(bytes)
+    }
+
+    pub fn trim_cache(&self) {
+        self.cache.trim();
     }
 
     pub fn clear_cache(&self) {
@@ -188,7 +188,7 @@ impl RemoteMedia {
 
     pub fn can_stream(path: &Path) -> bool {
         remote::parse(&path.to_string_lossy())
-            .is_some_and(|reference| audio_engine::can_stream(&reference.suffix))
+            .is_some_and(|reference| audio_decoder::can_stream(&reference.suffix))
     }
 
     pub fn prefetch(&self, locator: &str) {

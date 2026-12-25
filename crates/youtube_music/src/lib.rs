@@ -6,13 +6,19 @@ use serde_json::{Value, json};
 use server_http::{Status, Transport};
 
 mod cookies;
+#[cfg(feature = "yt-dlp")]
+mod fallback;
 mod parse;
 mod streams;
+#[cfg(feature = "yt-dlp")]
 mod ytdlp;
 
 pub use cookies::Jar;
 pub use server_http::RangeBody;
+#[cfg(not(feature = "yt-dlp"))]
+pub use streams::NO_DIRECT_STREAM;
 pub use streams::{Stream, Streams, streams};
+#[cfg(feature = "yt-dlp")]
 pub use ytdlp::{Browser, Tool};
 
 const ORIGIN: &str = "https://music.youtube.com";

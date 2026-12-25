@@ -18,12 +18,11 @@ use ui_resources::i18n::streaming_strings;
 
 use crate::library_sources::{ConnectState, LibrarySources, YouTubeAccountChoices, describe_error};
 use crate::localization::tr;
-use crate::remote_settings::{
-    added, server_list, set_connecting, spotify_remote, youtube_music_remote,
-};
+use crate::remote_settings::{added, server_list, set_connecting};
 use crate::servers::{RemoteError, ServerKind};
 use crate::settings_store::{
-    SettingsStore, SpotifyAccount, YouTubeMusicAccount, notify_save_error,
+    SettingsStore, SpotifyAccount, YouTubeMusicAccount, notify_save_error, spotify_remote,
+    youtube_music_remote,
 };
 use crate::theme_colors::Colors;
 

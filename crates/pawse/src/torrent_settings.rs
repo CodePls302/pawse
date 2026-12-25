@@ -17,10 +17,12 @@ use ui_components::settings::{SettingField, SettingGroup, SettingItem};
 
 use crate::library_sources::{ConnectState, LibrarySources, describe_error};
 use crate::localization::tr;
-use crate::remote_settings::{added, server_list, set_connecting, torrent_remote};
+use crate::remote_settings::{added, server_list, set_connecting};
 use crate::servers::ServerKind;
 use crate::services::Services;
-use crate::settings_store::{SettingsStore, TorrentSource, TorrentUpload, notify_save_error};
+use crate::settings_store::{
+    SettingsStore, TorrentSource, TorrentUpload, notify_save_error, torrent_remote,
+};
 use crate::theme_colors::Colors;
 
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(120);

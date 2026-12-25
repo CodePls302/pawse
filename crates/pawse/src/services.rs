@@ -73,11 +73,7 @@ impl Services {
             cx.global::<crate::settings_store::SettingsStore>(),
         );
         let remote_media = crate::remote_media::RemoteMedia::default();
-        remote_media.set_cache_limit(
-            cx.global::<crate::settings_store::SettingsStore>()
-                .network_cache_bytes(),
-            cx.background_executor(),
-        );
+        crate::cache_settings::limit_cache(&remote_media, cx);
         let equalizer = Arc::new(equalizer::Control::new(
             cx.global::<crate::settings_store::SettingsStore>()
                 .equalizer()
