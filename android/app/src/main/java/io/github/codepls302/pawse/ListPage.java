@@ -238,6 +238,8 @@ final class ListPage extends Page {
 
     @Override
     void changed(String what) {
+        // Genres that were heard just now.
+        if (what.equals("genres") && (kind == Native.GENRES || kind == Native.GENRE)) reload();
         if (!what.equals("artist")) return;
         if (kind == Native.ARTIST) askAbout(false);
         // A photo that has come is a cover the list did not have.
@@ -270,6 +272,10 @@ final class ListPage extends Page {
             case Native.PLAYLISTS -> bar.addView(ui.icon(R.drawable.plus, tr("new_playlist"), Theme.MUTED,
                     v -> app.menus.addPlaylist()));
             case QUEUE -> {
+                if (player.settings.on("similar_tracks_enabled")) {
+                    bar.addView(ui.icon(R.drawable.sparkles, tr("similar.menu"), Theme.MUTED,
+                            v -> SimilarPage.menu(app)));
+                }
                 bar.addView(ui.icon(R.drawable.playlist_add, tr("save_queue_to_playlist"), Theme.MUTED,
                         v -> app.menus.saveQueue()));
                 bar.addView(ui.icon(R.drawable.close, tr("clear_queue"), Theme.MUTED,

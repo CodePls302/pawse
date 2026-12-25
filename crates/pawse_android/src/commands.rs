@@ -140,6 +140,7 @@ fn run(app: &'static App, name: &str, args: &Args) -> Answer {
         }
         "ai" => ai(app, action, args),
         "cast" => cast(app, action, args),
+        "similar" => app.similar.run(action, args),
         "covers" => save_cover(app, args),
         "eq" => equalizer(app, action, args),
         "timer" => timer(app, action, args),

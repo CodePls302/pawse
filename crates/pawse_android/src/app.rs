@@ -23,6 +23,7 @@ use crate::online_commands::Desk;
 use crate::player::Player;
 use crate::prefs::{DARK, LIGHT, Store};
 use crate::queue::Queue;
+use crate::similar::Similar;
 use crate::timer::SleepTimer;
 use crate::visual::{Visual, shown_style};
 
@@ -31,6 +32,7 @@ pub struct App {
     pub player: Arc<Player>,
     pub network: Arc<Network>,
     pub casting: Arc<Casting>,
+    pub similar: Similar,
     /// Long jobs: filling the cache, moving an album, looking for covers.
     pub jobs: Jobs,
     pub desk: Desk,
@@ -136,12 +138,23 @@ impl App {
             Arc::clone(&player),
             Arc::clone(&settings),
         );
+        let jobs = Jobs::default();
+        let similar = Similar::new(
+            Arc::clone(&library),
+            Arc::clone(&player),
+            Arc::clone(&network),
+            Arc::clone(&settings),
+            jobs.clone(),
+            private,
+            cache,
+        );
         let app = Self {
             library,
             player,
             network,
             casting,
-            jobs: Jobs::default(),
+            similar,
+            jobs,
             desk: Desk::default(),
             settings,
             timer: Mutex::default(),
@@ -176,6 +189,9 @@ impl App {
             "artist_info_from_internet" => {
                 self.jobs.stop("artists");
                 events::changed("artist");
+            }
+            "similar_tracks_enabled" if !self.settings.with(|s| s.similar_tracks_enabled) => {
+                self.similar.stop();
             }
             "cast_device_volume" => self.casting.apply_volume_mode(),
             "cast_enabled" if !self.settings.with(|s| s.cast_enabled) => self.casting.close(),

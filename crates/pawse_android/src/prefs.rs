@@ -110,6 +110,12 @@ pub struct Preferences {
     pub cast_enabled: bool,
     pub cast_device_volume: bool,
 
+    pub similar_tracks_enabled: bool,
+    /// `familiar`, `any` or `new`.
+    pub similar_familiarity: String,
+    pub similar_autoplay: bool,
+    pub sound_genres_shown: bool,
+
     #[serde(flatten)]
     pub other: Map<String, Value>,
 }
@@ -196,6 +202,10 @@ impl Default for Preferences {
             torrents_metered: false,
             cast_enabled: true,
             cast_device_volume: true,
+            similar_tracks_enabled: false,
+            similar_familiarity: "any".to_string(),
+            similar_autoplay: true,
+            sound_genres_shown: false,
             other: Map::new(),
         }
     }

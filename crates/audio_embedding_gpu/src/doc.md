@@ -9,7 +9,7 @@ file. Owns no threads: the caller's thread submits and waits.
 
 Not here: decoding, windows, patch choice, the CPU reference front end, `EMBEDDING_VERSION` and
 the model download (`audio_embedding/src/doc.md`); when a `Device` is opened, retried or dropped
-(`pawse/src/similar_tracks/doc.md`).
+(`similar_tracks/src/doc.md`).
 
 ## Files
 
@@ -140,7 +140,7 @@ buffers are per run. A `Device` holds ~240 MB of GPU memory.
 - Every `CHECK_EVERY` (64) runs the probe runs again. A failure, a GPU fault, a failed wait or a
   non-finite track whose re-check fails makes the device give up: logged once, every later submit
   is `EmbedError::Model`, and so is every result a `wait` returns from then on — runs already in
-  flight included. The app retries with a new `Device` (`pawse/src/similar_tracks/doc.md`,
+  flight included. The app retries with a new `Device` (`similar_tracks/src/doc.md`,
   "Failures").
 - A non-finite track alone (absurd float samples overflow the power spectrum) is the track's
   problem when the re-check passes: `NonFinite`, the pass goes on.

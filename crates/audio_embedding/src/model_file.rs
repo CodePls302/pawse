@@ -22,6 +22,30 @@ pub const MODEL: ModelSpec<'static> = ModelSpec {
     sha256: "5cc5a7ec4b6ad260236fa9701ceb79530962162a72f8f19b3829eec09e4e9ec3",
 };
 
+impl ModelSpec<'_> {
+    pub fn is_in(&self, dir: &Path) -> bool {
+        std::fs::metadata(dir.join(self.file_name))
+            .is_ok_and(|m| m.is_file() && m.len() == self.size)
+    }
+
+    /// How much of a download that runs now is there.
+    pub fn arrived(&self, dir: &Path) -> u64 {
+        std::fs::metadata(self.partial(dir)).map_or(0, |m| m.len())
+    }
+
+    /// Delete the file. A download in progress is not touched: cancel that.
+    pub fn remove_from(&self, dir: &Path) -> io::Result<()> {
+        match std::fs::remove_file(dir.join(self.file_name)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    fn partial(&self, dir: &Path) -> PathBuf {
+        dir.join(format!("{}.partial", self.file_name))
+    }
+}
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 const BODY_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -54,11 +78,11 @@ fn ensure_spec(
 ) -> Result<PathBuf, EmbedError> {
     let _one_at_a_time = DOWNLOADING.lock().unwrap_or_else(PoisonError::into_inner);
     let path = dir.join(spec.file_name);
-    if std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() == spec.size) {
+    if spec.is_in(dir) {
         return Ok(path);
     }
     std::fs::create_dir_all(dir)?;
-    let partial = dir.join(format!("{}.partial", spec.file_name));
+    let partial = spec.partial(dir);
     log::info!("audio_embedding: downloading {}", spec.url);
     let fetched = download(spec, &partial, cancelled);
     let digest = match fetched {

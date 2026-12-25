@@ -29,6 +29,7 @@ use crate::player::{Source, Tracks};
 use crate::prefs::{Preferences, Store};
 use crate::relay::RemoteTrack;
 use crate::rows::{self, Kind, Row, duration};
+use crate::similar::{heard_genres, heard_in_albums};
 use crate::stream::TrackFile;
 
 const SEARCH_LIMIT: usize = 200;
@@ -509,10 +510,11 @@ impl Library {
             View::Albums => self.albums(&settings),
             View::Artists => self.artists(&settings),
             View::Genres => {
-                let covers = self.repo.genre_album_covers(None)?;
+                let heard = heard_genres(&settings);
+                let covers = self.repo.genre_album_covers(heard.as_ref())?;
                 Ok(self
                     .repo
-                    .genres(None)?
+                    .genres(heard.as_ref())?
                     .into_iter()
                     .map(|genre| {
                         let mut row = Row::new(Kind::Genre, 0, genre.name);
@@ -574,7 +576,7 @@ impl Library {
                     key,
                     settings.genres_sort,
                     settings.genres_sort_desc,
-                    None,
+                    heard_genres(&settings).as_ref(),
                 )?;
                 self.track_rows(shown(tracks, false), Look::of(&settings))
             }
@@ -589,6 +591,21 @@ impl Library {
                 .map(album_row)
                 .collect()),
         }
+    }
+
+    /// The genres in the tags of albums, and behind them those that were heard.
+    fn all_genres(
+        &self,
+        mut tagged: HashMap<i64, Vec<String>>,
+        album: Option<i64>,
+        settings: &Preferences,
+    ) -> HashMap<i64, Vec<String>> {
+        if heard_genres(settings).is_some() {
+            for (id, heard) in heard_in_albums(self.repo(), &tagged, album) {
+                tagged.entry(id).or_default().extend(heard);
+            }
+        }
+        tagged
     }
 
     fn listed(&self, tracks: Vec<Track>, album: bool) -> Result<Vec<Listed>> {
@@ -649,7 +666,7 @@ impl Library {
         let order = view_order::order_albums(&keys, sort, settings.albums_sort_desc);
         let genres = if settings.albums_show_genre && settings.albums_layout == LibraryLayout::List
         {
-            self.repo.album_genres_map()?
+            self.all_genres(self.repo.album_genres_map()?, None, settings)
         } else {
             HashMap::new()
         };
@@ -951,11 +968,11 @@ impl Library {
                 self.repo.tracks_by_artist(*id, settings.artists_grouping)?,
                 false,
             ),
-            View::Genre(key) => shown(
-                self.repo
-                    .tracks_by_genre(key, settings.genres_sort, false, None)?,
-                false,
-            ),
+            View::Genre(key) => {
+                let (sort, heard) = (settings.genres_sort, heard_genres(&settings));
+                let tracks = (self.repo).tracks_by_genre(key, sort, false, heard.as_ref())?;
+                shown(tracks, false)
+            }
             View::Playlist(id) => shown(
                 self.repo.tracks_for_playlist(*id)?,
                 settings.playlists_show_unavailable,
@@ -988,7 +1005,9 @@ impl Library {
                     summary.title = row.title;
                     summary.covers = row.covers;
                     summary.subtitle = row.detail;
-                    let genres = self.repo.album_genres(*id)?.join(", ");
+                    let tagged = HashMap::from([(*id, self.repo.album_genres(*id)?)]);
+                    let genres = self.all_genres(tagged, Some(*id), &settings);
+                    let genres = genres.get(id).map_or(String::new(), |all| all.join(", "));
                     for part in [row.trail, genres] {
                         if !part.is_empty() {
                             summary.detail = format!("{} · {part}", summary.detail);

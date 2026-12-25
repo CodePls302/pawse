@@ -37,6 +37,7 @@ final class SettingsPage extends Page {
         group(R.drawable.lyrics, "lyrics", SettingsPage::lyrics);
         group(R.drawable.equalizer, "android.playback", SettingsPage::playback);
         group(R.drawable.folder, "settings_library", SettingsPage::library);
+        if (android.os.Process.is64Bit()) open(R.drawable.sparkles, "similar.settings_title", SimilarPage::new);
         open(R.drawable.swap, "import.servers_title", ServersPage::new);
         open(R.drawable.share, "server_scrobbling_link", ScrobblePage::new);
         group(R.drawable.queue, "settings_top_bar", SettingsPage::sections);

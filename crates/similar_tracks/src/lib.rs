@@ -67,6 +67,7 @@ struct Progress {
     phase: AtomicU8,
     failed: AtomicUsize,
     unreachable: AtomicUsize,
+    over: AtomicBool,
 }
 
 impl Progress {
@@ -123,6 +124,8 @@ pub struct Options {
     pub prepare_threads: usize,
     /// Whether tracks may be fetched from servers now, asked at the start of a pass.
     pub servers: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// The thread is over after one pass instead of waiting for the next.
+    pub once: bool,
 }
 
 impl Default for Options {
@@ -131,6 +134,7 @@ impl Default for Options {
         Self {
             prepare_threads: worker::prepare_threads(cores),
             servers: Arc::new(|| true),
+            once: false,
         }
     }
 }
@@ -142,8 +146,8 @@ pub struct Analysis {
 }
 
 impl Analysis {
-    /// Starts with a pass. The receiver hears when results were saved, and closes when the
-    /// thread is over.
+    /// Starts with a pass. The receiver hears when results were saved, and with
+    /// [`Options::once`] also when the thread is over.
     pub fn start(
         repo: Arc<dyn LibraryRepository>,
         remote_media: RemoteMedia,
@@ -180,6 +184,10 @@ impl Analysis {
 
     pub fn similar(&self) -> &SimilarTracks {
         &self.similar
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.similar.shared.progress.over.load(Ordering::Relaxed)
     }
 
     /// Another pass, once the one that may be running is over.

@@ -416,7 +416,7 @@ impl Player {
         self.last_track.store(on, Ordering::Relaxed);
     }
 
-    fn stops_after_track(&self, queue: &Queue) -> bool {
+    pub fn stops_after_track(&self, queue: &Queue) -> bool {
         self.last_track.load(Ordering::Relaxed) || queue.repeat() == RepeatMode::StopAfterTrack
     }
 

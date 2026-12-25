@@ -36,6 +36,7 @@ pub(crate) fn spawn(
     std::thread::Builder::new()
         .name("similar-tracks".into())
         .spawn(move || {
+            let _over = Over(shared.clone(), options.once);
             clear_leftovers(&scratch_dir);
             let mut worker = Worker {
                 shared,
@@ -59,10 +60,25 @@ pub(crate) fn spawn(
                     break;
                 }
                 worker.run_pass(&inbox);
+                if worker.options.once {
+                    break;
+                }
             }
             let _ = std::fs::remove_dir_all(&worker.scratch_dir);
         })
         .map(drop)
+}
+
+/// Says that the thread is over, also when it panicked.
+struct Over(Arc<Shared>, bool);
+
+impl Drop for Over {
+    fn drop(&mut self) {
+        self.0.progress.over.store(true, Ordering::Relaxed);
+        if self.1 {
+            let _ = self.0.saved.try_send(());
+        }
+    }
 }
 
 struct Worker {

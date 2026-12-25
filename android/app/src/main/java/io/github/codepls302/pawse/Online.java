@@ -117,6 +117,7 @@ final class Online {
             case "audio" -> player.arrived();
             case "library" -> main.post(() -> {
                 player.libraryChanged();
+                AnalysisJob.plan(player, false);
                 MainActivity.show(app -> app.libraryChanged());
             });
             case "files" -> index(new File(Json.text(event, "folder")));

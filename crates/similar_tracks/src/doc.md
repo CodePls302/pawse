@@ -27,6 +27,9 @@ desktop, `pawse_android/src/doc.md` for the phone).
   passes one or two.
 - `servers` — asked at the start of a pass's network phase: without it the server tracks wait for
   the next pass. The desktop always says yes, a phone only on an unmetered network.
+- `once` — the thread ends after its first pass, however that went, and the receiver of
+  `Analysis::start` hears of it (`is_over`): a phone analyses in jobs, which have to say when they
+  are over.
 
 ## Lifecycle
 

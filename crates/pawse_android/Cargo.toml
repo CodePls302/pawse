@@ -50,6 +50,11 @@ chrono = { version = "0.4", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# What listens to the music itself is too big for a 32-bit phone, see `similar_none.rs`.
+[target.'cfg(target_pointer_width = "64")'.dependencies]
+audio_embedding = { path = "../audio_embedding" }
+similar_tracks = { path = "../similar_tracks" }
+
 # Both HTTP clients check certificates against the phone's own as well, which takes a call into
 # each version of the checker first. The versions are those of `ureq` and `reqwest`.
 [target.'cfg(target_os = "android")'.dependencies]

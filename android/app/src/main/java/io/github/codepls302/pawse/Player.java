@@ -787,6 +787,10 @@ final class Player {
 
     /** The queue is over: rewind to its start and wait there. */
     private void finish(boolean rewind) {
+        if (rewind && playing && Native.call("similar.go_on", "{}").equals("true")) {
+            restart(0);
+            return;
+        }
         forgetHeard();
         waiting = NOT_WAITING;
         if (rewind) Native.finished();

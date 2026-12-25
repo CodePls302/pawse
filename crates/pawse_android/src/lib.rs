@@ -20,6 +20,8 @@ mod rows;
 mod scrobble_commands;
 #[cfg(test)]
 mod server_tests;
+#[cfg_attr(target_pointer_width = "32", path = "similar_none.rs")]
+mod similar;
 mod stream;
 mod timeline;
 mod timer;

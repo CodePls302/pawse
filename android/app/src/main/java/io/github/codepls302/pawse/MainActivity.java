@@ -364,6 +364,7 @@ public final class MainActivity extends Activity {
             boolean changed = Scanner.scan(context, player.settings.kept, playlists, force);
             new Handler(Looper.getMainLooper()).post(() -> {
                 scanning = false;
+                AnalysisJob.plan(player, false);
                 if (changed) {
                     Covers.trim();
                     player.libraryChanged();
