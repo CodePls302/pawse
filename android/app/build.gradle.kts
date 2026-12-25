@@ -105,6 +105,8 @@ android {
         disable += listOf("HardcodedText", "SetTextI18n", "GradleDependency", "AndroidGradlePluginVersion", "OldTargetApi")
         // No view here is inflated from XML, and lint cannot read the ABI list above.
         disable += listOf("ViewConstructor", "ChromeOsAbiSupport")
+        // The annotation it asks for is in AndroidX, which this app does without.
+        disable += "UseRequiresApi"
     }
 }
 

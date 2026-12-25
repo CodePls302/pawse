@@ -2,6 +2,7 @@ package io.github.codepls302.pawse;
 
 import static io.github.codepls302.pawse.Words.tr;
 
+import android.annotation.SuppressLint;
 import android.content.SharedPreferences;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
@@ -32,6 +33,7 @@ final class Outputs {
     }
 
     /** Null for what is not for music. */
+    @SuppressLint("SwitchIntDef")
     static String name(AudioDeviceInfo device) {
         String product = device.getProductName().toString().trim();
         return switch (device.getType()) {
@@ -39,10 +41,10 @@ final class Outputs {
             case AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET ->
                     tr("phone.output_headphones");
             case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_HEARING_AID,
-                    26 /* TYPE_BLE_HEADSET */, 27 /* TYPE_BLE_SPEAKER */ -> product.isEmpty() ? "Bluetooth" : product;
+                    AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER -> product.isEmpty() ? "Bluetooth" : product;
             case AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_ACCESSORY,
                     AudioDeviceInfo.TYPE_DOCK -> product.isEmpty() ? "USB" : product;
-            case AudioDeviceInfo.TYPE_HDMI, AudioDeviceInfo.TYPE_HDMI_ARC -> "HDMI";
+            case AudioDeviceInfo.TYPE_HDMI, AudioDeviceInfo.TYPE_HDMI_ARC, AudioDeviceInfo.TYPE_HDMI_EARC -> "HDMI";
             case AudioDeviceInfo.TYPE_LINE_ANALOG, AudioDeviceInfo.TYPE_LINE_DIGITAL, AudioDeviceInfo.TYPE_AUX_LINE ->
                     product.isEmpty() ? "Line" : product;
             default -> null;

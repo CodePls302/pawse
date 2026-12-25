@@ -6,14 +6,13 @@ import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioMixerAttributes;
 import android.media.AudioTrack;
-import android.os.Build;
 
 import org.json.JSONObject;
 
 /**
  * A USB DAC that gets the samples as they are: since Android 14 an app can ask for a way past
  * the mixer, at one sample rate and one kind of integers. For the playback thread, except for
- * the static part.
+ * the static part. Not to be used before Android 14, except for the reasons and {@link #isUsb}.
  */
 @TargetApi(34)
 final class Exact {
@@ -33,7 +32,7 @@ final class Exact {
 
     /** Null if there is no way for stereo at {@code rate}. */
     static Exact open(AudioManager audio, AudioDeviceInfo device, int rate) {
-        if (Build.VERSION.SDK_INT < 34 || device == null) return null;
+        if (device == null) return null;
         AudioMixerAttributes best = null;
         for (AudioMixerAttributes way : audio.getSupportedMixerAttributes(device)) {
             if (way.getMixerBehavior() != AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT) continue;
@@ -48,12 +47,10 @@ final class Exact {
 
     /** Bytes per sample; 0 for what {@link Native#pack} cannot write. */
     private static int width(AudioFormat format) {
-        return switch (format.getEncoding()) {
-            case AudioFormat.ENCODING_PCM_16BIT -> 2;
-            case AudioFormat.ENCODING_PCM_24BIT_PACKED -> 3;
-            case AudioFormat.ENCODING_PCM_32BIT -> 4;
-            default -> 0;
-        };
+        int encoding = format.getEncoding();
+        return encoding == AudioFormat.ENCODING_PCM_16BIT ? 2
+                : encoding == AudioFormat.ENCODING_PCM_24BIT_PACKED ? 3
+                : encoding == AudioFormat.ENCODING_PCM_32BIT ? 4 : 0;
     }
 
     int width() {
@@ -78,10 +75,8 @@ final class Exact {
     }
 
     static boolean isUsb(AudioDeviceInfo device) {
-        return switch (device.getType()) {
-            case AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET -> true;
-            default -> false;
-        };
+        int type = device.getType();
+        return type == AudioDeviceInfo.TYPE_USB_DEVICE || type == AudioDeviceInfo.TYPE_USB_HEADSET;
     }
 
     /** The DAC the music goes to; null if it goes elsewhere. */
@@ -99,8 +94,6 @@ final class Exact {
      * {@code phone} is the output in use, if it is this phone's.
      */
     static JSONObject state(Player player, AudioManager audio, Output.Phone phone) {
-        if (!player.settings.on("exact_usb")) return Json.of("why", OFF);
-        if (Build.VERSION.SDK_INT < 34) return Json.of("why", TOO_OLD);
         if (player.isCasting()) return Json.of("why", ELSEWHERE);
         AudioDeviceInfo dac = dac(audio, player.outputs);
         if (dac == null) return Json.of("why", NO_DAC);

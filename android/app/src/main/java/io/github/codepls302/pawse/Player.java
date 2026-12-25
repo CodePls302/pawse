@@ -712,7 +712,10 @@ final class Player {
     void exactState(Consumer<JSONObject> done) {
         load(() -> {
             Output.Phone phone = output instanceof Output.Phone now ? now : null;
-            return Json.object(Native.call("exact.state", Exact.state(this, audio, phone).toString()));
+            JSONObject facts = !settings.on("exact_usb") ? Json.of("why", Exact.OFF)
+                    : Build.VERSION.SDK_INT < 34 ? Json.of("why", Exact.TOO_OLD)
+                    : Exact.state(this, audio, phone);
+            return Json.object(Native.call("exact.state", facts.toString()));
         }, done);
     }
 

@@ -16,6 +16,8 @@ mod network;
 mod online_commands;
 mod player;
 mod prefs;
+// Radio and mixes, see `similar_none.rs`.
+#[cfg_attr(target_pointer_width = "32", expect(dead_code))]
 mod queue;
 mod relay;
 mod resample;

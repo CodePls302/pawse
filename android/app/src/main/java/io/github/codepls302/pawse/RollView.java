@@ -3,6 +3,7 @@ package io.github.codepls302.pawse;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.view.View;
 
 import org.json.JSONArray;
@@ -18,6 +19,7 @@ final class RollView extends View {
     private static final int SECOND_DP = 22, HEAD_DP = 28, DRUMS_DP = 14;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Rect shown = new Rect();
     private final float dp;
     private JSONArray chords = new JSONArray();
     private int[][] notes = {};
@@ -70,6 +72,7 @@ final class RollView extends View {
 
     @Override
     protected void onDraw(Canvas canvas) {
+        canvas.getClipBounds(shown);
         int width = getWidth(), height = getHeight();
         int accent = Theme.color(Theme.ACCENT), text = Theme.color(Theme.TEXT), line = Theme.color(Theme.LINE);
         float head = HEAD_DP * dp, foot = hasDrums ? DRUMS_DP * dp : 0;
@@ -85,7 +88,7 @@ final class RollView extends View {
         for (int i = 0; i < chords.length(); i++) {
             JSONArray chord = chords.optJSONArray(i);
             float from = x(chord.optInt(1)), to = from + x(chord.optInt(2));
-            if (canvas.quickReject(from, 0, to, height)) continue;
+            if (to < shown.left || from > shown.right) continue;
             paint.setColor(Theme.faded(accent, i % 2 == 0 ? 46 : 23));
             canvas.drawRect(from, 0, to, head, paint);
             paint.setColor(line);
@@ -100,7 +103,7 @@ final class RollView extends View {
             int color = colors[i] == 0 ? accent : colors[i];
             for (int j = 0; j + 3 < notes[i].length; j += 4) {
                 float from = x(notes[i][j + 1]), to = Math.max(from + 2 * dp, x(notes[i][j + 1] + notes[i][j + 2]));
-                if (canvas.quickReject(from, 0, to, height)) continue;
+                if (to < shown.left || from > shown.right) continue;
                 paint.setColor(Theme.faded(color, 115 + 133 * Math.min(127, notes[i][j + 3]) / 127));
                 if (drums[i]) {
                     canvas.drawRect(from, height - foot + 3 * dp, from + 2 * dp, height - 2 * dp, paint);
