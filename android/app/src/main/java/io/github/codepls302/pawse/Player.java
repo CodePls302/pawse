@@ -752,6 +752,8 @@ final class Player {
             }
             open(next);
             output.play();
+            listen();
+            Native.save(0);
             changed();
             head = 0;
         }
