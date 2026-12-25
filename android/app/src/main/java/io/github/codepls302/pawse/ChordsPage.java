@@ -92,11 +92,18 @@ final class ChordsPage extends Page {
 
     private void chooseMode() {
         Sheet sheet = new Sheet(app, tr("phone.chords_mode"));
-        sheet.pick(tr("phone.chords_mode_fast"), !every, () -> setMode(false));
+        sheet.pick(tr("phone.chords_mode_fast"), !every, () -> change(false));
         sheet.add(ui.prose(tr("phone.chords_mode_fast_desc"), 13, Theme.MUTED));
-        sheet.pick(tr("phone.chords_mode_all"), every, () -> setMode(true));
+        sheet.pick(tr("phone.chords_mode_all"), every, () -> change(true));
         sheet.add(ui.prose(tr("phone.chords_mode_all_desc"), 13, Theme.MUTED));
         sheet.show();
+    }
+
+    /** What is on the page is listened to again, the other way. */
+    private void change(boolean all) {
+        if (all == every) return;
+        setMode(all);
+        if (name.length() > 0) start(Json.of("again", true));
     }
 
     private void setMode(boolean all) {

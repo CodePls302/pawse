@@ -236,3 +236,9 @@ it matters. Fat LTO needs `crate-type = ["cdylib"]` alone, an `rlib` beside it d
 What the larger parts cost in the APK: nine free fonts 0.6 MB (`assets/fonts`, with their
 licence), the formats beyond the common ones 0.2 MB. In the library lofty is the biggest
 (0.7 MB), then libopus, Rust's `core` and SQLite.
+
+What casting, the 3D cover, the web remote, chords and updates added together: 2.5 MB, the
+difference on 32 bits, where the models are not built in. On 64 bits what runs the models
+(`wgpu` with `naga` for the sound analysis, `tract` for YourMT3+) adds 11 MB, most of it
+`tract`. That runs at `z` but for its kernels in `tract-linalg`: 1.8 MB less than at `s`.
+Those pages are only mapped, not read, until a model is used.

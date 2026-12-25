@@ -119,7 +119,7 @@ flatpak run io.github.popovpsk.pawse
 
 ### Android
 
-A native app for the music on the phone and on your servers, Android 8.0 and up, about 17 MB. It shares the desktop's decoder, library, server clients, equalizer, themes and spectrum, so formats, tags and gapless playback behave the same.
+A native app for the music on the phone and on your servers, Android 8.0 and up, about 30 MB (15 MB on 32-bit phones). It shares the desktop's decoder, library, server clients, equalizer, themes and spectrum, so formats, tags and gapless playback behave the same.
 
 <img alt="Pawse on Android: albums, the player, synced lyrics, the equalizer" src=".docs/screenshots/android.jpg" width="840">
 

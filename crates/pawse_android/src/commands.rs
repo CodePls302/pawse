@@ -199,10 +199,13 @@ fn file_here(app: &App, track: &Track) -> Option<PathBuf> {
     }
 }
 
-/// Of a file, of a track, or else of the current one. What keeps it from being analysed is
+/// Of a file, of a track, of the last one again, or else of the current one. What keeps it from being analysed is
 /// shown on the page, not as an error of the command.
 fn listen_for_chords(app: &App, args: &Args) -> Answer {
-    let piece = if let Some(file) = args.maybe_text("file") {
+    let again = args.on("again").then(|| app.chords.piece()).flatten();
+    let piece = if let Some(piece) = again {
+        Ok(piece)
+    } else if let Some(file) = args.maybe_text("file") {
         Ok(Piece {
             title: args.maybe_text("name").unwrap_or_default().to_string(),
             detail: String::new(),

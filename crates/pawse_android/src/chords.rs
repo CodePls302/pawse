@@ -29,6 +29,8 @@ const JOB: &str = "chords";
 struct Sheet {
     /// Counts the analyses: one that was replaced has nothing to say any more.
     run: u64,
+    /// To listen to it again, the other way.
+    piece: Option<Piece>,
     title: String,
     detail: String,
     progress: Arc<AnalysisProgress>,
@@ -47,6 +49,7 @@ pub struct Chords {
 }
 
 /// What to listen to.
+#[derive(Clone)]
 pub struct Piece {
     pub title: String,
     pub detail: String,
@@ -132,8 +135,9 @@ impl Chords {
             let mut sheet = self.sheet();
             *sheet = Sheet {
                 run: sheet.run,
-                title: piece.title,
-                detail: piece.detail,
+                title: piece.title.clone(),
+                detail: piece.detail.clone(),
+                piece: Some(piece.clone()),
                 progress: Arc::clone(&progress),
                 running: true,
                 ..Sheet::default()
@@ -188,6 +192,11 @@ impl Chords {
             Ok(())
         });
         Ok(())
+    }
+
+    /// What was listened to last.
+    pub fn piece(&self) -> Option<Piece> {
+        self.sheet().piece.clone()
     }
 
     pub fn fail(&self, why: String) {
