@@ -16,6 +16,7 @@ pub struct TorrentHost {
     engine: OnceLock<Option<::torrent::Engine>>,
     state: Mutex<()>,
     failed_index: Mutex<HashMap<String, (Instant, String)>>,
+    on_hold: Mutex<Option<String>>,
 }
 
 impl TorrentHost {
@@ -25,6 +26,7 @@ impl TorrentHost {
             engine: OnceLock::new(),
             state: Mutex::new(()),
             failed_index: Mutex::new(HashMap::new()),
+            on_hold: Mutex::new(None),
         })
     }
 
@@ -41,6 +43,20 @@ impl TorrentHost {
 
     pub fn running_engine(&self) -> Option<&::torrent::Engine> {
         self.engine.get()?.as_ref()
+    }
+
+    /// With a reason, no torrent is touched until it is taken back: a phone on a metered
+    /// network. What runs is stopped.
+    pub fn hold(&self, reason: Option<String>) {
+        let holds = reason.is_some();
+        *self.on_hold.lock().unwrap() = reason;
+        if holds && let Some(engine) = self.running_engine() {
+            engine.stop();
+        }
+    }
+
+    pub fn held(&self) -> Option<String> {
+        self.on_hold.lock().unwrap().clone()
     }
 
     pub fn set_upload(&self, upload: ::torrent::Upload) {
@@ -114,6 +130,9 @@ impl Torrent {
     }
 
     fn engine(&self) -> Result<&::torrent::Engine, RemoteError> {
+        if let Some(reason) = self.host.held() {
+            return Err(RemoteError::Unreachable(reason));
+        }
         self.host
             .engine()
             .ok_or_else(|| RemoteError::Other("torrents are not available".into()))
@@ -212,5 +231,31 @@ impl ServerClient for Torrent {
             ranged: true,
             body: Box::new(body),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn on_hold_a_torrent_is_out_of_reach_and_no_engine_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = TorrentHost::new(::torrent::Config {
+            work_dir: dir.path().to_path_buf(),
+            state_dir: dir.path().to_path_buf(),
+            upload: ::torrent::Upload::Off,
+            idle_unload: Duration::from_secs(1),
+            work_limit_bytes: 1,
+            network: ::torrent::Network::Public,
+        });
+        host.hold(Some("metered".into()));
+        let magnet = format!("magnet:?xt=urn:btih:{}", "a".repeat(40));
+        let input = crate::connect::parse_magnet(&magnet).unwrap();
+        let refused = crate::connect::torrent(&host, input).err();
+        assert_eq!(refused, Some(RemoteError::Unreachable("metered".into())));
+        assert!(host.running_engine().is_none());
+        host.hold(None);
+        assert_eq!(host.held(), None);
     }
 }

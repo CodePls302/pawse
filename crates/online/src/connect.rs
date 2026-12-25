@@ -89,6 +89,9 @@ pub fn parse_magnet(text: &str) -> Option<torrent::Input> {
 
 /// Fetches what a magnet link or a file describes; needs peers for a magnet link.
 pub fn torrent(host: &TorrentHost, input: torrent::Input) -> Result<TorrentSource, RemoteError> {
+    if let Some(reason) = host.held() {
+        return Err(RemoteError::Unreachable(reason));
+    }
     let _state = host.state_lock();
     let meta = host
         .engine()

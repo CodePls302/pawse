@@ -76,6 +76,10 @@ impl LyricsAccess {
         self.fetch_gate.epoch.load(Ordering::SeqCst)
     }
 
+    pub fn is_searching(&self, track_id: i64) -> bool {
+        self.fetch_gate.searching(track_id)
+    }
+
     pub fn begin_search(&self, track_id: i64) -> Option<SearchGuard> {
         self.fetch_gate
             .searching

@@ -90,6 +90,7 @@ pub struct ServerSync {
     repo: Arc<dyn LibraryRepository>,
     events: Events,
     rescan: Rescan,
+    keep_unreachable: bool,
 }
 
 impl ServerSync {
@@ -103,7 +104,30 @@ impl ServerSync {
             repo,
             events: Arc::new(events),
             rescan: Arc::new(rescan),
+            keep_unreachable: false,
         }
+    }
+
+    /// A server that does not answer keeps its tracks in the library, for what is cached of
+    /// them. A phone is out of reach of a home server for most of the day.
+    pub fn keeping_unreachable(self) -> Self {
+        Self {
+            keep_unreachable: true,
+            ..self
+        }
+    }
+
+    fn sync_server(
+        repo: &dyn LibraryRepository,
+        source_id: i64,
+        config: &RemoteConfig,
+        keep: bool,
+    ) -> remote_sync::SyncOutcome {
+        let mut outcome = remote_sync::sync_server(repo, source_id, config);
+        if keep && outcome.result.is_err() {
+            outcome.changed = !show_again(repo, source_id);
+        }
+        outcome
     }
 
     /// Playlist imports write the same rows, whether they come from a server or from files.
@@ -155,6 +179,7 @@ impl ServerSync {
         let events = self.events.clone();
         let rescan = self.rescan.clone();
         let state = self.state.clone();
+        let keep = self.keep_unreachable;
         net_runtime::handle().spawn_blocking(move || {
             let mut changed = false;
             loop {
@@ -168,7 +193,8 @@ impl ServerSync {
                     break;
                 }
                 for (server, probe) in batch {
-                    changed |= Self::sync_one(&*repo, &*events, &state, &server, probe, &*rescan);
+                    changed |=
+                        Self::sync_one(&*repo, &*events, &state, &server, probe, &*rescan, keep);
                 }
             }
             if changed {
@@ -186,9 +212,10 @@ impl ServerSync {
         let events = self.events.clone();
         let rescan = self.rescan.clone();
         let state = self.state.clone();
+        let keep = self.keep_unreachable;
         net_runtime::handle().spawn_blocking(move || {
             let claim = Claim(&state.torrents, key);
-            let changed = Self::sync_one(&*repo, &*events, &state, &server, probe, &*rescan);
+            let changed = Self::sync_one(&*repo, &*events, &state, &server, probe, &*rescan, keep);
             drop(claim);
             if changed {
                 rescan();
@@ -203,6 +230,7 @@ impl ServerSync {
         server: &RemoteServer,
         probe: bool,
         rescan: &dyn Fn(),
+        keep: bool,
     ) -> bool {
         let key = server.key();
         let Some(&source_id) = remote_sync::source_ids(repo).get(&key) else {
@@ -215,7 +243,7 @@ impl ServerSync {
             return false;
         };
         events(SyncEvent::Started { key: key.clone() });
-        let mut outcome = remote_sync::sync_server(repo, source_id, &server.config);
+        let mut outcome = Self::sync_server(repo, source_id, &server.config, keep);
         match &outcome.result {
             Ok(report) => log::info!(
                 "{} {}: {} songs, {} new, {} matched, {} gone, {} updated",
@@ -261,13 +289,17 @@ impl ServerSync {
     }
 
     pub fn sync_offline(&self, servers: Vec<RemoteServer>) {
-        if self.state.running.load(Ordering::Acquire) {
-            return;
+        self.sync_if_back(remote_sync::offline_servers(
+            &self.repo.sources().unwrap_or_default(),
+            servers,
+        ));
+    }
+
+    /// Syncs those of `servers` that answer, unless a sync is running.
+    pub fn sync_if_back(&self, servers: Vec<RemoteServer>) {
+        if !self.state.running.load(Ordering::Acquire) {
+            self.enqueue(servers, true);
         }
-        self.enqueue(
-            remote_sync::offline_servers(&self.repo.sources().unwrap_or_default(), servers),
-            true,
-        );
     }
 
     pub fn import_stars(&self, server: RemoteServer) {
@@ -325,6 +357,7 @@ impl ServerSync {
         let events = self.events.clone();
         let state = self.state.clone();
         let rescan = self.rescan.clone();
+        let keep = self.keep_unreachable;
         net_runtime::handle().spawn_blocking(move || {
             let key = server.key();
             let Some(&source_id) = remote_sync::source_ids(&*repo).get(&key) else {
@@ -349,7 +382,7 @@ impl ServerSync {
             };
             let mut catalog_changed = false;
             if sync_catalog_first {
-                let mut sync_out = remote_sync::sync_server(&*repo, source_id, &server.config);
+                let mut sync_out = Self::sync_server(&*repo, source_id, &server.config, keep);
                 if let Some(config) = sync_out.moved {
                     events(SyncEvent::Moved { config });
                 }
@@ -463,6 +496,11 @@ impl ServerSync {
                 });
             }
             Err(err) => {
+                if self.keep_unreachable {
+                    for source_id in remote_sync::source_ids(&*self.repo).into_values() {
+                        show_again(&*self.repo, source_id);
+                    }
+                }
                 (self.events)(SyncEvent::PlaylistRefreshed {
                     playlist_id,
                     outcome: Err(err),
@@ -470,6 +508,12 @@ impl ServerSync {
             }
         }
     }
+}
+
+fn show_again(repo: &dyn LibraryRepository, source_id: i64) -> bool {
+    repo.set_source_available(source_id, true)
+        .inspect_err(|error| log::error!("cannot keep source {source_id}: {error}"))
+        .is_ok()
 }
 
 fn synced_source(repo: &dyn LibraryRepository, server: &RemoteServer) -> Result<i64, RemoteError> {
@@ -530,6 +574,33 @@ mod tests {
         state.active.lock().unwrap().insert(server.key());
         assert_eq!(import(), Err(RemoteError::Syncing));
         assert!(repo.playlists().unwrap().is_empty());
+    }
+
+    /// Whether the source is still shown after a sync that found nobody.
+    #[rstest::rstest]
+    #[case(true)]
+    #[case(false)]
+    fn a_server_that_does_not_answer_stays_only_where_that_is_wanted(#[case] keep: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = SqliteLibrary::open_at(dir.path().join("library.db")).unwrap();
+        let config = RemoteConfig::Subsonic(subsonic::Config {
+            url: "http://127.0.0.1:9".into(),
+            username: "me".into(),
+            password: "pw".into(),
+        });
+        let server = RemoteServer {
+            uri: "me@http://127.0.0.1:9".into(),
+            name: "nas".into(),
+            config: config.clone(),
+        };
+        remote_sync::reconcile(&repo, std::slice::from_ref(&server));
+        let id = remote_sync::source_ids(&repo)[&server.key()];
+        repo.set_source_available(id, true).unwrap();
+        let outcome = ServerSync::sync_server(&repo, id, &config, keep);
+        assert!(outcome.result.is_err());
+        assert_eq!(outcome.changed, !keep);
+        let source = repo.sources().unwrap().into_iter().find(|s| s.id == id);
+        assert_eq!(source.unwrap().available, keep);
     }
 
     #[test]

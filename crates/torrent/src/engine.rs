@@ -329,6 +329,21 @@ impl Engine {
         }
     }
 
+    /// Leaves every swarm now, also in the middle of a download. The next use joins again.
+    pub fn stop(&self) {
+        let shared = self.shared.clone();
+        self.shared.handle.spawn(async move {
+            let hashes: Vec<String> = shared.state.lock().unwrap().slots.keys().cloned().collect();
+            for hash in hashes {
+                shared.unload(&hash, true).await;
+            }
+            let session = shared.state.lock().unwrap().session.take();
+            if let Some(session) = session {
+                session.stop().await;
+            }
+        });
+    }
+
     pub fn swarm(&self, info_hash: &str) -> Option<Swarm> {
         let torrent = self
             .shared
