@@ -448,11 +448,13 @@ public final class MainActivity extends Activity {
         return TABS[0];
     }
 
+    /** Somebody whose music is all on a server has no need to let the app see files. */
+    private boolean welcomes() {
+        return !player.settings.on("onboarding_complete") || !Scanner.allowed(this) && !player.online.hasServers();
+    }
+
     void home() {
-        // Somebody whose music is all on a server has no need to let the app see files.
-        boolean welcome = !player.settings.on("onboarding_complete")
-                || !Scanner.allowed(this) && !player.online.hasServers();
-        Page page = welcome ? new WelcomePage(this) : first(this, tab());
+        Page page = welcomes() ? new WelcomePage(this) : first(this, tab());
         for (Page old : pages) old.closed();
         pages.clear();
         open(page);
@@ -466,7 +468,8 @@ public final class MainActivity extends Activity {
     void close(Page page) {
         if (pages.size() < 2 || !pages.remove(page)) return;
         page.closed();
-        showTop();
+        if (top() instanceof WelcomePage && !welcomes()) home();
+        else showTop();
     }
 
     /** It is about to be deleted. */
