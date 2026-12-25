@@ -25,8 +25,7 @@ gpui_platform.workspace = true
 gpui-component.workspace = true
 audio_common = { path = "../audio_common" }
 audio_decoder = { path = "../audio_decoder" }
-audio_embedding = { path = "../audio_embedding" }
-audio_embedding_gpu = { path = "../audio_embedding_gpu" }
+similar_tracks = { path = "../similar_tracks" }
 audio_engine = { path = "../audio_engine" }
 cast = { path = "../cast" }
 audio_output = { path = "../audio_output" }
@@ -65,7 +64,6 @@ spotify = { path = "../spotify" }
 youtube_music = { path = "../youtube_music" }
 dlna = { path = "../dlna" }
 server_http = { path = "../server_http" }
-media_stream = { path = "../media_stream" }
 torrent = { path = "../torrent" }
 scrobble = { path = "../scrobble" }
 secret_store = { path = "../secret_store" }

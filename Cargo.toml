@@ -43,6 +43,7 @@ members = [
     "crates/cast",
     "crates/chromecast",
     "crates/airplay",
+    "crates/similar_tracks",
     "crates/spectrum",
     "crates/transcription",
     "crates/equalizer",

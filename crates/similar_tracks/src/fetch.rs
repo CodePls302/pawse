@@ -13,19 +13,19 @@ use music_library::Track;
 use music_library::remote::RemoteRef;
 
 use super::worker::{Done, Lanes, Ready, prepare, prepare_with};
-use crate::remote_media::RemoteMedia;
+use online::remote_media::RemoteMedia;
 
-pub(super) const PER_SOURCE: usize = 2;
-pub(super) const PER_SOURCE_RANGED: usize = 4;
-pub(super) const MAX_DOWNLOADS: usize = 8;
+pub(crate) const PER_SOURCE: usize = 2;
+pub(crate) const PER_SOURCE_RANGED: usize = 4;
+pub(crate) const MAX_DOWNLOADS: usize = 8;
 const SHORT_TRACK_MS: i64 = 70_000;
 const GATE_POLL: Duration = Duration::from_millis(250);
 
-pub(super) type Stopped = Arc<dyn Fn() -> bool + Send + Sync>;
+pub(crate) type Stopped = Arc<dyn Fn() -> bool + Send + Sync>;
 
-pub(super) struct ServerFile {
-    pub(super) reference: RemoteRef,
-    pub(super) tracks: Vec<Track>,
+pub(crate) struct ServerFile {
+    pub(crate) reference: RemoteRef,
+    pub(crate) tracks: Vec<Track>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,21 +211,21 @@ impl Drop for Permit<'_> {
     }
 }
 
-pub(super) struct Fetcher<'a> {
-    pub(super) lanes: Lanes<'a>,
-    pub(super) media: &'a RemoteMedia,
-    pub(super) scratch: &'a Path,
-    pub(super) unreachable: &'a AtomicUsize,
-    pub(super) superseded: &'a (dyn Fn() -> bool + Sync),
-    pub(super) stopped: Stopped,
-    pub(super) per_source: usize,
-    pub(super) per_source_ranged: usize,
-    pub(super) max_downloads: usize,
-    pub(super) prepare_slots: usize,
+pub(crate) struct Fetcher<'a> {
+    pub(crate) lanes: Lanes<'a>,
+    pub(crate) media: &'a RemoteMedia,
+    pub(crate) scratch: &'a Path,
+    pub(crate) unreachable: &'a AtomicUsize,
+    pub(crate) superseded: &'a (dyn Fn() -> bool + Sync),
+    pub(crate) stopped: Stopped,
+    pub(crate) per_source: usize,
+    pub(crate) per_source_ranged: usize,
+    pub(crate) max_downloads: usize,
+    pub(crate) prepare_slots: usize,
 }
 
 impl Fetcher<'_> {
-    pub(super) fn run(
+    pub(crate) fn run(
         &self,
         files: Vec<ServerFile>,
         ready: &flume::Sender<Ready>,
@@ -524,8 +524,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::remote_media::{KeepAlive, PendingStream, SourceMedia};
-    use crate::servers::RemoteError;
+    use online::remote_media::{KeepAlive, PendingStream, SourceMedia};
+    use online::servers::RemoteError;
 
     fn server_track(id: i64, path: &str, is_cue: bool) -> Track {
         Track {
@@ -826,7 +826,7 @@ mod tests {
     fn rig(sources: Vec<(i64, Arc<Server>)>) -> Rig {
         let cache = tempfile::tempdir().unwrap();
         let media =
-            RemoteMedia::with_cache(crate::remote_media::CacheStore::new(cache.path().into()));
+            RemoteMedia::with_cache(online::remote_media::CacheStore::new(cache.path().into()));
         media.set_sources(
             sources
                 .into_iter()

@@ -13,8 +13,8 @@ use gpui_component::{
 };
 use ui_resources::i18n::similar_strings;
 
-use super::{Phase, Status};
 use crate::theme_colors::Colors;
+use similar_tracks::{Phase, Status};
 
 const REFRESH_EVERY: Duration = Duration::from_secs(1);
 

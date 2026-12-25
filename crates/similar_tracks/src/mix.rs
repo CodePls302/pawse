@@ -59,8 +59,8 @@ mod tests {
     use music_library::LibraryRepository;
 
     use super::*;
-    use crate::similar_tracks::neighbors::tests::{add_track, library, vector};
-    use crate::similar_tracks::radio::tests::similar;
+    use crate::neighbors::tests::{add_track, library, vector};
+    use crate::radio::tests::similar;
 
     #[test]
     fn the_mix_comes_from_other_artists_than_the_queue() {
@@ -81,7 +81,7 @@ mod tests {
             (close, vector(&[0.95, 0.1])),
             (far, vector(&[-1.0, 0.0])),
         ]);
-        lib.save_embeddings(EMBEDDING_VERSION, &crate::similar_tracks::analyses(&rows))
+        lib.save_embeddings(EMBEDDING_VERSION, &crate::analyses(&rows))
             .unwrap();
         let similar = similar(Arc::new(lib));
         let queue = [album.as_slice(), &[guest]].concat();

@@ -12,8 +12,8 @@ use music_library::remote::RemoteRef;
 use music_library::{Track, TrackAnalysis};
 
 use super::fetch::{Fetcher, MAX_DOWNLOADS, PER_SOURCE, PER_SOURCE_RANGED, ServerFile, Stopped};
-use super::{Phase, Shared};
-use crate::remote_media::RemoteMedia;
+use super::{Options, Phase, Shared};
+use online::remote_media::RemoteMedia;
 
 const SAVE_BATCH: usize = 16;
 const ANNOUNCE_EVERY: usize = 512;
@@ -25,11 +25,12 @@ const READY: usize = 4;
 const IN_FLIGHT: usize = 2;
 const FILL_WAIT: Duration = Duration::from_millis(300);
 
-pub(super) fn spawn(
+pub(crate) fn spawn(
     shared: Arc<Shared>,
     remote_media: RemoteMedia,
     model_dir: PathBuf,
     scratch_dir: PathBuf,
+    options: Options,
     inbox: flume::Receiver<()>,
 ) -> std::io::Result<()> {
     std::thread::Builder::new()
@@ -41,6 +42,7 @@ pub(super) fn spawn(
                 remote_media,
                 model_dir,
                 scratch_dir,
+                options,
                 model: Model::Unloaded,
                 failed: HashSet::new(),
             };
@@ -68,6 +70,7 @@ struct Worker {
     remote_media: RemoteMedia,
     model_dir: PathBuf,
     scratch_dir: PathBuf,
+    options: Options,
     model: Model,
     failed: HashSet<i64>,
 }
@@ -220,12 +223,15 @@ impl Worker {
             .failed
             .store(known_failed, Ordering::Relaxed);
         shared.progress.unreachable.store(0, Ordering::Relaxed);
-        let (todo, groups) = split(
+        let (todo, mut groups) = split(
             candidates
                 .into_iter()
                 .filter(|track| !failed_ids.contains(&track.id)),
             &self.remote_media,
         );
+        if !groups.is_empty() && !(self.options.servers)() {
+            groups.clear();
+        }
         Ok((!todo.is_empty() || !groups.is_empty()).then_some(Work { todo, groups }))
     }
 
@@ -243,8 +249,7 @@ impl Worker {
         let superseded = || !inbox.is_empty();
         let from_servers: usize = groups.iter().map(|file| file.tracks.len()).sum();
         let total = todo.len() + from_servers;
-        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let preparing = prepare_threads(cores);
+        let preparing = self.options.prepare_threads;
         log::info!(
             "similar tracks: {total} tracks to analyse, {from_servers} of them downloaded from \
              servers, {preparing} preparing"
@@ -365,30 +370,30 @@ fn clear_leftovers(scratch: &Path) {
     }
 }
 
-fn prepare_threads(cores: usize) -> usize {
+pub(crate) fn prepare_threads(cores: usize) -> usize {
     (cores / 2).clamp(1, MAX_PREPARE_THREADS)
 }
 
-pub(super) struct Ready {
-    pub(super) id: i64,
-    pub(super) path: PathBuf,
-    pub(super) prepared: Prepared,
+pub(crate) struct Ready {
+    pub(crate) id: i64,
+    pub(crate) path: PathBuf,
+    pub(crate) prepared: Prepared,
 }
 
-pub(super) struct Done {
-    pub(super) id: i64,
-    pub(super) path: PathBuf,
-    pub(super) result: Result<Embedding, EmbedError>,
+pub(crate) struct Done {
+    pub(crate) id: i64,
+    pub(crate) path: PathBuf,
+    pub(crate) result: Result<Embedding, EmbedError>,
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Lanes<'a> {
-    pub(super) stop: &'a AtomicBool,
-    pub(super) halt: &'a AtomicBool,
+pub(crate) struct Lanes<'a> {
+    pub(crate) stop: &'a AtomicBool,
+    pub(crate) halt: &'a AtomicBool,
 }
 
 impl Lanes<'_> {
-    pub(super) fn halted(&self) -> bool {
+    pub(crate) fn halted(&self) -> bool {
         self.stop.load(Ordering::Relaxed) || self.halt.load(Ordering::Relaxed)
     }
 
@@ -692,11 +697,11 @@ fn range_of(track: &Track) -> Option<TrackRange> {
     })
 }
 
-pub(super) fn prepare(path: &Path, track: &Track) -> Result<Prepared, EmbedError> {
+pub(crate) fn prepare(path: &Path, track: &Track) -> Result<Prepared, EmbedError> {
     prepare_with(|| Decoder::open(path), track)
 }
 
-pub(super) fn prepare_with<E: std::fmt::Display>(
+pub(crate) fn prepare_with<E: std::fmt::Display>(
     open: impl FnOnce() -> Result<Decoder, E>,
     track: &Track,
 ) -> Result<Prepared, EmbedError> {
@@ -844,7 +849,7 @@ mod tests {
     fn tracks_of_one_server_file_are_grouped_and_files_go_to_the_prepare_queue() {
         let dir = tempfile::tempdir().unwrap();
         let media =
-            RemoteMedia::with_cache(crate::remote_media::CacheStore::new(dir.path().into()));
+            RemoteMedia::with_cache(online::remote_media::CacheStore::new(dir.path().into()));
         let image = music_library::remote::locator(4, "image", "flac");
         let song = music_library::remote::locator(4, "song", "flac");
         let with_id = |id, path: &str| Track {
@@ -897,7 +902,7 @@ mod tests {
     fn a_server_track_is_read_from_the_cache_or_downloaded() {
         let dir = tempfile::tempdir().unwrap();
         let media =
-            RemoteMedia::with_cache(crate::remote_media::CacheStore::new(dir.path().into()));
+            RemoteMedia::with_cache(online::remote_media::CacheStore::new(dir.path().into()));
         let remote = track(
             &music_library::remote::locator(4, "song-1", "flac"),
             false,
@@ -909,7 +914,7 @@ mod tests {
             Some(Source::Server(remote.remote().unwrap()))
         );
 
-        let cached = crate::remote_media::CacheStore::new(dir.path().into())
+        let cached = online::remote_media::CacheStore::new(dir.path().into())
             .path_for(&remote.remote().unwrap());
         std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
         std::fs::write(&cached, b"x").unwrap();

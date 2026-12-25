@@ -2,6 +2,7 @@ use std::rc::Rc;
 
 use gpui::{App, AppContext};
 use music_library::Track;
+use similar_tracks::SEEDS;
 
 use super::{OnApplied, State};
 use crate::playback_queue::QueueSnapshot;
@@ -9,8 +10,6 @@ use crate::services::Services;
 use crate::settings_store::SettingsStore;
 
 type Built = music_library::Result<Option<Vec<Track>>>;
-
-const SEEDS: usize = 5;
 
 pub fn set_queue_refresh(refresh: OnApplied, cx: &mut App) {
     if cx.has_global::<State>() {

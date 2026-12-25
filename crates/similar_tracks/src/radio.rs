@@ -70,8 +70,8 @@ pub(super) mod tests {
     use music_library::LibraryRepository;
 
     use super::*;
-    use crate::similar_tracks::neighbors::tests::{add_track, library, vector};
-    use crate::similar_tracks::{Neighbors, Shared};
+    use crate::neighbors::tests::{add_track, library, vector};
+    use crate::{Neighbors, Shared};
 
     pub(crate) fn similar(repo: Arc<dyn LibraryRepository>) -> SimilarTracks {
         SimilarTracks {
@@ -99,7 +99,7 @@ pub(super) mod tests {
         let unanalysed = add_track(&lib, "unanalysed", "E", 200_000);
         lib.save_embeddings(
             EMBEDDING_VERSION,
-            &crate::similar_tracks::analyses(&[
+            &crate::analyses(&[
                 (seed, vector(&[1.0, 0.0])),
                 (twin, vector(&[1.0, 0.1])),
                 (skit, vector(&[1.0, 0.05])),
@@ -140,7 +140,7 @@ pub(super) mod tests {
         let unrelated = add_track(&lib, "unrelated", "D", 200_000);
         lib.save_embeddings(
             EMBEDDING_VERSION,
-            &crate::similar_tracks::analyses(&[
+            &crate::analyses(&[
                 (seed, vector(&[1.0, 0.0])),
                 (same_artist, vector(&[1.0, 0.02])),
                 (heard, vector(&[1.0, 0.05])),
@@ -181,7 +181,7 @@ pub(super) mod tests {
         let far = add_track(&lib, "far", "F", 200_000);
         lib.save_embeddings(
             EMBEDDING_VERSION,
-            &crate::similar_tracks::analyses(&[
+            &crate::analyses(&[
                 (left, vector(&[1.0, 0.0, 0.0])),
                 (right, vector(&[0.0, 1.0, 0.0])),
                 (middle, vector(&[0.7, 0.7, 0.0])),
@@ -228,14 +228,11 @@ pub(super) mod tests {
         let (_dir, lib) = library();
         let a = add_track(&lib, "a", "A", 200_000);
         add_track(&lib, "b", "B", 200_000);
-        lib.save_embeddings(
-            EMBEDDING_VERSION,
-            &crate::similar_tracks::analyses(&[(a, vector(&[1.0]))]),
-        )
-        .unwrap();
+        lib.save_embeddings(EMBEDDING_VERSION, &crate::analyses(&[(a, vector(&[1.0]))]))
+            .unwrap();
         let status = similar(Arc::new(lib)).status().unwrap();
         assert_eq!((status.analysed, status.total), (1, 2));
-        assert_eq!(status.phase, crate::similar_tracks::Phase::Idle);
+        assert_eq!(status.phase, crate::Phase::Idle);
         assert_eq!((status.failed, status.unreachable), (0, 0));
     }
 
@@ -260,7 +257,7 @@ pub(super) mod tests {
             let id = add_track(&lib, &format!("z{n}"), "Z", 200_000);
             rows.push((id, vector(&[-1.0, 0.0])));
         }
-        lib.save_embeddings(EMBEDDING_VERSION, &crate::similar_tracks::analyses(&rows))
+        lib.save_embeddings(EMBEDDING_VERSION, &crate::analyses(&rows))
             .unwrap();
         let similar = similar(Arc::new(lib));
 
