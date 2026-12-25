@@ -33,3 +33,20 @@ pub fn phone_text(key: &str, values: &[&str]) -> String {
 }
 
 include!("phone_texts.rs");
+
+#[cfg(test)]
+mod tests {
+    use super::TEXTS;
+
+    #[test]
+    fn every_language_has_the_same_places_to_fill_in() {
+        for (key, texts) in TEXTS {
+            let places = texts[0].matches("{}").count();
+            assert_eq!(places > 0, key.ends_with("_t"), "{key}");
+            for text in *texts {
+                assert_eq!(text.matches("{}").count(), places, "{key}: {text}");
+                assert!(!text.trim().is_empty(), "{key}");
+            }
+        }
+    }
+}
