@@ -123,7 +123,7 @@ final class Updater {
         if (app.getSystemService(ConnectivityManager.class).isActiveNetworkMetered()) {
             detail += "\n\n" + tr("phone.model_metered");
         }
-        Sheet.ask(app, tr("phone.update_available_t", version), detail, tr("phone.update_download"), () -> {
+        Sheet.ask(app, tr("phone.update_available_t", version), detail, tr("phone.model_download"), () -> {
             wanted = true;
             app.call("update.fetch", Json.of(), done -> look());
         });
