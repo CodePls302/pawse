@@ -4,7 +4,7 @@
 //! What takes long runs as a job and is asked about; `changed` events say when to ask.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -22,7 +22,7 @@ use online::accounts::{
 };
 use online::artists::{self, Indexed, Step};
 use online::connect;
-use online::export::{self, AlbumMeta};
+use online::export::{self, AlbumMeta, ExportPlan};
 use online::servers::{PlaylistScope, RemoteServer, ServerKind, describe_dlna};
 use online::{fill, headphones};
 use serde_json::{Value, json};
@@ -509,6 +509,9 @@ fn album(app: &App, action: &str, args: &Args) -> Answer {
                 genre: repo.album_genres(id).map_err(text_of)?.into_iter().next(),
                 cover_art_id: summary.cover_art_id,
             };
+            if tracks.iter().any(|track| track.is_cue) && !takes_cue_sheets(&root) {
+                return Err(i18n::android_strings().only_music_here.to_string());
+            }
             let media = app.network.media.clone();
             app.jobs.run(&job, move |progress| {
                 let (plan, cover) = export::plan(&*repo, &meta, &tracks);
@@ -528,8 +531,10 @@ fn album(app: &App, action: &str, args: &Args) -> Answer {
                 }
                 let folder = root.join(&plan.dir);
                 if placed > 0 {
-                    if let Some(cover) = cover {
-                        export::write_cover(&folder, &cover);
+                    if let Some(cover) = cover
+                        && !export::write_cover(&folder, &cover)
+                    {
+                        cover_into_files(&plan, &root, &cover);
                     }
                     events::files(&folder);
                 }
@@ -546,6 +551,30 @@ fn album(app: &App, action: &str, args: &Args) -> Answer {
             Ok(Value::Null)
         }
         _ => unknown("album", action),
+    }
+}
+
+/// Whether a cue sheet could be put there. Without one, an album in a single file would lose
+/// its tracks, so this is asked before anything moves.
+fn takes_cue_sheets(root: &Path) -> bool {
+    let probe = root.join("pawse-probe.cue");
+    let _ = std::fs::create_dir_all(root);
+    let taken = std::fs::write(&probe, "").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    taken
+}
+
+/// Without access to all files, Android lets an app put music into the music folder but no
+/// pictures. The files are the app's own there, so the cover can go into them.
+fn cover_into_files(plan: &ExportPlan, root: &Path, cover: &[u8]) {
+    for entry in &plan.entries {
+        let file = root.join(&entry.target);
+        if file.is_file()
+            && music_indexer::metadata::extract_embedded_cover(&file).is_none()
+            && let Err(error) = tag_writer::write_cover(&file, cover)
+        {
+            log::warn!("no cover written into {}: {error}", file.display());
+        }
     }
 }
 

@@ -364,6 +364,20 @@ fn an_album_is_saved_to_the_cache_and_moved_to_the_phone() {
     });
     let placed = folder.join("Somebody/Far Away/01 - Song 0.wav");
     assert!(placed.exists(), "{}", placed.display());
+
+    // Where no picture may be put next to it, the file itself takes the cover.
+    let mut cover = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(8, 8)
+        .write_to(&mut cover, image::ImageFormat::Png)
+        .unwrap();
+    let title = |file| music_indexer::metadata::read_metadata(file).unwrap().title;
+    let before = title(&placed);
+    tag_writer::write_cover(&placed, cover.get_ref()).unwrap();
+    assert_eq!(
+        music_indexer::metadata::extract_embedded_cover(&placed).as_ref(),
+        Some(cover.get_ref())
+    );
+    assert_eq!(title(&placed), before);
 }
 
 #[test]

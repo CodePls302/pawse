@@ -34,6 +34,9 @@ const REOPENS: u32 = 3;
 /// Whether the phone has any network at all.
 pub type Connected = Arc<dyn Fn() -> bool + Send + Sync>;
 
+/// Why nothing will come although there is a network, for as long as it is so.
+pub type Held = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct RemoteTrack {
     /// Where it can be had, best first, with where in the file it starts.
@@ -41,6 +44,7 @@ pub struct RemoteTrack {
     pub duration_ms: Option<u64>,
     pub media: RemoteMedia,
     pub connected: Connected,
+    pub held: Held,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -322,18 +326,24 @@ impl Job {
             let began = *trouble.get_or_insert_with(Instant::now);
             let first = self.chosen && self.shared.lock().opened.is_none();
             let patience = if first { FIRST_PATIENCE } else { PATIENCE };
-            let hopeless = if failure.network {
+            let held = (self.track.held)();
+            let hopeless = if held.is_some() {
+                true
+            } else if failure.network {
                 began.elapsed() + pause > patience || (first && !(self.track.connected)())
             } else {
                 first || failures > REOPENS
             };
             if hopeless {
-                let message = if failure.network {
+                let network = failure.network || held.is_some();
+                let message = if let Some(reason) = held {
+                    reason
+                } else if failure.network {
                     describe(&RemoteError::Unreachable(failure.message))
                 } else {
                     failure.message
                 };
-                let failure = Failure { message, ..failure };
+                let failure = Failure { message, network };
                 return self.shared.update(|state| state.failure = Some(failure));
             }
             self.shared.rest(pause);

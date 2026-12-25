@@ -318,16 +318,19 @@ pub fn place(
     Ok(())
 }
 
-pub fn write_cover(dir: &Path, cover: &[u8]) {
+/// Put the cover next to the files. `false` when it could not be written.
+pub fn write_cover(dir: &Path, cover: &[u8]) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+        return false;
     };
     let has_image = entries.flatten().any(|entry| {
         music_indexer::metadata::is_cover_image_name(&entry.file_name().to_string_lossy())
     });
     if !has_image && let Err(e) = std::fs::write(dir.join(COVER_NAME), cover) {
         log::warn!("cover for {} not written: {e}", dir.display());
+        return false;
     }
+    true
 }
 
 pub fn plan(

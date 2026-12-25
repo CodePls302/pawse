@@ -19,15 +19,20 @@ pub use worker::{ScrobbleHandle, StatusEvent};
 
 use serde::{Deserialize, Serialize};
 
+/// A build that was given empty keys has none.
+fn baked(value: Option<&str>) -> Option<String> {
+    value.filter(|text| !text.is_empty()).map(str::to_owned)
+}
+
 pub fn creds() -> Option<(String, String)> {
     let key = std::env::var("LASTFM_API_KEY")
         .ok()
         .filter(|s| !s.is_empty())
-        .or_else(|| option_env!("LASTFM_API_KEY").map(str::to_owned))?;
+        .or_else(|| baked(option_env!("LASTFM_API_KEY")))?;
     let secret = std::env::var("LASTFM_API_SECRET")
         .ok()
         .filter(|s| !s.is_empty())
-        .or_else(|| option_env!("LASTFM_API_SECRET").map(str::to_owned))?;
+        .or_else(|| baked(option_env!("LASTFM_API_SECRET")))?;
     Some((key, secret))
 }
 

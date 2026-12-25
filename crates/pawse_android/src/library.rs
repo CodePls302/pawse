@@ -1122,11 +1122,17 @@ impl Tracks for Library {
             return track_file(&track).map(Source::File);
         }
         let connection = self.connection.clone();
+        let only_torrents = remote.iter().all(|(place, _)| {
+            music_library::remote::parse(place)
+                .is_some_and(|reference| self.media.is_torrent(reference.source_id))
+        });
+        let held = self.connection.clone();
         Some(Source::Remote(RemoteTrack {
             places: remote,
             duration_ms,
             media: self.media.clone(),
             connected: Arc::new(move || connection.is_up()),
+            held: Arc::new(move || held.torrents_held().filter(|_| only_torrents)),
         }))
     }
 

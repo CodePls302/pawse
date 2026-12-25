@@ -278,7 +278,7 @@ public final class MainActivity extends Activity {
     /** The lists are out of date, and maybe the queue with a playlist it plays. */
     void libraryChanged() {
         for (Page page : pages) page.reload();
-        player.editQueue(() -> false);
+        player.libraryChanged();
         restyle();
     }
 
@@ -311,8 +311,8 @@ public final class MainActivity extends Activity {
         call("job.list", Json.of(), answer -> {
             JSONArray first = ((JSONArray) answer).optJSONArray(0);
             working = first == null ? "" : first.optString(1);
-            status.setOnClickListener(first == null ? null : v -> Sheet.ask(this, working, null, tr("scrobble_auth_cancel"),
-                    () -> call("job.stop", Json.of("job", first.optString(0)), done -> { })));
+            status.setOnClickListener(first == null ? null : v ->
+                    call("job.stop", Json.of("job", first.optString(0)), done -> { }));
             status.setClickable(first != null);
             progress();
         });

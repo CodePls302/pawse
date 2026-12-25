@@ -193,7 +193,6 @@ final class TagsPage extends Page {
             app.say(tr("tags_saved"));
             app.close(this);
             app.libraryChanged();
-            player.libraryChanged();
             app.scan(false);
         }, () -> saving = false);
     }

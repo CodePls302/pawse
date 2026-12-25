@@ -55,22 +55,33 @@ impl Link {
 
 /// Whether to hold off, shared with everything that would otherwise try in vain.
 #[derive(Clone)]
-pub struct Connection(Arc<AtomicU8>);
+pub struct Connection {
+    link: Arc<AtomicU8>,
+    /// Why no torrent is touched for now.
+    torrents: Arc<Mutex<Option<String>>>,
+}
 
 impl Default for Connection {
     /// Until the phone says otherwise there is a network: nobody asks it without a need.
     fn default() -> Self {
-        Self(Arc::new(AtomicU8::new(Link::Free as u8)))
+        Self {
+            link: Arc::new(AtomicU8::new(Link::Free as u8)),
+            torrents: Arc::default(),
+        }
     }
 }
 
 impl Connection {
     pub fn link(&self) -> Link {
-        Link::from_code(i32::from(self.0.load(Ordering::Relaxed)))
+        Link::from_code(i32::from(self.link.load(Ordering::Relaxed)))
     }
 
     pub fn is_up(&self) -> bool {
         self.link() != Link::None
+    }
+
+    pub fn torrents_held(&self) -> Option<String> {
+        lock(&self.torrents).clone()
     }
 }
 
@@ -387,7 +398,7 @@ impl Network {
 
     pub fn set_link(&self, link: Link) {
         let before = Link::from_code(i32::from(
-            self.connection.0.swap(link as u8, Ordering::Relaxed),
+            self.connection.link.swap(link as u8, Ordering::Relaxed),
         ));
         if before == link {
             return;
@@ -474,13 +485,15 @@ impl Network {
             .settings
             .with(|s| (s.torrents_enabled, s.torrents_metered, s.torrent_upload));
         self.torrents.set_upload(upload.engine());
-        self.torrents.hold(if !on {
+        let reason = if !on {
             Some(strings().torrents_enable.to_string())
         } else if self.connection.link() == Link::Metered && !metered {
             Some(i18n::android_strings().torrents_wait.to_string())
         } else {
             None
-        });
+        };
+        lock(&self.connection.torrents).clone_from(&reason);
+        self.torrents.hold(reason);
     }
 
     /// Lyrics from the internet were switched off: forget those that are there.

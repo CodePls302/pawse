@@ -1038,7 +1038,7 @@ pub fn skip_text(skip: &plan::Skip) -> String {
         Skip::Scattered => s.covers_skip_scattered.to_string(),
         Skip::CoverExists(name) => s.covers_skip_cover_exists(name),
         Skip::ImageExists(name) => s.covers_skip_image_exists(name),
-        Skip::ReadOnly => s.covers_skip_read_only.to_string(),
+        Skip::ReadOnly => i18n::android_strings().only_music_here.to_string(),
         Skip::NotFound => s.covers_skip_not_found.to_string(),
         Skip::SearchFailed(error) => s.covers_skip_search_failed(error),
         Skip::DownloadFailed(error) => s.covers_skip_download_failed(error),

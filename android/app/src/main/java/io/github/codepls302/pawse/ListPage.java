@@ -38,6 +38,7 @@ final class ListPage extends Page {
     private TextView about;
     /** Of an artist, from the internet. */
     private List<String> facts = List.of();
+    private boolean photo;
     private final long[] state = new long[Player.STATE];
     private String query = "", filter = "";
     private volatile int newest;
@@ -212,7 +213,7 @@ final class ListPage extends Page {
             lines.setPadding(ui.px(16), 0, ui.px(16), ui.px(16));
             header.addView(lines);
         }
-        long[] covers = Row.covers(summary[3]);
+        long[] covers = photo ? new long[] {-id} : Row.covers(summary[3]);
         if (covers.length > 0) {
             Mosaic cover = new Mosaic(app, covers);
             LinearLayout.LayoutParams square = ui.size(ui.px(120), ui.px(120));
@@ -225,9 +226,12 @@ final class ListPage extends Page {
     /** What is known of the artist; looked up once if that is nothing. */
     private void askAbout(boolean find) {
         app.call("artist.info", Json.of("artist", id, "find", find), answer -> {
-            List<String> lines = Json.texts(((JSONObject) answer).optJSONArray("lines"));
-            if (closed || lines.equals(facts)) return;
+            JSONObject found = (JSONObject) answer;
+            List<String> lines = Json.texts(found.optJSONArray("lines"));
+            boolean pictured = found.optBoolean("photo");
+            if (closed || (lines.equals(facts) && pictured == photo)) return;
             facts = lines;
+            photo = pictured;
             if (summary != null) fillHeader();
         });
     }
