@@ -33,6 +33,10 @@
     <!-- For the way past the mixer to a USB DAC. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
+    <!-- For updates from this app's own releases. Android lets it hand one over only after the
+         listener allowed that in its settings, and asks again before it installs anything. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <uses-feature
         android:name="android.hardware.touchscreen"
         android:required="false" />
@@ -92,5 +96,8 @@
             android:name=".AnalysisJob"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver
+            android:name=".Updater$Answer"
+            android:exported="false" />
     </application>
 </manifest>

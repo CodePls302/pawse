@@ -1,5 +1,5 @@
 use anyhow::Result;
-use semver::Version;
+use release_feed::Version;
 
 pub struct Found {
     pub version: Version,

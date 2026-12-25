@@ -190,6 +190,7 @@ public final class MainActivity extends Activity {
         playerChanged();
         call("servers.catch_up", Json.of(), done -> { });
         jobs();
+        Updater.onStart(this);
         if (missed) {
             missed = false;
             libraryChanged();
@@ -402,7 +403,8 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
-        files.result(request, result, data);
+        if (request == Updater.PERMISSION) Updater.permitted(this);
+        else files.result(request, result, data);
     }
 
     @Override

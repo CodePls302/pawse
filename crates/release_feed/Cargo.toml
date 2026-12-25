@@ -1,0 +1,23 @@
+[package]
+name = "release_feed"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "What a GitHub repository released last, and fetching a file of it, for the updaters of the desktop and the Android app"
+
+[features]
+# Off in the Windows portable build, which must not be able to update itself.
+default = ["download"]
+download = ["dep:ureq", "dep:sha2", "dep:serde", "dep:serde_json", "dep:log"]
+
+[dependencies]
+anyhow.workspace = true
+log = { workspace = true, optional = true }
+semver = "1"
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+sha2 = { version = "0.10", optional = true }
+ureq = { version = "3", optional = true }
+
+[lints]
+workspace = true

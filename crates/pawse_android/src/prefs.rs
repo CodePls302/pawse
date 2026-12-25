@@ -123,6 +123,9 @@ pub struct Preferences {
     pub similar_autoplay: bool,
     pub sound_genres_shown: bool,
 
+    /// Look for a new version when the app is opened. It is never fetched or installed unasked.
+    pub auto_update: bool,
+
     #[serde(flatten)]
     pub other: Map<String, Value>,
 }
@@ -218,6 +221,7 @@ impl Default for Preferences {
             similar_familiarity: "any".to_string(),
             similar_autoplay: true,
             sound_genres_shown: false,
+            auto_update: true,
             other: Map::new(),
         }
     }

@@ -146,6 +146,7 @@ fn run(app: &'static App, name: &str, args: &Args) -> Answer {
         "chords" => app.chords.run(action, args),
         "exact" => crate::exact::state(app, args),
         "remote" => app.remote.run(action, args),
+        "update" => app.updates.run(action, args),
         "covers" => save_cover(app, args),
         "eq" => equalizer(app, action, args),
         "timer" => timer(app, action, args),

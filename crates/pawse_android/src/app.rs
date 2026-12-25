@@ -26,6 +26,7 @@ use crate::prefs::{DARK, LIGHT, Store};
 use crate::queue::Queue;
 use crate::similar::Similar;
 use crate::timer::SleepTimer;
+use crate::updates::Updates;
 use crate::visual::{Visual, shown_style};
 use crate::web_remote::WebRemote;
 
@@ -37,6 +38,7 @@ pub struct App {
     pub similar: Similar,
     pub chords: Chords,
     pub remote: WebRemote,
+    pub updates: Updates,
     /// Long jobs: filling the cache, moving an album, looking for covers.
     pub jobs: Jobs,
     pub desk: Desk,
@@ -159,6 +161,7 @@ impl App {
             cache,
         );
         let chords = Chords::new(jobs.clone(), private);
+        let updates = Updates::new(jobs.clone(), cache);
         let app = Self {
             library,
             player,
@@ -167,6 +170,7 @@ impl App {
             similar,
             chords,
             remote,
+            updates,
             jobs,
             desk: Desk::default(),
             settings,

@@ -38,6 +38,7 @@ net_runtime = { path = "../net_runtime" }
 # Without yt-dlp: Android has no Python to run it with.
 online = { path = "../online", default-features = false }
 pawse_remote = { path = "../pawse_remote" }
+release_feed = { path = "../release_feed" }
 scrobble = { path = "../scrobble" }
 secret_store = { path = "../secret_store" }
 spotify = { path = "../spotify" }

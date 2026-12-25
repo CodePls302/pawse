@@ -6793,6 +6793,7 @@ dependencies = [
  "online",
  "pawse_remote",
  "playlist_file",
+ "release_feed",
  "rstest",
  "rubato",
  "rustls-platform-verifier 0.6.2",
@@ -7702,6 +7703,19 @@ name = "relative-path"
 version = "1.9.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba39f3699c378cd8970968dcbff9c43159ea4cfbd88d43c00b22f2ef10a435d2"
+
+[[package]]
+name = "release_feed"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "ureq",
+]
 
 [[package]]
 name = "renderdoc-sys"
@@ -10307,13 +10321,9 @@ dependencies = [
  "gpui-pre",
  "log",
  "net_runtime",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.10.9",
+ "release_feed",
  "tempfile",
  "ui_resources",
- "ureq",
 ]
 
 [[package]]

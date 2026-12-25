@@ -28,5 +28,6 @@ mod similar;
 mod stream;
 mod timeline;
 mod timer;
+mod updates;
 mod visual;
 mod web_remote;

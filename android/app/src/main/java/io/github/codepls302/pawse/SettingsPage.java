@@ -28,6 +28,7 @@ final class SettingsPage extends Page {
     private final Settings settings;
     private final Form form;
     private Switch files;
+    private Updater updater;
 
     SettingsPage(MainActivity app) {
         this(app, "settings");
@@ -369,6 +370,7 @@ final class SettingsPage extends Page {
     @Override
     void changed(String what) {
         if (what.equals("remote")) showRemote();
+        if (updater != null && (what.equals("update") || what.equals("jobs"))) updater.look();
     }
 
     // About.
@@ -378,6 +380,7 @@ final class SettingsPage extends Page {
         page.form.action(tr("version"), page.version(), null);
         page.form.action(tr("repository"), REPOSITORY, () -> browse(app, REPOSITORY));
         page.form.action(tr("feedback"), REPOSITORY + "/issues", () -> browse(app, REPOSITORY + "/issues"));
+        page.updater = new Updater(app, page.form);
         page.form.section(tr("android.keyboard"));
         String[][] keys = {
             {"Space", tr("play") + " / " + tr("pause")}, {"←  →", tr("android.position") + " ± 5 s"},
