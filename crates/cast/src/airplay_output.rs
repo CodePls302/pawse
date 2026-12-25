@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use atomic_float::AtomicF32;
 use audio_common::{AudioBatch, AudioSamples};
-use audio_output::{
+use audio_sink::{
     AudioOutput, EngineOutput, FadeEvent, FadeState, SignalTap, apply_fade_gain,
     calculate_volume_scaled,
 };

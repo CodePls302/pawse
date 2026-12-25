@@ -5,7 +5,7 @@ use audio_common::AudioSamples;
 use parking_lot::Mutex;
 use rb::{RB, RbConsumer, RbError, RbInspector, RbProducer, SpscRb};
 
-use crate::tap::SignalTap;
+use audio_sink::SignalTap;
 
 /// Lock-free SPSC ring buffer for audio samples
 pub struct AudioRingBuffer {

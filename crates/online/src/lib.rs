@@ -1,5 +1,6 @@
 pub mod accounts;
 pub mod artists;
+pub mod cast_media;
 pub mod connect;
 pub mod export;
 pub mod fill;

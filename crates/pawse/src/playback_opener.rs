@@ -7,20 +7,14 @@ use audio_common::ReplayGain;
 use audio_engine::{Command, CrossfadeTrack, StreamTrack, StreamingSource, TrackLoudness};
 use music_library::Track;
 use music_library::remote::{self, Location};
+use online::cast_media::StreamBackend;
 
 use crate::library_service::LibraryService;
 use crate::remote_media::{PendingStream, RemoteMedia, StreamControl};
 
 pub type Sink = Arc<dyn Fn(Command) + Send + Sync>;
 
-pub trait OpenerBackend: Send + Sync {
-    fn locators(&self, track_id: i64) -> Vec<(String, i64)>;
-    fn cached(&self, locator: &Path) -> Option<PathBuf>;
-    fn can_stream(&self, locator: &Path) -> bool;
-    fn download(&self, locator: &Path, abandoned: &dyn Fn() -> bool) -> Result<PathBuf, String>;
-    fn open_stream(&self, locator: &Path) -> Result<PendingStream, String>;
-    fn unreachable(&self, locator: &str) -> Option<String>;
-
+pub trait OpenerBackend: StreamBackend {
     fn wants_estimate(&self, _track: &TrackRequest) -> bool {
         false
     }
@@ -321,7 +315,7 @@ pub struct LibraryBackend {
     pub normalization: crate::normalization::Normalization,
 }
 
-impl OpenerBackend for LibraryBackend {
+impl StreamBackend for LibraryBackend {
     fn locators(&self, track_id: i64) -> Vec<(String, i64)> {
         self.library.playback_locators(track_id)
     }
@@ -348,7 +342,9 @@ impl OpenerBackend for LibraryBackend {
         self.library.mark_source_offline(source_id);
         Some(crate::library_sources::describe_error(&down).to_string())
     }
+}
 
+impl OpenerBackend for LibraryBackend {
     fn wants_estimate(&self, track: &TrackRequest) -> bool {
         self.normalization.wants_click_estimate(track)
     }

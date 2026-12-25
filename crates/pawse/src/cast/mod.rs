@@ -13,6 +13,7 @@ use gpui::{
 use gpui_component::notification::Notification;
 use gpui_component::{WindowExt, v_flex};
 use music_library::Track;
+use online::cast_media::{self, CastTrack, Shown};
 use ui_resources::i18n::cast_strings;
 
 use crate::library_service::LibraryService;
@@ -20,10 +21,6 @@ use crate::pipewire_alsa_gate::command_row;
 use crate::playback_opener::{AfterLoad, OpenerBackend, PlaybackOpener, TrackRequest};
 use crate::services::Services;
 use crate::settings_store::SettingsStore;
-
-mod media;
-
-use media::CastTrack;
 
 const LOCAL: u64 = 0;
 const AIRPLAY_START_VOLUME: f32 = 0.5;
@@ -391,7 +388,7 @@ impl Player {
         let _ = self.events_tx.send(EngineEvent::Preparing {
             duration: track.duration,
         });
-        let backend = self.backend.clone();
+        let backend: Arc<dyn cast_media::StreamBackend> = self.backend.clone();
         let library = self.library.clone();
         let session = target.session.clone();
         let loads = target.loads.clone();
@@ -402,7 +399,14 @@ impl Player {
             .name("cast-open".into())
             .spawn(move || {
                 let abandoned = || loads.load(Ordering::Acquire) != load;
-                match media::resolve(&backend, &library, &track, &abandoned) {
+                let shown = |track: &CastTrack| Shown {
+                    artist: library.track_artists(track.id).into_iter().next(),
+                    album: track.album_id.and_then(|id| library.album_title(id)),
+                    cover: track
+                        .cover_art_id
+                        .and_then(|id| library.get_cover_art_large(id)),
+                };
+                match cast_media::resolve(&backend, &track, shown, &abandoned) {
                     Ok(media) if !abandoned() => session.load(cast::Load {
                         media,
                         start,
@@ -893,7 +897,7 @@ fn publish_now_playing(id: u64, output: &Arc<cast::AirPlayOutput>, cx: &mut App)
             let cover = track
                 .cover_art_id
                 .and_then(|id| library.get_cover_art_large(id))
-                .map(media::cover);
+                .map(cast_media::cover);
             let current = latest.lock().unwrap_or_else(PoisonError::into_inner);
             if *current == generation {
                 output.set_now_playing(info, cover);

@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 audio_common = { path = "../audio_common" }
+audio_sink = { path = "../audio_sink" }
 log = { workspace = true }
 
 cpal = "0.17.3"

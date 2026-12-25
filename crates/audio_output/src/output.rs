@@ -1,10 +1,8 @@
-pub mod bit_perfect;
 pub mod cpal_stream;
 mod default_watch;
 pub mod device;
 pub mod exclusive;
 pub mod ring_buffer;
-pub mod tap;
 pub mod thread_priority;
 
 use std::sync::Arc;
@@ -13,7 +11,9 @@ use std::time::{Duration, Instant};
 
 use atomic_float::AtomicF32;
 use audio_common::{AudioBatch, AudioError, AudioSamples, Metadata};
-pub use bit_perfect::{BitPerfectIssue, BitPerfectStatus, UNITY_VOLUME_TOLERANCE};
+pub use audio_sink::{
+    BitPerfectIssue, BitPerfectStatus, EngineOutput, FadeEvent, SignalTap, UNITY_VOLUME_TOLERANCE,
+};
 use cpal::traits::HostTrait;
 pub use cpal_stream::{
     AudioOutput, CpalOutputStream, FadeState, OutputConfig, PlaybackState, SelectedOutputDevice,
@@ -23,28 +23,10 @@ use device::DeviceManager;
 use parking_lot::{Mutex, RwLock};
 
 use crate::ring_buffer::AudioRingBuffer;
-pub use crate::tap::SignalTap;
 
 enum OutputMode {
     Shared(CpalOutputStream),
     Exclusive(exclusive::ExclusiveOutput),
-}
-
-/// Signal posted by the real-time callback when a fade ramp reaches its target.
-/// Drained by the engine via `Output::take_fade_event`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FadeEvent {
-    FadedIn,
-    FadedOut,
-}
-
-pub trait EngineOutput: AudioOutput {
-    fn begin_fade(&self, start: Option<f32>, target: f32, duration_ms: u32);
-    fn take_fade_event(&self) -> Option<FadeEvent>;
-    fn reset_fade(&self);
-    fn release_paused(&self);
-    fn set_equalized(&self, _equalized: bool) {}
-    fn set_normalized(&self, _normalized: bool) {}
 }
 
 /// User-visible audio events. UI consumes via `drain_events`. Each variant is a

@@ -15,7 +15,7 @@ rubato = "0.16"
 atomic_float = "1.1.0"
 audio_common = { path = "../audio_common" }
 audio_decoder = { path = "../audio_decoder" }
-audio_output = { path = "../audio_output" }
+audio_sink = { path = "../audio_sink" }
 dlna = { path = "../dlna" }
 chromecast = { path = "../chromecast" }
 airplay = { path = "../airplay" }

@@ -6,6 +6,7 @@ members = [
     "crates/audio_embedding",
     "crates/audio_embedding_gpu",
     "crates/audio_output",
+    "crates/audio_sink",
     "crates/audio_engine",
     "crates/music_library",
     "crates/music_indexer",

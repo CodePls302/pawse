@@ -701,6 +701,7 @@ dependencies = [
  "alsa",
  "atomic_float",
  "audio_common",
+ "audio_sink",
  "audio_thread_priority 0.35.1",
  "cpal",
  "libc",
@@ -713,6 +714,14 @@ dependencies = [
  "serde_json",
  "windows 0.62.2",
  "windows-core 0.62.2",
+]
+
+[[package]]
+name = "audio_sink"
+version = "1.0.0"
+dependencies = [
+ "atomic_float",
+ "audio_common",
 ]
 
 [[package]]
@@ -1213,7 +1222,7 @@ dependencies = [
  "atomic_float",
  "audio_common",
  "audio_decoder",
- "audio_output",
+ "audio_sink",
  "chromecast",
  "dlna",
  "flume",
@@ -6449,6 +6458,7 @@ dependencies = [
  "audio_common",
  "audio_decoder",
  "autoeq",
+ "cast",
  "dirs 6.0.0",
  "dlna",
  "equalizer",

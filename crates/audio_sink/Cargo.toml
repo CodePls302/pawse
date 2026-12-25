@@ -1,0 +1,13 @@
+[package]
+name = "audio_sink"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "What an audio output is, without any sound card: shared by the local output, AirPlay and the Android app"
+
+[dependencies]
+audio_common = { path = "../audio_common" }
+atomic_float = "1.1.0"
+
+[lints]
+workspace = true
