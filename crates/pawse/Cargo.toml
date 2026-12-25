@@ -25,6 +25,7 @@ gpui_platform.workspace = true
 gpui-component.workspace = true
 audio_common = { path = "../audio_common" }
 audio_decoder = { path = "../audio_decoder" }
+library_access = { path = "../library_access" }
 cover_art_3d = { path = "../cover_art_3d" }
 similar_tracks = { path = "../similar_tracks" }
 audio_engine = { path = "../audio_engine" }

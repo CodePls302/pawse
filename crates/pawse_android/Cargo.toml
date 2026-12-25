@@ -30,11 +30,13 @@ cast = { path = "../cast" }
 cover_art_3d = { path = "../cover_art_3d", default-features = false }
 cover_search = { path = "../cover_search" }
 dlna = { path = "../dlna" }
+library_access = { path = "../library_access" }
 music_library = { path = "../music_library" }
 music_indexer = { path = "../music_indexer" }
 net_runtime = { path = "../net_runtime" }
 # Without yt-dlp: Android has no Python to run it with.
 online = { path = "../online", default-features = false }
+pawse_remote = { path = "../pawse_remote" }
 scrobble = { path = "../scrobble" }
 secret_store = { path = "../secret_store" }
 spotify = { path = "../spotify" }

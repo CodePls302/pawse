@@ -30,6 +30,7 @@ members = [
     "crates/i18n",
     "crates/online",
     "crates/app_core",
+    "crates/library_access",
     "crates/look",
     "crates/cue_parser",
     "crates/playlist_file",
