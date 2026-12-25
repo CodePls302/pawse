@@ -1339,6 +1339,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "chord_notes"
+version = "1.0.0"
+dependencies = [
+ "audio_common",
+ "audio_decoder",
+ "log",
+ "spectrum",
+ "tempfile",
+ "transcription",
+]
+
+[[package]]
 name = "chromecast"
 version = "1.0.0"
 dependencies = [
@@ -6682,6 +6694,7 @@ dependencies = [
  "audio_output",
  "autoeq",
  "cast",
+ "chord_notes",
  "chrono",
  "cover_art_3d",
  "cover_search",
@@ -6733,7 +6746,6 @@ dependencies = [
  "text_blur",
  "torrent",
  "track_analysis",
- "transcription",
  "ui_components",
  "ui_resources",
  "updater",

@@ -23,6 +23,7 @@ look = { path = "../look" }
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component.workspace = true
+chord_notes = { path = "../chord_notes" }
 audio_common = { path = "../audio_common" }
 audio_decoder = { path = "../audio_decoder" }
 library_access = { path = "../library_access" }
@@ -32,7 +33,6 @@ audio_engine = { path = "../audio_engine" }
 cast = { path = "../cast" }
 audio_output = { path = "../audio_output" }
 spectrum = { path = "../spectrum" }
-transcription = { path = "../transcription" }
 text_blur = { path = "../text_blur" }
 music_library = { path = "../music_library" }
 net_runtime = { path = "../net_runtime" }

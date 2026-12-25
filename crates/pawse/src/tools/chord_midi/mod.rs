@@ -10,8 +10,6 @@
 //! per-instrument tracks, one-time ~190 MB model download) and **Fast Mode**
 //! (the built-in chord & basic note analyzer, instant and offline).
 
-pub mod decode;
-
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -19,6 +17,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use chord_notes::{
+    AnalysisMode, AnalysisProgress, DecodeAnalyzeError, ExportChoice, Neural,
+    format_duration_short, format_timestamp, has_exportable_tracks, instrument_rgb, midi_file_name,
+    roll_pitch_range, transcription,
+};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, Axis, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
@@ -36,12 +39,10 @@ use gpui_component::{
 };
 use music_library::Track;
 use spectrum::harmony::{
-    DetectedInstrumentTrack, HarmonyAnalysis, InstrumentClass, MAX_MIDI_NOTE, MIN_MIDI_NOTE,
-    TranscriptionEngine, midi_note_name,
+    DetectedInstrumentTrack, HarmonyAnalysis, InstrumentClass, TranscriptionEngine, midi_note_name,
 };
-use spectrum::midi::{MidiExportOptions, encode_smf};
+use spectrum::midi::encode_smf;
 
-use decode::{AnalysisMode, AnalysisProgress};
 use ui_components::settings::{SettingField, SettingGroup, SettingItem, SettingPage};
 
 use crate::services::Services;
@@ -124,12 +125,7 @@ pub struct ChordMidiState {
     target: Option<AnalysisTarget>,
     phase: Phase,
     mode: AnalysisMode,
-    include_chords: bool,
-    /// Fast Mode's single Notes / Melody track.
-    include_notes: bool,
-    quantize: bool,
-    /// Instruments switched off for export (all detected ones export by default).
-    export_excluded: HashSet<InstrumentClass>,
+    export: ExportChoice,
     /// Instruments hidden in the piano roll via the legend.
     hidden: HashSet<InstrumentClass>,
     cancel: Option<Arc<AtomicBool>>,
@@ -143,10 +139,7 @@ impl Default for ChordMidiState {
             target: None,
             phase: Phase::Idle,
             mode: AnalysisMode::default(),
-            include_chords: true,
-            include_notes: true,
-            quantize: false,
-            export_excluded: HashSet::new(),
+            export: ExportChoice::default(),
             hidden: HashSet::new(),
             cancel: None,
             _task: None,
@@ -155,28 +148,18 @@ impl Default for ChordMidiState {
     }
 }
 
-/// Distinct, colour-blind-friendly piano-roll colours per instrument
-/// (Okabe–Ito for the common classes, extended for the rest).
 fn instrument_color(class: InstrumentClass) -> gpui::Hsla {
-    let hex = match class {
-        InstrumentClass::AcousticPiano => 0x0072B2,
-        InstrumentClass::ElectricPiano => 0x56B4E9,
-        InstrumentClass::GuitarClean => 0x009E73,
-        InstrumentClass::GuitarDistortion => 0xD55E00,
-        InstrumentClass::Bass => 0xE69F00,
-        InstrumentClass::Organ => 0xC9B400,
-        InstrumentClass::Strings => 0xCC79A7,
-        InstrumentClass::Brass => 0xB8860B,
-        InstrumentClass::Reed => 0x8C564B,
-        InstrumentClass::Drums => 0x8E8E8E,
-        InstrumentClass::Pipe => 0x17BECF,
-        InstrumentClass::ChromaticPercussion => 0x9AAB1F,
-        InstrumentClass::SynthLead => 0xE377C2,
-        InstrumentClass::SynthPad => 0x9467BD,
-        InstrumentClass::Vocal => 0xFF6F61,
-        InstrumentClass::Other => 0x7F7F7F,
-    };
-    gpui::rgb(hex).into()
+    gpui::rgb(instrument_rgb(class)).into()
+}
+
+/// Directory the YourMT3+ graphs live in (`$PAWSE_TRANSCRIPTION_MODEL_DIR` wins), in the
+/// app's model cache, shared with the similar-tracks embedding model.
+fn transcription_model_dir() -> Option<PathBuf> {
+    use transcription::model_file;
+    match std::env::var_os(model_file::MODEL_DIR_ENV) {
+        Some(dir) if !dir.is_empty() => Some(dir.into()),
+        _ => dirs::data_dir().map(|dir| model_file::model_dir(&dir.join("pawse").join("models"))),
+    }
 }
 
 fn format_megabytes(bytes: u64) -> String {
@@ -289,17 +272,22 @@ impl ChordMidiState {
             }
         }));
 
+        let neural = Neural {
+            model_dir: transcription_model_dir(),
+            workers: None,
+        };
         let cancel_worker = cancel.clone();
         let progress_worker = progress.clone();
         self._task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    decode::analyze_local_file_with_mode(
+                    chord_notes::analyze_local_file_with_mode(
                         &path,
                         start_offset_ms,
                         duration_ms,
                         mode,
+                        &neural,
                         &progress_worker,
                         &cancel_worker,
                     )
@@ -320,11 +308,11 @@ impl ChordMidiState {
                 state._progress_task = None;
                 match result {
                     Ok(analysis) => {
-                        state.export_excluded.clear();
+                        state.export.excluded.clear();
                         state.hidden.clear();
                         state.phase = Phase::Done(Arc::new(analysis));
                     }
-                    Err(decode::DecodeAnalyzeError::Cancelled) => {
+                    Err(DecodeAnalyzeError::Cancelled) => {
                         state.phase = Phase::Idle;
                     }
                     Err(err) => {
@@ -371,7 +359,7 @@ impl ChordMidiState {
                 .as_ref()
                 .map(|t| t.title.to_string())
                 .unwrap_or_else(|| "pawse-chords".to_string());
-            let opts = state.export_options(analysis);
+            let opts = state.export.options(analysis);
             (analysis.clone(), title, opts)
         };
         if !has_exportable_tracks(&analysis, &opts) {
@@ -383,7 +371,7 @@ impl ChordMidiState {
             );
             return;
         }
-        let suggested = format!("{}.mid", sanitize_filename(&title));
+        let suggested = midi_file_name(&title);
         let midi_bytes = encode_smf(&analysis, &title, opts);
         let handle = window.window_handle();
 
@@ -419,75 +407,6 @@ impl ChordMidiState {
         })
         .detach();
     }
-}
-
-impl ChordMidiState {
-    /// Export options from the current toggles. With per-instrument tracks, the
-    /// instrument switches decide which tracks are written.
-    fn export_options(&self, analysis: &HarmonyAnalysis) -> MidiExportOptions {
-        if analysis.instruments.is_empty() {
-            return MidiExportOptions {
-                include_chords: self.include_chords,
-                include_notes: self.include_notes,
-                quantize: self.quantize,
-                ..Default::default()
-            };
-        }
-        let selected: Vec<InstrumentClass> = analysis
-            .instruments
-            .iter()
-            .map(|t| t.class)
-            .filter(|c| !self.export_excluded.contains(c))
-            .collect();
-        MidiExportOptions {
-            include_chords: self.include_chords,
-            include_notes: !selected.is_empty(),
-            include_instruments: Some(selected),
-            quantize: self.quantize,
-            ..Default::default()
-        }
-    }
-}
-
-fn has_exportable_tracks(analysis: &HarmonyAnalysis, opts: &MidiExportOptions) -> bool {
-    let notes = opts.include_notes
-        && (analysis.instruments.is_empty()
-            || opts
-                .include_instruments
-                .as_ref()
-                .is_none_or(|list| !list.is_empty()));
-    opts.include_chords || notes
-}
-
-fn sanitize_filename(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| match c {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            c if c.is_control() => '_',
-            c => c,
-        })
-        .collect();
-    let trimmed = cleaned.trim().trim_matches('.');
-    if trimmed.is_empty() {
-        "pawse-chords".to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-fn format_timestamp(secs: f32) -> String {
-    let total = secs.max(0.0);
-    let mins = (total / 60.0).floor() as u32;
-    let rem = total - (mins as f32 * 60.0);
-    format!("{mins:02}:{rem:04.1}")
-}
-
-fn format_duration_short(secs: f32) -> String {
-    let total = secs.max(0.0).round() as u32;
-    let mins = total / 60;
-    let rem = total % 60;
-    format!("{mins}:{rem:02}")
 }
 
 /// Build the `ToolsView` SettingPage for Chord & Note Detection + MIDI Export.
@@ -572,8 +491,8 @@ fn render_mode_selector(
 
     let caption: AnyElement = match mode {
         AnalysisMode::MultiInstrumentAi => {
-            let cached = decode::transcription_model_dir()
-                .is_some_and(|dir| transcription::models_cached(&dir));
+            let cached =
+                transcription_model_dir().is_some_and(|dir| transcription::models_cached(&dir));
             let badge = if cached {
                 div().text_xs().text_color(success).child("✓ Model cached")
             } else {
@@ -1048,13 +967,13 @@ fn render_export_controls(entity: Entity<ChordMidiState>, cx: &mut App) -> AnyEl
         };
         let can_export = analysis
             .as_ref()
-            .is_some_and(|a| has_exportable_tracks(a, &s.export_options(a)));
+            .is_some_and(|a| has_exportable_tracks(a, &s.export.options(a)));
         (
-            s.include_chords,
-            s.include_notes,
-            s.quantize,
+            s.export.chords,
+            s.export.notes,
+            s.export.quantize,
             analysis,
-            s.export_excluded.clone(),
+            s.export.excluded.clone(),
             can_export,
         )
     };
@@ -1082,7 +1001,7 @@ fn render_export_controls(entity: Entity<ChordMidiState>, cx: &mut App) -> AnyEl
             fg,
             move |&on, _, cx| {
                 e_chords.update(cx, |s, cx| {
-                    s.include_chords = on;
+                    s.export.chords = on;
                     cx.notify();
                 });
             },
@@ -1095,7 +1014,7 @@ fn render_export_controls(entity: Entity<ChordMidiState>, cx: &mut App) -> AnyEl
             fg,
             move |&on, _, cx| {
                 e_notes.update(cx, |s, cx| {
-                    s.include_notes = on;
+                    s.export.notes = on;
                     cx.notify();
                 });
             },
@@ -1108,7 +1027,7 @@ fn render_export_controls(entity: Entity<ChordMidiState>, cx: &mut App) -> AnyEl
         fg,
         move |&on, _, cx| {
             e_quant.update(cx, |s, cx| {
-                s.quantize = on;
+                s.export.quantize = on;
                 cx.notify();
             });
         },
@@ -1130,9 +1049,9 @@ fn render_export_controls(entity: Entity<ChordMidiState>, cx: &mut App) -> AnyEl
                             .on_click(move |&on, _, cx| {
                                 e.update(cx, |s, cx| {
                                     if on {
-                                        s.export_excluded.remove(&class);
+                                        s.export.excluded.remove(&class);
                                     } else {
-                                        s.export_excluded.insert(class);
+                                        s.export.excluded.insert(class);
                                     }
                                     cx.notify();
                                 });
@@ -1188,29 +1107,6 @@ fn render_export_controls(entity: Entity<ChordMidiState>, cx: &mut App) -> AnyEl
                 }),
         )
         .into_any_element()
-}
-
-/// Pitch range shown in the roll: the fixed analyzer range in Fast Mode, else the
-/// range of the visible pitched notes (at least two octaves).
-fn roll_pitch_range(analysis: &HarmonyAnalysis, hidden: &HashSet<InstrumentClass>) -> (u8, u8) {
-    if analysis.instruments.is_empty() {
-        return (MIN_MIDI_NOTE, MAX_MIDI_NOTE);
-    }
-    let (lo, hi) = analysis
-        .instruments
-        .iter()
-        .filter(|t| !t.is_drum && !hidden.contains(&t.class))
-        .flat_map(|t| t.notes.iter().map(|n| n.midi))
-        .fold((u8::MAX, 0u8), |(lo, hi), m| (lo.min(m), hi.max(m)));
-    if lo > hi {
-        return (MIN_MIDI_NOTE, MAX_MIDI_NOTE);
-    }
-    let (mut lo, mut hi) = (lo.saturating_sub(2), hi.saturating_add(2).min(127));
-    while hi - lo < 24 {
-        lo = lo.saturating_sub(1);
-        hi = (hi + 1).min(127);
-    }
-    (lo, hi)
 }
 
 fn paint_piano_roll(

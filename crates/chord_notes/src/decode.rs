@@ -1,12 +1,12 @@
 //! Background audio file decoder feeding [`spectrum::harmony::HarmonyAnalyzer`]
 //! and, in [`AnalysisMode::MultiInstrumentAi`], YourMT3+ multi-instrument
-//! transcription ([`transcription`]).
+//! transcription (the `transcription` crate).
 //!
 //! Runs completely off the UI thread, supports CUE sheet track offsets/durations,
 //! reports progress in permille (`0..=1000`) together with the active
 //! [`Stage`], and honors immediate cancellation at every stage.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -14,7 +14,9 @@ use audio_common::AudioSource;
 use audio_decoder::Decoder;
 use spectrum::harmony::{HarmonyAnalysis, HarmonyAnalyzer};
 use spectrum::push_mono_frames;
+#[cfg(feature = "multi_instrument")]
 use transcription::frontend::Resampler;
+#[cfg(feature = "multi_instrument")]
 use transcription::{TranscribeError, TranscribeOptions, model_file};
 
 /// Cap sequential analysis to 15 minutes so pathological multi-hour files don't
@@ -53,9 +55,22 @@ impl Stage {
 }
 
 /// Overall progress slices for the multi-instrument pipeline (permille).
+#[cfg(feature = "multi_instrument")]
 const AI_DECODE_END: u32 = 120;
+#[cfg(feature = "multi_instrument")]
 const AI_DOWNLOAD_END: u32 = 280;
+#[cfg(feature = "multi_instrument")]
 const AI_LOAD_END: u32 = 320;
+
+/// What [`AnalysisMode::MultiInstrumentAi`] works with.
+#[derive(Debug, Clone, Default)]
+pub struct Neural {
+    /// Where the YourMT3+ graphs are, or go to when they are missing.
+    pub model_dir: Option<PathBuf>,
+    /// Segments decoded at the same time, each in about 0.5 GB. `None` for as many as the
+    /// processor is good for.
+    pub workers: Option<usize>,
+}
 
 /// Live progress shared between the worker and the UI.
 #[derive(Debug, Default)]
@@ -80,6 +95,7 @@ impl AnalysisProgress {
     }
 
     /// Set stage progress and map it into `[from, to]` of the overall bar.
+    #[cfg(feature = "multi_instrument")]
     fn set(&self, stage_permille: u32, from: u32, to: u32) {
         let p = stage_permille.min(1000);
         self.stage_permille.store(p, Ordering::Relaxed);
@@ -131,25 +147,13 @@ impl std::fmt::Display for DecodeAnalyzeError {
     }
 }
 
+#[cfg(feature = "multi_instrument")]
 impl From<TranscribeError> for DecodeAnalyzeError {
     fn from(e: TranscribeError) -> Self {
         match e {
             TranscribeError::Cancelled => DecodeAnalyzeError::Cancelled,
             other => DecodeAnalyzeError::Transcription(other.to_string()),
         }
-    }
-}
-
-/// The app's model cache (shared with the similar-tracks embedding model).
-pub fn models_root() -> Option<std::path::PathBuf> {
-    dirs::data_dir().map(|dir| dir.join("pawse").join("models"))
-}
-
-/// Directory the YourMT3+ graphs live in (`$PAWSE_TRANSCRIPTION_MODEL_DIR` wins).
-pub fn transcription_model_dir() -> Option<std::path::PathBuf> {
-    match std::env::var_os(model_file::MODEL_DIR_ENV) {
-        Some(dir) if !dir.is_empty() => Some(dir.into()),
-        _ => models_root().map(|root| model_file::model_dir(&root)),
     }
 }
 
@@ -182,6 +186,7 @@ pub fn analyze_local_file_with_mode(
     start_offset_ms: i32,
     duration_ms: Option<i64>,
     mode: AnalysisMode,
+    neural: &Neural,
     progress: &AnalysisProgress,
     cancel: &AtomicBool,
 ) -> Result<HarmonyAnalysis, DecodeAnalyzeError> {
@@ -196,15 +201,21 @@ pub fn analyze_local_file_with_mode(
                 cancel,
             )
         }
+        #[cfg(not(feature = "multi_instrument"))]
+        AnalysisMode::MultiInstrumentAi => Err(DecodeAnalyzeError::Transcription(format!(
+            "it is not part of this build ({neural:?})"
+        ))),
+        #[cfg(feature = "multi_instrument")]
         AnalysisMode::MultiInstrumentAi => {
-            let model_dir = transcription_model_dir().ok_or_else(|| {
+            let model_dir = neural.model_dir.as_deref().ok_or_else(|| {
                 DecodeAnalyzeError::Transcription("no data directory for the model cache".into())
             })?;
             analyze_multi_instrument(
                 path,
                 start_offset_ms,
                 duration_ms,
-                &model_dir,
+                model_dir,
+                neural.workers,
                 progress,
                 cancel,
             )
@@ -212,11 +223,13 @@ pub fn analyze_local_file_with_mode(
     }
 }
 
+#[cfg(feature = "multi_instrument")]
 fn analyze_multi_instrument(
     path: &Path,
     start_offset_ms: i32,
     duration_ms: Option<i64>,
     model_dir: &Path,
+    workers: Option<usize>,
     progress: &AnalysisProgress,
     cancel: &AtomicBool,
 ) -> Result<HarmonyAnalysis, DecodeAnalyzeError> {
@@ -283,7 +296,7 @@ fn analyze_multi_instrument(
             // A same-size but corrupt file passes the size check; drop it so the
             // next run downloads a fresh copy.
             if let Ok(true) = model_file::discard_if_corrupt(model_dir) {
-                log::warn!("chord_midi: removed a corrupt YourMT3+ model file");
+                log::warn!("chord_notes: removed a corrupt YourMT3+ model file");
             }
             return Err(e.into());
         }
@@ -296,6 +309,9 @@ fn analyze_multi_instrument(
     }
     progress.enter(Stage::Transcribing);
     let segment_permille = AtomicU32::new(0);
+    let options = workers.map_or_else(TranscribeOptions::default, |workers| TranscribeOptions {
+        workers,
+    });
     let done = AtomicBool::new(false);
     let result = std::thread::scope(|scope| {
         let mirror = scope.spawn(|| {
@@ -308,7 +324,7 @@ fn analyze_multi_instrument(
             &models,
             &samples_16k,
             transcription::frontend::SAMPLE_RATE,
-            &TranscribeOptions::default(),
+            &options,
             &segment_permille,
             cancel,
         );
@@ -521,6 +537,7 @@ mod tests {
             0,
             None,
             AnalysisMode::FastChordsAndNotes,
+            &Neural::default(),
             &progress,
             &cancel,
         )
@@ -538,6 +555,7 @@ mod tests {
         assert_eq!(res, Err(DecodeAnalyzeError::Cancelled));
     }
 
+    #[cfg(feature = "multi_instrument")]
     #[test]
     fn multi_instrument_mode_cancels_before_touching_the_model() {
         let dir = tempfile::tempdir().unwrap();
@@ -549,6 +567,7 @@ mod tests {
             0,
             None,
             &dir.path().join("no-models-here"),
+            None,
             &progress,
             &cancel,
         );
@@ -566,9 +585,12 @@ mod tests {
         assert_eq!(p.status_text(), "Downloading YourMT3+ model (97 / 190 MB)…");
         p.enter(Stage::LoadingModel);
         assert_eq!(p.status_text(), "Loading neural model…");
-        p.enter(Stage::Transcribing);
-        p.set(420, AI_LOAD_END, 1000);
-        assert_eq!(p.status_text(), "Transcribing instruments (42%)…");
-        assert!(p.permille.load(Ordering::Relaxed) > AI_LOAD_END);
+        #[cfg(feature = "multi_instrument")]
+        {
+            p.enter(Stage::Transcribing);
+            p.set(420, AI_LOAD_END, 1000);
+            assert_eq!(p.status_text(), "Transcribing instruments (42%)…");
+            assert!(p.permille.load(Ordering::Relaxed) > AI_LOAD_END);
+        }
     }
 }
