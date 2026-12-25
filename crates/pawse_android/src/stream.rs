@@ -4,9 +4,11 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
-use audio_common::{AudioBatch, AudioSource, ReplayGain};
+use audio_common::{AudioBatch, AudioError, AudioSource, ReplayGain};
 use audio_decoder::Decoder;
 use dsd::HalfbandDecimator;
+
+use crate::relay::Failure;
 
 /// `AudioTrack` takes no more than this; DSD and 352.8/384 kHz PCM are halved down to it.
 const MAX_RATE: u32 = 192_000;
@@ -54,6 +56,16 @@ impl std::fmt::Display for SourceFormat {
     }
 }
 
+/// What comes next of a track that may not be there yet.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Next {
+    Block,
+    End,
+    /// Nothing right now.
+    Wait,
+    Broken(Failure),
+}
+
 pub struct Stream {
     decoder: Decoder,
     primed: Option<AudioBatch>,
@@ -79,12 +91,20 @@ fn guard<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
 
 impl Stream {
     pub fn open(file: &TrackFile, at_ms: u64) -> Result<Self, String> {
-        guard(|| Self::open_unguarded(file, at_ms))
+        Self::from_decoder(|| Decoder::open(&file.path), file, at_ms)
             .map_err(|error| format!("{}: {error}", file.path.display()))
     }
 
-    fn open_unguarded(file: &TrackFile, at_ms: u64) -> Result<Self, String> {
-        let mut decoder = Decoder::open(&file.path).map_err(|e| e.to_string())?;
+    /// `file` says which part of what `open` returns is the track.
+    pub fn from_decoder(
+        open: impl FnOnce() -> Result<Decoder, AudioError>,
+        file: &TrackFile,
+        at_ms: u64,
+    ) -> Result<Self, String> {
+        guard(|| Self::prepared(open().map_err(|e| e.to_string())?, file, at_ms))
+    }
+
+    fn prepared(mut decoder: Decoder, file: &TrackFile, at_ms: u64) -> Result<Self, String> {
         let params = decoder.params();
         let whole_ms = decoder.duration().map(|d| d.as_millis() as u64);
 
@@ -295,7 +315,7 @@ pub(crate) mod tests {
     /// A 16-bit stereo WAV whose left channel counts up from `first` and whose right
     /// channel is half of it, so any lost or repeated frame shows.
     pub(crate) fn write_ramp(path: &Path, rate: u32, first: i16, frames: usize) {
-        write_wav(path, rate, frames, |i| first + i as i16);
+        write_wav(path, rate, frames, |i| first.wrapping_add(i as i16));
     }
 
     pub(crate) fn write_wav(path: &Path, rate: u32, frames: usize, at: impl Fn(usize) -> i16) {

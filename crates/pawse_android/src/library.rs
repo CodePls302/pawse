@@ -22,9 +22,12 @@ use music_library::{
     NO_METADATA_ARTIST_ID, PlaylistSummary, Result, SqliteLibrary, StoredLoudness, Track,
 };
 use nucleo_matcher::{Config, Matcher};
+use online::remote_media::RemoteMedia;
 
-use crate::player::Tracks;
+use crate::network::{Connection, aside};
+use crate::player::{Source, Tracks};
 use crate::prefs::{Preferences, Store};
+use crate::relay::RemoteTrack;
 use crate::rows::{self, Kind, Row, duration};
 use crate::stream::TrackFile;
 
@@ -189,7 +192,11 @@ fn sectioned(rows: Vec<Row>, keys: &[SectionKey]) -> Vec<Row> {
 }
 
 pub struct Library {
-    repo: SqliteLibrary,
+    repo: Arc<SqliteLibrary>,
+    pub media: RemoteMedia,
+    connection: Connection,
+    /// Filling the catalogue, from files or from servers, is one at a time.
+    filling: Mutex<()>,
     settings: Arc<Store>,
     lists: Mutex<HashMap<i64, Arc<Vec<Row>>>>,
     last_list: AtomicI64,
@@ -253,9 +260,17 @@ fn without_tags(path: &Path) -> anyhow::Result<ScannedTrack> {
 }
 
 impl Library {
-    pub fn open(database: &Path, settings: Arc<Store>) -> Result<Self> {
+    pub fn open(
+        database: &Path,
+        settings: Arc<Store>,
+        media: RemoteMedia,
+        connection: Connection,
+    ) -> Result<Self> {
         Ok(Self {
-            repo: SqliteLibrary::open_at(database)?,
+            repo: Arc::new(SqliteLibrary::open_at(database)?),
+            media,
+            connection,
+            filling: Mutex::default(),
             settings,
             lists: Mutex::default(),
             last_list: AtomicI64::new(0),
@@ -269,6 +284,24 @@ impl Library {
         &self.repo
     }
 
+    pub fn shared_repo(&self) -> Arc<dyn LibraryRepository> {
+        self.repo.clone()
+    }
+
+    /// Put what the servers said they have into the catalogue.
+    pub fn take_in_servers(&self) -> Result<()> {
+        let _one_at_a_time = lock(&self.filling);
+        self.repo.project_remote()?;
+        settle_derived_rows(&*self.repo, "servers");
+        self.forget();
+        Ok(())
+    }
+
+    /// Whether ids are about to change.
+    pub fn is_filling(&self) -> bool {
+        self.filling.try_lock().is_err()
+    }
+
     /// Tracks read so far by the scan in progress.
     pub fn progress(&self) -> usize {
         self.scanned.load(Ordering::Relaxed)
@@ -278,6 +311,7 @@ impl Library {
     /// now; tracks on a volume that is gone are hidden, not forgotten.
     pub fn scan(&self, roots: &[String], files: Vec<MediaFile>) -> Scanned {
         self.scanned.store(0, Ordering::Relaxed);
+        let _one_at_a_time = lock(&self.filling);
         match self.scan_files(roots, files) {
             Ok(false) => Scanned::Unchanged,
             Ok(true) => {
@@ -383,7 +417,7 @@ impl Library {
             ));
         }
         session.finish()?;
-        settle_derived_rows(&self.repo, "scan");
+        settle_derived_rows(&*self.repo, "scan");
         self.repo.set_scan_meta(&fingerprint, &folders_key)?;
         self.follow_playlist_files(playlists, &folders, true)?;
         self.repo.maintain_storage()?;
@@ -420,7 +454,7 @@ impl Library {
             .map(|folder| PathBuf::from(&folder.path))
             .collect();
         let before = self.repo.file_playlist_stamps()?;
-        playlist_files::sync_folder(&self.repo, &files, &offline, full)?;
+        playlist_files::sync_folder(&*self.repo, &files, &offline, full)?;
         Ok(before != self.repo.file_playlist_stamps()?)
     }
 
@@ -646,6 +680,11 @@ impl Library {
         let grouping = settings.artists_grouping;
         let artists = self.repo.artists(grouping)?;
         let covers = self.repo.artist_album_covers(grouping)?;
+        let photos = if settings.artist_info_from_internet {
+            self.repo.artists_with_photo()?
+        } else {
+            HashSet::new()
+        };
         let keys: Vec<ArtistKey> = artists.iter().map(ArtistKey::of).collect();
         let sort = settings.artists_sort;
         let order = view_order::order_artists(&keys, sort, settings.artists_sort_desc);
@@ -660,7 +699,11 @@ impl Library {
                 };
                 let mut row = Row::new(Kind::Artist, artist.id, name);
                 row.detail = strings().n_tracks(artist.track_count);
-                row.covers = mosaic(covers.get(&artist.id));
+                row.covers = if photos.contains(&artist.id) {
+                    vec![-artist.id]
+                } else {
+                    mosaic(covers.get(&artist.id))
+                };
                 row
             })
             .collect();
@@ -1021,7 +1064,12 @@ impl Library {
         Some(estimate.measurement.replay_gain())
     }
 
+    /// A cover, or for the negative of an artist's id that artist's photo.
     pub fn cover(&self, id: i64, large: bool) -> Option<Vec<u8>> {
+        if id < 0 {
+            let name = self.repo.artist_name(-id).ok().flatten()?;
+            return self.repo.artist_info(&name).ok().flatten()?.photo;
+        }
         if large {
             self.repo.get_cover_art_large(id)
         } else {
@@ -1040,13 +1088,63 @@ impl Library {
             .ok()
             .flatten();
         music_indexer::metadata::load_cover_from_source(source, Some(&track.path))
+            .or_else(|| self.cover(track.cover_art_id?, true))
     }
 }
 
 /// Rows for the player, which knows tracks by id only.
 impl Tracks for Library {
-    fn file(&self, id: i64) -> Option<TrackFile> {
-        track_file(&self.find(id)?.track)
+    fn source(&self, id: i64) -> Option<Source> {
+        let track = self.find(id)?.track;
+        if let Some(file) = track_file(&track).filter(|file| file.path.exists()) {
+            return Some(Source::File(file));
+        }
+        // A file that went missing may be on a server, and a server's track in the cache.
+        let places = self.repo.playback_locators(id).unwrap_or_default();
+        let slice = track.duration_ms.filter(|_| track.is_cue);
+        let duration_ms = slice.and_then(|ms| u64::try_from(ms).ok());
+        let mut remote = Vec::new();
+        for (place, start_ms) in places {
+            let start_ms = u64::try_from(start_ms).unwrap_or(0);
+            if let Some(path) = self.media.cached(Path::new(&place)).filter(|p| p.exists()) {
+                return Some(Source::File(TrackFile {
+                    path,
+                    start_ms,
+                    duration_ms,
+                }));
+            }
+            if music_library::remote::parse(&place).is_some() {
+                remote.push((place, start_ms));
+            }
+        }
+        if remote.is_empty() {
+            return track_file(&track).map(Source::File);
+        }
+        let connection = self.connection.clone();
+        Some(Source::Remote(RemoteTrack {
+            places: remote,
+            duration_ms,
+            media: self.media.clone(),
+            connected: Arc::new(move || connection.is_up()),
+        }))
+    }
+
+    fn look_ahead(&self, current: i64, next: i64) {
+        // One download at a time: what is heard now comes first.
+        if !self.connection.is_up() || matches!(self.source(current), Some(Source::Remote(_))) {
+            return;
+        }
+        let Some(Source::Remote(track)) = self.source(next) else {
+            return;
+        };
+        let Some((place, _)) = track.places.into_iter().next() else {
+            return;
+        };
+        let reference = music_library::remote::parse(&place);
+        if reference.is_some_and(|reference| !self.media.is_downloading(&reference)) {
+            let media = self.media.clone();
+            aside(move || media.prefetch(&place));
+        }
     }
 
     fn length_ms(&self, id: i64) -> u64 {
@@ -1133,6 +1231,7 @@ fn pick(query: &str, rows: Vec<Row>, name: impl Fn(&Row) -> String) -> Vec<Row> 
 mod tests {
     use super::*;
     use crate::stream::tests::{scratch_dir, write_ramp};
+    use online::remote_media::CacheStore;
 
     struct Setup {
         library: Library,
@@ -1147,7 +1246,13 @@ mod tests {
             let _ = std::fs::remove_file(root.join("settings.json"));
             let settings = Arc::new(Store::open(&root, "{}"));
             Self {
-                library: Library::open(&database, settings).unwrap(),
+                library: Library::open(
+                    &database,
+                    settings,
+                    RemoteMedia::with_cache(CacheStore::new(root.join("media"))),
+                    Connection::default(),
+                )
+                .unwrap(),
                 root,
             }
         }
@@ -1210,7 +1315,9 @@ mod tests {
         let files = vec![setup.file("Morning Song.wav"), setup.file("Evening.wav")];
         setup.library.scan(&setup.root(), files.clone());
         let id = setup.library.rows(&BY_TITLE).unwrap()[0].id;
-        let file = setup.library.file(id).unwrap();
+        let Some(Source::File(file)) = setup.library.source(id) else {
+            panic!("no file");
+        };
         assert!(files.iter().any(|f| Path::new(&f.path) == file.path));
         let found = setup.titles(&View::Search("SONG mrning".into()));
         assert_eq!(found[found.len() - 2], "All tracks");
