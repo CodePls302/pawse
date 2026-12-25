@@ -327,3 +327,79 @@ fn usable(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use audio_embedding::EMBEDDING_VERSION;
+    use music_library::{LibraryRepository, TrackAnalysis};
+    use serde_json::json;
+
+    use crate::commands::tests::Phone;
+    use crate::queue::Source;
+    use crate::stream::tests::write_ramp;
+
+    /// The first two sound alike, the others like the opposite.
+    const FILES: [&str; 4] = ["a.wav", "b.wav", "c.wav", "d.wav"];
+
+    fn analysed(name: &str) -> (Phone, Vec<i64>) {
+        let phone = Phone::new(name, &[]);
+        for file in FILES {
+            // Anything below a minute is taken for a skit.
+            write_ramp(&phone.root.join(file), 8_000, 0, 8_000 * 61);
+        }
+        phone.scan(&FILES);
+        let ids = phone.ids();
+        let rows: Vec<_> = (ids.iter().enumerate())
+            .map(|(n, &item_id)| {
+                let mut vector = vec![0.; 1280];
+                vector[0] = if n < 2 { 1. } else { -1. };
+                vector[1] = 0.1 * n as f32;
+                TrackAnalysis {
+                    item_id,
+                    vector,
+                    styles: Vec::new(),
+                    genres: Vec::new(),
+                }
+            })
+            .collect();
+        let repo = phone.app.library.repo();
+        repo.save_embeddings(EMBEDDING_VERSION, &rows).unwrap();
+        (phone, ids)
+    }
+
+    fn queued(phone: &Phone) -> Vec<i64> {
+        let queue = phone.app.player.queue();
+        queue.entries().iter().map(|entry| entry.track).collect()
+    }
+
+    #[test]
+    fn a_radio_needs_an_analysed_track_and_keeps_it_playing() {
+        let phone = Phone::new("similar-none", &["one.wav"]);
+        let queue = || phone.app.player.queue();
+        queue().replace(&phone.ids(), 0, false, Source::default());
+        assert!(phone.call("similar.radio", json!({}))["error"].is_string());
+
+        let (phone, ids) = analysed("similar-radio");
+        let first = &ids[..1];
+        (phone.app.player.queue()).replace(first, 0, false, Source::default());
+        phone.done("similar.radio", json!({}));
+        assert_eq!(queued(&phone), ids[..2]);
+    }
+
+    #[test]
+    fn a_queue_goes_on_only_if_that_is_wanted() {
+        let (phone, ids) = analysed("similar-go-on");
+        let first = &ids[..1];
+        (phone.app.player.queue()).replace(first, 0, false, Source::default());
+        assert_eq!(phone.done("similar.go_on", json!({})), json!(false));
+        let set = |key, on| phone.app.settings.set(key, json!(on));
+        set("similar_tracks_enabled", true);
+        set("similar_autoplay", false);
+        assert_eq!(phone.done("similar.go_on", json!({})), json!(false));
+        set("similar_autoplay", true);
+        assert_eq!(phone.done("similar.go_on", json!({})), json!(true));
+        assert_eq!(queued(&phone), ids[..2]);
+        let current = phone.app.player.queue().current().unwrap();
+        assert_eq!(current.track, ids[1]);
+    }
+}
