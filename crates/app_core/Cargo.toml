@@ -6,6 +6,7 @@ publish = false
 description = "Logic the desktop and the Android app share, free of any UI toolkit"
 
 [dependencies]
+audio_sink = { path = "../audio_sink" }
 equalizer = { path = "../equalizer" }
 i18n = { path = "../i18n" }
 lyrics = { path = "../lyrics", default-features = false }

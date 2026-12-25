@@ -10,14 +10,7 @@ path = "src/lib.rs"
 
 [features]
 default = ["self-update"]
-self-update = [
-    "dep:ureq",
-    "dep:sha2",
-    "dep:serde",
-    "dep:serde_json",
-    "dep:tempfile",
-    "dep:dirs",
-]
+self-update = ["release_feed/download", "dep:tempfile", "dep:dirs"]
 
 [dependencies]
 gpui.workspace = true
@@ -26,11 +19,7 @@ ui_resources = { path = "../ui_resources" }
 net_runtime = { path = "../net_runtime" }
 anyhow.workspace = true
 log.workspace = true
-serde = { version = "1", features = ["derive"], optional = true }
-serde_json = { version = "1", optional = true }
-semver = "1"
-sha2 = { version = "0.10", optional = true }
-ureq = { version = "3", optional = true }
+release_feed = { path = "../release_feed", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tempfile = { version = "3", optional = true }

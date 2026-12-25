@@ -15,6 +15,7 @@ artist_info = { path = "../artist_info" }
 audio_common = { path = "../audio_common" }
 audio_decoder = { path = "../audio_decoder" }
 autoeq = { path = "../autoeq" }
+cast = { path = "../cast" }
 dlna = { path = "../dlna" }
 equalizer = { path = "../equalizer" }
 i18n = { path = "../i18n" }

@@ -10,7 +10,7 @@
 //! [`Player::render`] say so, `wake` is called once it is, and [`Player::arrive`] or the
 //! next [`Player::render`] goes on.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -24,6 +24,7 @@ use spectrum::Analyzer;
 
 use crate::queue::{Entry, Queue, random_seed};
 use crate::relay::{Failure, Poll, Relay, RemoteTrack};
+use crate::resample::Resampler;
 use crate::stream::{Next, SourceFormat, Stream, TrackFile};
 use crate::timeline::{Mark, Timeline};
 
@@ -87,12 +88,75 @@ pub enum Started {
     Nothing,
 }
 
-enum Audio {
+/// A track being decoded, at the rate the output wants.
+struct Audio {
+    origin: Origin,
+    resampler: Option<Box<Resampler>>,
+    over: bool,
+}
+
+enum Origin {
     Local(Box<Stream>),
     Remote(Relay),
 }
 
 impl Audio {
+    /// `wanted` is the only rate the output takes, or 0 if it takes the track's own.
+    fn new(origin: Origin, rate: u32, wanted: u32) -> Self {
+        let resampler = (wanted != 0)
+            .then(|| Resampler::new(rate, wanted))
+            .flatten();
+        Self {
+            origin,
+            resampler: resampler.map(Box::new),
+            over: false,
+        }
+    }
+
+    fn relay(&self) -> Option<&Relay> {
+        match &self.origin {
+            Origin::Remote(relay) => Some(relay),
+            Origin::Local(_) => None,
+        }
+    }
+
+    fn into_relay(self) -> Option<Relay> {
+        match self.origin {
+            Origin::Remote(relay) => Some(relay),
+            Origin::Local(_) => None,
+        }
+    }
+
+    fn next(&mut self, out: &mut Vec<f32>) -> Next {
+        if self.over {
+            return Next::End;
+        }
+        let next = self.origin.next(out);
+        let Some(resampler) = &mut self.resampler else {
+            return next;
+        };
+        match next {
+            Next::Block => resampler.process(out),
+            Next::End => {
+                self.over = true;
+                resampler.finish(out);
+                if !out.is_empty() {
+                    return Next::Block;
+                }
+            }
+            Next::Wait | Next::Broken(_) => {}
+        }
+        next
+    }
+
+    fn remaining(&self) -> Option<u64> {
+        let left = self.origin.remaining()?;
+        let resampler = self.resampler.as_ref();
+        Some(resampler.map_or(left, |resampler| resampler.scaled(left)))
+    }
+}
+
+impl Origin {
     fn next(&mut self, out: &mut Vec<f32>) -> Next {
         match self {
             Self::Remote(relay) => relay.next(out),
@@ -255,6 +319,17 @@ pub struct Now {
     pub format: SourceFormat,
 }
 
+/// What is done to the sound on its way out.
+#[derive(Debug, Clone)]
+pub struct Signal {
+    pub format: SourceFormat,
+    /// What leaves here.
+    pub rate: u32,
+    pub equalized: bool,
+    pub normalized: bool,
+    pub crossfades: bool,
+}
+
 pub struct Player {
     tracks: Arc<dyn Tracks>,
     queue: Mutex<Queue>,
@@ -271,6 +346,8 @@ pub struct Player {
     resume_ms: Mutex<u64>,
     error: Mutex<Option<String>>,
     wake: Arc<dyn Fn() + Send + Sync>,
+    /// The only rate the output takes, or 0.
+    wanted_rate: AtomicU32,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -313,6 +390,32 @@ impl Player {
             resume_ms: Mutex::new(0),
             error: Mutex::default(),
             wake,
+            wanted_rate: AtomicU32::new(0),
+        }
+    }
+
+    /// Of the track that is being decoded. `None` without one.
+    pub fn signal(&self) -> Option<Signal> {
+        let engine = lock(&self.engine);
+        let playing = engine.playing.as_ref()?;
+        Some(Signal {
+            format: playing.format,
+            rate: playing.rate,
+            equalized: engine.equalizer.is_active() || self.equalizer.is_on(),
+            normalized: self.normalize.is_on(),
+            crossfades: !lock(&self.crossfade).fade().is_zero() || engine.outgoing.is_some(),
+        })
+    }
+
+    /// From the next start on, everything comes at this rate; `None` for each track's own.
+    pub fn want_rate(&self, rate: Option<u32>) {
+        self.wanted_rate.store(rate.unwrap_or(0), Ordering::Relaxed);
+    }
+
+    fn rate_for(&self, rate: u32) -> u32 {
+        match self.wanted_rate.load(Ordering::Relaxed) {
+            0 => rate,
+            wanted => wanted,
         }
     }
 
@@ -337,7 +440,7 @@ impl Player {
         self.last_track.store(on, Ordering::Relaxed);
     }
 
-    fn stops_after_track(&self, queue: &Queue) -> bool {
+    pub fn stops_after_track(&self, queue: &Queue) -> bool {
         self.last_track.load(Ordering::Relaxed) || queue.repeat() == RepeatMode::StopAfterTrack
     }
 
@@ -400,9 +503,9 @@ impl Player {
                 Opened::Ready(Box::new(Playing {
                     uid: entry.uid,
                     track: entry.track,
-                    rate: stream.rate(),
+                    rate: self.rate_for(stream.rate()),
                     format: stream.format(),
-                    audio: Audio::Local(Box::new(stream)),
+                    audio: self.audio(stream.rate(), Origin::Local(Box::new(stream))),
                     gain,
                 }))
             }
@@ -413,8 +516,12 @@ impl Player {
         }
     }
 
+    fn audio(&self, rate: u32, origin: Origin) -> Audio {
+        Audio::new(origin, rate, self.wanted_rate.load(Ordering::Relaxed))
+    }
+
     /// What has become of a track that was opened.
-    fn settle(opened: Opened) -> Opened {
+    fn settle(&self, opened: Opened) -> Opened {
         let Opened::Coming(coming) = opened else {
             return opened;
         };
@@ -424,8 +531,8 @@ impl Player {
             Poll::Ready(opened) => Opened::Ready(Box::new(Playing {
                 uid: coming.uid,
                 track: coming.track,
-                audio: Audio::Remote(coming.relay),
-                rate: opened.rate,
+                audio: self.audio(opened.rate, Origin::Remote(coming.relay)),
+                rate: self.rate_for(opened.rate),
                 format: opened.format,
                 gain: opened.gain,
             })),
@@ -450,10 +557,7 @@ impl Player {
         let entry = self.queue().current();
         let coming = engine.arriving.take().map(|arriving| arriving.coming);
         let before = Self::drop_all(&mut engine)
-            .and_then(|playing| match playing.audio {
-                Audio::Remote(relay) => Some((playing.track, relay)),
-                Audio::Local(_) => None,
-            })
+            .and_then(|playing| Some((playing.track, playing.audio.into_relay()?)))
             .or(coming.map(|coming| (coming.track, coming.relay)))
             .filter(|(track, _)| entry.is_some_and(|entry| entry.track == *track))
             .map(|(_, relay)| relay);
@@ -461,6 +565,45 @@ impl Player {
         // Not inlined: a guard in the loop header would stay locked for the whole loop.
         engine.tries = self.queue().entries().len();
         self.load(&mut engine, at_ms, before)
+    }
+
+    /// The queue's current track plays somewhere else: a renderer fetches it itself, and the
+    /// playback head is its position in milliseconds. `false` for an empty queue.
+    pub fn present(&self, format: SourceFormat) -> bool {
+        let mut engine = lock(&self.engine);
+        Self::drop_all(&mut engine);
+        engine.pending = AudioSamples::F32(Vec::new());
+        engine.offset = 0;
+        let entry = self.queue().current();
+        let mut timeline = lock(&self.timeline);
+        timeline.reset(1000);
+        *lock(&self.resume_ms) = 0;
+        let Some(entry) = entry else { return false };
+        timeline.push(Mark {
+            frame: 0,
+            uid: entry.uid,
+            start_ms: 0,
+            format,
+        });
+        true
+    }
+
+    /// What `present` promised has begun: what the file holds.
+    pub fn presented(&self, format: SourceFormat) {
+        lock(&self.timeline).describe(format);
+    }
+
+    /// Move the queue to what follows the current track. `false` at its end or a stop.
+    pub fn follow_on(&self) -> bool {
+        let mut queue = self.queue();
+        let next = queue
+            .current()
+            .and_then(|current| self.after(&queue, current.uid));
+        let index = next.and_then(|next| queue.find(next.uid));
+        index.is_some_and(|index| {
+            queue.select(index);
+            true
+        })
     }
 
     /// Go on with [`start`](Self::start) once the track it waited for is there.
@@ -488,7 +631,7 @@ impl Player {
     fn take_up(&self, engine: &mut Engine, opened: Opened, at_ms: u64) -> Started {
         // Shown as the position until there is something to hear.
         *lock(&self.resume_ms) = at_ms;
-        match Self::settle(opened) {
+        match self.settle(opened) {
             Opened::Ready(playing) => {
                 *lock(&self.resume_ms) = 0;
                 let rate = playing.rate;
@@ -547,10 +690,7 @@ impl Player {
         let playing = engine
             .playing
             .as_ref()
-            .and_then(|playing| match &playing.audio {
-                Audio::Remote(relay) => Some(relay),
-                Audio::Local(_) => None,
-            });
+            .and_then(|playing| playing.audio.relay());
         let arriving = engine.arriving.as_ref().map(|a| &a.coming.relay);
         let upcoming = engine.upcoming.as_ref().map(|coming| &coming.relay);
         for relay in [playing, arriving, upcoming].into_iter().flatten() {
@@ -563,10 +703,9 @@ impl Player {
         let engine = lock(&self.engine);
         let playing = engine.playing.as_ref();
         engine.arriving.is_some()
-            || playing.is_some_and(|playing| match &playing.audio {
-                Audio::Remote(relay) => relay.unfinished().is_some(),
-                Audio::Local(_) => false,
-            })
+            || playing
+                .and_then(|playing| playing.audio.relay())
+                .is_some_and(|relay| relay.unfinished().is_some())
     }
 
     fn reset_output(&self, engine: &mut Engine, rate: u32) {
@@ -710,8 +849,8 @@ impl Player {
     /// The track that follows, opened ahead or now.
     fn open_next(&self, engine: &mut Engine, next: Entry) -> Opened {
         match engine.upcoming.take().filter(|c| c.uid == next.uid) {
-            Some(coming) => Self::settle(Opened::Coming(coming)),
-            None => Self::settle(self.open(next, 0, None)),
+            Some(coming) => self.settle(Opened::Coming(coming)),
+            None => self.settle(self.open(next, 0, None)),
         }
     }
 
@@ -775,13 +914,12 @@ impl Player {
                 return;
             }
             Opened::Ready(incoming) => {
-                if let Audio::Remote(relay) = incoming.audio {
-                    engine.upcoming = Some(Coming {
-                        uid: incoming.uid,
-                        track: incoming.track,
-                        relay,
-                    });
-                }
+                let (uid, track) = (incoming.uid, incoming.track);
+                engine.upcoming =
+                    incoming
+                        .audio
+                        .into_relay()
+                        .map(|relay| Coming { uid, track, relay });
                 return;
             }
             Opened::Failed(failure) => {
@@ -904,7 +1042,7 @@ impl Player {
     pub fn unload(&self, resume_ms: u64) {
         let mut engine = lock(&self.engine);
         let playing = Self::drop_all(&mut engine);
-        if let Some(Audio::Remote(relay)) = playing.map(|playing| playing.audio) {
+        if let Some(relay) = playing.and_then(|playing| playing.audio.into_relay()) {
             relay.retire();
         }
         engine.pending = AudioSamples::F32(Vec::new());

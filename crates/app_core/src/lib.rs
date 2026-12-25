@@ -2,6 +2,7 @@
 //! See `doc.md`.
 
 pub mod ai_prompt;
+pub mod bit_perfect;
 pub mod covers;
 pub mod crossfade;
 pub mod eq_profiles;

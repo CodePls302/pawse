@@ -1,0 +1,19 @@
+[package]
+name = "library_access"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "The library as the web remote sees it, for the desktop and the Android app"
+
+[dependencies]
+app_core = { path = "../app_core" }
+lyrics = { path = "../lyrics" }
+music_indexer = { path = "../music_indexer" }
+music_library = { path = "../music_library" }
+online = { path = "../online", default-features = false }
+pawse_remote = { path = "../pawse_remote" }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp", "webp"] }
+log = { workspace = true }
+
+[lints]
+workspace = true

@@ -21,6 +21,9 @@ final class Native {
     /** From {@link #start}, {@link #arrive} and {@link #render}, for what comes over the network. */
     static final int WAITING = -2, BROKEN = -3;
 
+    /** For {@link #castOrder}. */
+    static final int PLAY = 0, PAUSE = 1, FLUSH = 2, REST = 3;
+
     static final int SPECTRUM = 0, LIVE_WAVE = 1, RESTING_WAVE = 2;
 
     static {
@@ -79,6 +82,16 @@ final class Native {
     static native void heard(long track);
     static native void hearing(boolean on);
 
+    // The device that is played on instead of the phone.
+    static native int pack(ByteBuffer buffer, int offset, int bytes, int width, ByteBuffer out);
+    static native int castWrite(ByteBuffer buffer, int offset, int bytes);
+    static native long castHead();
+    static native void castOrder(int order);
+    static native boolean castLoad(long atMs, boolean playing);
+    static native boolean castSeek(long ms);
+    static native void castFade(float factor);
+    static native boolean followOn();
+
     static native boolean now(long at, long[] state);
     static native String track(long id);
     static native String format(long at);
@@ -95,5 +108,12 @@ final class Native {
             float[] corners, int[] colors);
     static native String labels();
     static native void glyphs(float[] widths);
+    // The cover as an object.
+    static native String artShader(int which);
+    static native byte[] artModel(int style);
+    static native byte[] artCover(int[] pixels, int width);
+    static native int artFrame(int style, float seconds, boolean playing, int size, float[] globals);
+    static native void artTouch(int what, float x, float y, float seconds);
+
     static native void glow(float width, float height, int columns, int[] pixels);
 }

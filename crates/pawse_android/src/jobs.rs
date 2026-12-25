@@ -28,6 +28,14 @@ impl Progress {
         events::changed("jobs");
     }
 
+    /// Like [`Self::advance`], for who counts itself. Tells of it only once per percent.
+    pub fn reached(&self, done: u64) {
+        let (before, total) = (self.done.swap(done, Ordering::Relaxed), self.of().1.max(1));
+        if before * 100 / total != done * 100 / total {
+            events::changed("jobs");
+        }
+    }
+
     pub fn is_stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
     }

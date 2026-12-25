@@ -22,6 +22,14 @@ val repositoryRoot: File = rootDir.parentFile
 val version: String = Regex("""(?m)^version = "(.+)"""")
     .find(File(repositoryRoot, "Cargo.toml").readText())!!.groupValues[1]
 
+// Only `release.yml` says `-Prelease`, after it set the version. Every other build has the code
+// of the version in the repository, 10000, which the first release is above whatever its version
+// is. The updater computes the same codes: crates/pawse_android/src/updates.rs.
+val isRelease = hasProperty("release")
+val firstRelease = 1_000_000
+val versionParts = version.substringBefore('-').split('.').map { it.toInt() }
+require(versionParts.size == 3 && versionParts.drop(1).all { it < 100 }) { "no version code for $version" }
+
 android {
     namespace = "io.github.codepls302.pawse"
     compileSdk = 36
@@ -31,10 +39,10 @@ android {
         applicationId = "io.github.codepls302.pawse"
         minSdk = 26
         targetSdk = 36
-        versionName = version
-        // 1.2.3 becomes 10203, so a release always updates the one before it.
-        versionCode = version.substringBefore('-').split('.')
-            .fold(0) { code, part -> code * 100 + part.toInt() }
+        versionName = if (isRelease) version else "$version-test"
+        // 1.2.3 becomes 1010203, so a release always updates the one before it.
+        versionCode = (if (isRelease) firstRelease else 0) +
+            versionParts.fold(0) { code, part -> code * 100 + part }
     }
 
     // A release key is optional and only ever comes from the environment. Without one the
@@ -97,6 +105,8 @@ android {
         disable += listOf("HardcodedText", "SetTextI18n", "GradleDependency", "AndroidGradlePluginVersion", "OldTargetApi")
         // No view here is inflated from XML, and lint cannot read the ABI list above.
         disable += listOf("ViewConstructor", "ChromeOsAbiSupport")
+        // The annotation it asks for is in AndroidX, which this app does without.
+        disable += "UseRequiresApi"
     }
 }
 

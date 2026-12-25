@@ -96,7 +96,7 @@ fn wav() -> Vec<u8> {
     std::fs::read(PathBuf::from(root).join("../../fixtures/sine_440_16_44_stereo.wav")).unwrap()
 }
 
-impl OpenerBackend for Fake {
+impl StreamBackend for Fake {
     fn locators(&self, track_id: i64) -> Vec<(String, i64)> {
         self.locators.get(&track_id).cloned().unwrap_or_default()
     }
@@ -136,7 +136,9 @@ impl OpenerBackend for Fake {
     fn unreachable(&self, _: &str) -> Option<String> {
         self.down.map(str::to_string)
     }
+}
 
+impl OpenerBackend for Fake {
     fn wants_estimate(&self, track: &TrackRequest) -> bool {
         self.normalizing && !self.known.contains_key(&track.id)
     }

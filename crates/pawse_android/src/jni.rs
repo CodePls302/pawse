@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use app_core::queue::QueueSource;
-use app_core::settings::NowPlayingDetails;
+use app_core::settings::{CoverArt3DStyle, NowPlayingDetails};
 use jni::errors::{Error, LogErrorAndDefault};
 use jni::objects::{
     JByteArray, JByteBuffer, JClass, JFloatArray, JIntArray, JLongArray, JObject, JString,
@@ -22,6 +22,8 @@ use jni::{Env, EnvUnowned, jni_mangle, jni_sig, jni_str};
 use music_library::LibraryRepository;
 
 use crate::app::{App, lock, speak};
+use crate::art::{self, Touch};
+use crate::casting::Order;
 use crate::commands;
 use crate::events;
 use crate::library::{MediaFile, Scanned, View};
@@ -599,6 +601,132 @@ fn start_code(started: Started) -> jint {
     }
 }
 
+/// Fill what there is room for on a speaker from a direct buffer of stereo `float` frames,
+/// `bytes` of them from `offset` on. Returns the bytes it took.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn cast_write<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    buffer: JByteBuffer<'local>,
+    offset: jint,
+    bytes: jint,
+) -> jint {
+    with(env, |env, app| {
+        let Some(speaker) = app.casting.speaker() else {
+            return Ok(0);
+        };
+        let address = env.get_direct_buffer_address(&buffer)?.cast::<f32>();
+        let all = env.get_direct_buffer_capacity(&buffer)? / size_of::<f32>();
+        if !address.is_aligned() {
+            return Err(Error::ParseFailed("misaligned audio buffer".into()));
+        }
+        // SAFETY: as in `render`: the address is non-null, aligned and valid for the buffer's
+        // capacity during this call, and only the playback thread, which is in here, uses it.
+        let samples = unsafe { std::slice::from_raw_parts(address, all) };
+        let first = usize::try_from(offset).unwrap_or(0) / size_of::<f32>();
+        let last = first + usize::try_from(bytes).unwrap_or(0) / size_of::<f32>();
+        let samples = samples.get(first..last).unwrap_or_default();
+        Ok((speaker.write(samples) * 2 * size_of::<f32>()) as jint)
+    })
+}
+
+/// Turn stereo `float` frames into integers of `width` bytes, from the start of `out` on. Returns
+/// the bytes written there.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn pack<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    buffer: JByteBuffer<'local>,
+    offset: jint,
+    bytes: jint,
+    width: jint,
+    out: JByteBuffer<'local>,
+) -> jint {
+    with(env, |env, _| {
+        let address = env.get_direct_buffer_address(&buffer)?.cast::<f32>();
+        let all = env.get_direct_buffer_capacity(&buffer)? / size_of::<f32>();
+        if !address.is_aligned() {
+            return Err(Error::ParseFailed("misaligned audio buffer".into()));
+        }
+        let target = env.get_direct_buffer_address(&out)?;
+        let room = env.get_direct_buffer_capacity(&out)?;
+        // SAFETY: as in `render`, for two buffers that `Output.java` made and that only the
+        // playback thread, which is in here, uses.
+        let (samples, target) = unsafe {
+            (
+                std::slice::from_raw_parts(address, all),
+                std::slice::from_raw_parts_mut(target, room),
+            )
+        };
+        let first = usize::try_from(offset).unwrap_or(0) / size_of::<f32>();
+        let last = first + usize::try_from(bytes).unwrap_or(0) / size_of::<f32>();
+        let samples = samples.get(first..last).unwrap_or_default();
+        let width = usize::try_from(width).unwrap_or(4);
+        Ok(crate::exact::pack(samples, width, target) as jint)
+    })
+}
+
+/// The playback head of the device that is played on: frames on a speaker, milliseconds on
+/// a renderer.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn cast_head<'local>(env: EnvUnowned<'local>, _class: JClass<'local>) -> jlong {
+    with(env, |_, app| Ok(app.casting.head() as jlong))
+}
+
+/// 0 play, 1 pause, 2 drop everything, 3 rest.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn cast_order<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    order: jint,
+) {
+    with(env, |_, app| {
+        app.casting.order(Order::from_code(order));
+        Ok(())
+    });
+}
+
+/// Have a renderer play the current track from `at_ms`. `false` for an empty queue.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn cast_load<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    at_ms: jlong,
+    playing: jboolean,
+) -> jboolean {
+    with(env, |_, app| Ok(app.casting.load(head(at_ms), playing)))
+}
+
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn cast_seek<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    ms: jlong,
+) -> jboolean {
+    with(env, |_, app| Ok(app.casting.seek(head(ms))))
+}
+
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn cast_fade<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    factor: jfloat,
+) {
+    with(env, |_, app| {
+        app.casting.fade(factor);
+        Ok(())
+    });
+}
+
+/// Move the queue to what follows. `false` at its end, or if playback is to stop there.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn follow_on<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+) -> jboolean {
+    with(env, |_, app| Ok(app.player.follow_on()))
+}
+
 /// Load the current track. Returns the sample rate to run the output at, 0 for nothing,
 /// [`WAITING`] for the `audio` event that says when to call [`arrive`], or [`BROKEN`].
 #[jni_mangle("io.github.codepls302.pawse.Native")]
@@ -607,7 +735,11 @@ pub extern "system" fn start<'local>(
     _class: JClass<'local>,
     at_ms: jlong,
 ) -> jint {
-    with(env, |_, app| Ok(start_code(app.player.start(head(at_ms)))))
+    with(env, |_, app| {
+        let started = app.player.start(head(at_ms));
+        app.casting.announce();
+        Ok(start_code(started))
+    })
 }
 
 /// Like [`start`], for the track that one waited for.
@@ -681,7 +813,13 @@ pub extern "system" fn advance<'local>(
     _class: JClass<'local>,
     at: jlong,
 ) -> jboolean {
-    with(env, |_, app| Ok(app.player.advance(head(at))))
+    with(env, |_, app| {
+        let moved = app.player.advance(head(at));
+        if moved {
+            app.casting.announce();
+        }
+        Ok(moved)
+    })
 }
 
 /// Milliseconds until the audible track changes, or -1 if that is not decoded yet.
@@ -1007,6 +1145,103 @@ pub extern "system" fn glow<'local>(
         pixels.set_region(env, 0, &out)?;
         Ok(())
     });
+}
+
+/// A shader of the 3D cover, see [`art::SHADERS`].
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn art_shader<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    which: jint,
+) -> JString<'local> {
+    with(env, |env, _| {
+        let text = usize::try_from(which)
+            .ok()
+            .and_then(|i| art::SHADERS.get(i));
+        JString::from_str(env, text.copied().unwrap_or(""))
+    })
+}
+
+/// See [`art::model_bytes`].
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn art_model<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    style: jint,
+) -> JByteArray<'local> {
+    with(env, |env, _| {
+        env.byte_array_from_slice(&art::model_bytes(art_style(style)))
+    })
+}
+
+/// See [`art::cover_bytes`]. No pixels are for no cover.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn art_cover<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    pixels: JIntArray<'local>,
+    width: jint,
+) -> JByteArray<'local> {
+    with(env, |env, app| {
+        let mut argb = vec![0; pixels.len(env)?];
+        pixels.get_region(env, 0, &mut argb)?;
+        let (accent, is_dark) = lock(&app.visual).colors();
+        let width = u32::try_from(width).unwrap_or(0);
+        env.byte_array_from_slice(&art::cover_bytes(&argb, width, accent, is_dark))
+    })
+}
+
+/// Move the 3D cover on by `seconds` and fill in the uniforms for a picture of `size` pixels.
+/// Returns [`art::MOVING`] and [`art::CHANGED`].
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn art_frame<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    style: jint,
+    seconds: jfloat,
+    playing: jboolean,
+    size: jint,
+    globals: JFloatArray<'local>,
+) -> jint {
+    with(env, |env, app| {
+        let mut visual = lock(&app.visual);
+        let size = u32::try_from(size).unwrap_or(0);
+        let (floats, flags) = visual.art(art_style(style), seconds, playing, size);
+        globals.set_region(env, 0, floats)?;
+        Ok(flags)
+    })
+}
+
+/// 0 a finger takes hold, 1 it moved by `x` and `y` in `seconds`, 2 it lets go, 3 back to the
+/// front, 4 spin, 5 nobody looks any more.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn art_touch<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    what: jint,
+    x: jfloat,
+    y: jfloat,
+    seconds: jfloat,
+) {
+    with(env, |_, app| {
+        let mut visual = lock(&app.visual);
+        match what {
+            0 => visual.touch_art(Touch::Begin),
+            1 => visual.touch_art(Touch::Drag(x, y, seconds)),
+            2 => visual.touch_art(Touch::End),
+            3 => visual.touch_art(Touch::Reset),
+            4 => visual.touch_art(Touch::Spin),
+            _ => visual.drop_art(),
+        }
+        Ok(())
+    });
+}
+
+fn art_style(index: jint) -> CoverArt3DStyle {
+    usize::try_from(index)
+        .ok()
+        .and_then(|i| CoverArt3DStyle::ALL.get(i).copied())
+        .unwrap_or_default()
 }
 
 #[cfg(target_os = "android")]

@@ -35,14 +35,18 @@ final class NowPlayingPage extends Page {
     private final ImageView cover;
     private final TextView title, artist, third, elapsed, length;
     private final SeekBar seek;
-    private final ImageView like, shuffle, repeat, play;
+    private final ImageView exact, like, shuffle, repeat, play;
     private final SpectrumView spectrum;
     private final Stack stack;
     private final LinearLayout layout, controls, names, times, transport;
     private final long[] state = new long[Player.STATE];
     private final Runnable tick = this::tick;
+    private ImageView cast;
     private Row shown;
-    private boolean dragging, liked, coverView;
+    /** The cover as an object, once that is wanted. */
+    private ArtView art;
+    private Bitmap picture;
+    private boolean dragging, liked, coverView, artFails;
 
     NowPlayingPage(MainActivity app) {
         super(app);
@@ -69,7 +73,9 @@ final class NowPlayingPage extends Page {
         artist.setOnClickListener(v -> app.menus.openRelated(state[0], true));
         third = ui.text("", 12, Theme.MUTED, false);
         like = ui.icon(R.drawable.heart, "", Theme.MUTED, v -> toggleLike());
-        names = ui.row(ui.column(title, artist, third), like);
+        exact = ui.icon(R.drawable.exact, tr("bit_perfect.not_bit_perfect"), Theme.MUTED, v -> app.menus.exact());
+        exact.setLayoutParams(ui.size(ui.px(48), ui.px(48)));
+        names = ui.row(ui.column(title, artist, third), exact, like);
         names.getChildAt(0).setLayoutParams(ui.rest());
         like.setLayoutParams(ui.size(ui.px(48), ui.px(48)));
 
@@ -126,6 +132,7 @@ final class NowPlayingPage extends Page {
         controls.addView(times);
         controls.addView(transport);
 
+        showArt();
         layout = ui.row(stack, controls);
         view = layout;
         resized();
@@ -172,6 +179,7 @@ final class NowPlayingPage extends Page {
             int side = Math.round(Math.min(width, height - taken));
             int x = (width - side) / 2, y = Math.round((height - taken - side) / 2);
             place(cover, x, y, side, side);
+            if (art != null) place(art, x, y, side, side);
             boolean overlay = slot.equals("overlay");
             spectrum.setVisibility(overlay || block > 0 ? VISIBLE : INVISIBLE);
             if (overlay) place(spectrum, x, y, side, side);
@@ -212,6 +220,32 @@ final class NowPlayingPage extends Page {
         cover.setOnTouchListener((v, event) -> gestures.onTouchEvent(event));
     }
 
+    /** The object instead of the flat cover, or the other way round. */
+    private void showArt() {
+        boolean wanted = settings.on("cover_art_3d_enabled") && !artFails;
+        if (wanted == (art != null)) return;
+        cover.setVisibility(wanted ? View.INVISIBLE : View.VISIBLE);
+        if (wanted) {
+            art = new ArtView(app, app.motion, player, () -> {
+                if (artFails) return;
+                artFails = true;
+                showArt();
+                app.say(tr("phone.art_failed"));
+            });
+            art.setContentDescription(tr("cover_mode"));
+            art.setOnClickListener(v -> setCoverView(!coverView));
+            art.setOnLongClickListener(v -> {
+                app.menus.art(art);
+                return true;
+            });
+            stack.addView(art, 1);
+            if (shown != null) art.cover(picture);
+        } else {
+            stack.removeView(art);
+            art = null;
+        }
+    }
+
     private void setCoverView(boolean on) {
         coverView = on;
         arrange();
@@ -237,6 +271,7 @@ final class NowPlayingPage extends Page {
         boolean modes = !coverView && settings.on("show_repeat_shuffle");
         artist.setVisibility(!coverView || settings.on("cover_show_artist") ? View.VISIBLE : View.GONE);
         third.setVisibility(coverView || settings.text("now_playing_details").equals("hidden") ? View.GONE : View.VISIBLE);
+        exact.setVisibility(!coverView && settings.on("exact_usb") ? View.VISIBLE : View.GONE);
         like.setVisibility(!coverView && settings.on("liked_enabled") ? View.VISIBLE : View.GONE);
         seek.setVisibility(progress ? View.VISIBLE : View.GONE);
         times.setVisibility(progress && !coverView && settings.on("show_time_labels") ? View.VISIBLE : View.GONE);
@@ -250,6 +285,8 @@ final class NowPlayingPage extends Page {
 
     @Override
     void settingChanged(String key) {
+        showArt();
+        if (art != null) art.redraw();
         arrange();
         tick();
     }
@@ -257,6 +294,11 @@ final class NowPlayingPage extends Page {
     @Override
     void styled() {
         stack.requestLayout();
+        if (art != null) {
+            // The one that is drawn for tracks without a cover has the colours of the theme.
+            if (shown != null && shown.cover() == 0) art.cover(null);
+            art.redraw();
+        }
         if (shown != null) {
             showLiked(liked);
             showModes();
@@ -279,6 +321,9 @@ final class NowPlayingPage extends Page {
 
     @Override
     void actions(LinearLayout bar) {
+        bar.addView(cast = ui.icon(R.drawable.cast, tr("phone.cast_title"), Theme.MUTED,
+                v -> app.open(new PlayOnPage(app))));
+        showDevice();
         bar.addView(ui.icon(R.drawable.lyrics, tr("lyrics"), Theme.MUTED, v -> app.open(new LyricsPage(app))));
         bar.addView(ui.icon(R.drawable.spectrum, tr("spectrum.title"), Theme.MUTED, v -> app.menus.spectrum()));
         bar.addView(ui.icon(R.drawable.queue, tr("queue"), Theme.MUTED,
@@ -312,7 +357,20 @@ final class NowPlayingPage extends Page {
         play.setImageResource(player.isPlaying() ? R.drawable.pause : R.drawable.play);
         play.setContentDescription(tr(player.isPlaying() ? "pause" : "play"));
         showModes();
+        showDevice();
         tick();
+    }
+
+    private void showDevice() {
+        if (cast != null) Ui.colored(cast, player.isCasting() ? Theme.ACCENT : Theme.MUTED);
+    }
+
+    private void showExact(JSONObject now) {
+        boolean perfect = now.optBoolean("perfect");
+        Ui.colored(exact, perfect ? Theme.ACCENT : Theme.MUTED);
+        exact.setAlpha(perfect ? 1f : 0.55f);
+        exact.setContentDescription(now.optString("title"));
+        exact.setTooltipText(now.optString("title"));
     }
 
     private void showModes() {
@@ -343,14 +401,19 @@ final class NowPlayingPage extends Page {
         Bitmap ready = row.cover() == 0 ? null : Covers.cached(row.cover(), 1);
         if (ready != null) setCover(ready);
         else placeholder();
+        // Not the small one first, that would be seen to change on a slow turn.
+        if (row.cover() == 0 && art != null) art.cover(null);
         if (row.cover() == 0) return;
-        int width = Math.min(1440, app.getResources().getDisplayMetrics().widthPixels);
+        int width = Math.min(art == null ? 1440 : 1024, app.getResources().getDisplayMetrics().widthPixels);
         Covers.original(row.id, width, bitmap -> {
-            if (shown == row) setCover(bitmap);
+            if (shown != row) return;
+            setCover(bitmap);
+            if (art != null) art.cover(bitmap);
         });
     }
 
     private void setCover(Bitmap bitmap) {
+        picture = bitmap;
         cover.setTag(null);
         cover.setImageTintList(null);
         cover.setBackground(null);
@@ -359,6 +422,7 @@ final class NowPlayingPage extends Page {
     }
 
     private void placeholder() {
+        picture = null;
         int inset = ui.px(90);
         cover.setPadding(inset, inset, inset, inset);
         cover.setBackgroundColor(Theme.faded(Theme.color(Theme.SURFACE), 180));
@@ -388,6 +452,10 @@ final class NowPlayingPage extends Page {
             elapsed.setText(time(state[1]));
         }
         String line = player.isBuffering() ? tr("android.buffering") : player.format();
+        // Which speaker it is matters more than the numbers of the file.
+        if (player.isCasting() && !player.isBuffering()) line = player.deviceName();
+        // The volume says nothing when it changes.
+        if (exact.getVisibility() == View.VISIBLE) player.exactState(this::showExact);
         if (line != null && !line.contentEquals(third.getText())) third.setText(line);
         if (player.isPlaying() && !player.isBuffering() && app.visible()) view.postDelayed(tick, 1005 - state[1] % 1000);
     }

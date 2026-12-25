@@ -535,9 +535,12 @@ impl Engine {
         let state = self.upload(infos, pcm)?;
         let device = &self.gpu.device;
         let queue = &self.gpu.queue;
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("embedding batch"),
-        });
+        let fresh = || {
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("embedding batch"),
+            })
+        };
+        let mut encoder = fresh();
         let readback: Vec<Buffer> = taps
             .iter()
             .map(|tap| {
@@ -553,12 +556,19 @@ impl Engine {
         order.sort_by_key(|t| t.after);
         let mut done = 0;
         let mut resampled = false;
-        for (tap, target) in order.iter().zip(&readback_order(taps, &readback)) {
-            let stop = tap.after.min(until).max(done);
-            if !resampled || stop > done {
-                self.encode(&mut encoder, &state.bind_group, !resampled, done..stop);
-                (resampled, done) = (true, stop);
+        let mut run_to = |encoder: &mut wgpu::CommandEncoder, stop: usize| {
+            while !resampled || done < stop {
+                let end = stop.min(done.saturating_add(STEPS_AT_ONCE));
+                self.encode(encoder, &state.bind_group, !resampled, done..end);
+                (resampled, done) = (true, end);
+                if done < stop {
+                    queue.submit([std::mem::replace(encoder, fresh()).finish()]);
+                }
             }
+        };
+        for (tap, target) in order.iter().zip(&readback_order(taps, &readback)) {
+            let stop = tap.after.min(until);
+            run_to(&mut encoder, stop);
             encoder.copy_buffer_to_buffer(
                 self.buffer(tap.buffer),
                 0,
@@ -567,9 +577,7 @@ impl Engine {
                 (tap.len * 4) as u64,
             );
         }
-        if !resampled || done < until {
-            self.encode(&mut encoder, &state.bind_group, !resampled, done..until);
-        }
+        run_to(&mut encoder, until);
         let index = queue.submit([encoder.finish()]);
         drop(state);
         let (tx, mapped) = mpsc::channel();
@@ -694,6 +702,14 @@ impl Engine {
         self.steps.len()
     }
 }
+
+/// How many steps are handed to the graphics card in one go. A phone draws its screen with the
+/// same one, takes turns between submissions only, and resets a driver that is busy for long.
+const STEPS_AT_ONCE: usize = if cfg!(target_os = "android") {
+    8
+} else {
+    usize::MAX
+};
 
 pub(crate) const DEPTHWISE_TILE: usize = 3300;
 

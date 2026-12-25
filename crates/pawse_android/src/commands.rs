@@ -16,13 +16,14 @@ use app_core::playlist_merge::{
 use app_core::queue::QueueSource;
 use app_core::tag_edit::{AlbumTagEdits, TagEditFailure, apply_album_tags, apply_track_tags};
 use app_core::{eq_profiles, lyric_rows, playlist_summary};
-use i18n::{playlist_import_strings, strings, tools_strings, track_menu_strings};
+use i18n::{phone_text, playlist_import_strings, strings, tools_strings, track_menu_strings};
 use music_library::{LibraryRepository, SqliteLibrary, StoredSpectrogram, Track, lyrics_source};
 use serde_json::{Map, Value, json};
 use tag_writer::{CoverEdit, RawTag, TrackTagEdits};
 use track_analysis::probe;
 
 use crate::app::{App, Scene, lock};
+use crate::chords::Piece;
 use crate::library::Library;
 use crate::online_commands;
 use crate::player::Player;
@@ -139,6 +140,13 @@ fn run(app: &'static App, name: &str, args: &Args) -> Answer {
             Ok(Value::Null)
         }
         "ai" => ai(app, action, args),
+        "cast" => cast(app, action, args),
+        "similar" => app.similar.run(action, args),
+        "chords" if action == "analyse" => listen_for_chords(app, args),
+        "chords" => app.chords.run(action, args),
+        "exact" => crate::exact::state(app, args),
+        "remote" => app.remote.run(action, args),
+        "update" => app.updates.run(action, args),
         "covers" => save_cover(app, args),
         "eq" => equalizer(app, action, args),
         "timer" => timer(app, action, args),
@@ -189,6 +197,44 @@ fn file_here(app: &App, track: &Track) -> Option<PathBuf> {
         Some(file) => Some(file.to_path_buf()),
         None => app.network.media.cached(Path::new(&track.path)),
     }
+}
+
+/// Of a file, of a track, of the last one again, or else of the current one. What keeps it from being analysed is
+/// shown on the page, not as an error of the command.
+fn listen_for_chords(app: &App, args: &Args) -> Answer {
+    let again = args.on("again").then(|| app.chords.piece()).flatten();
+    let piece = if let Some(piece) = again {
+        Ok(piece)
+    } else if let Some(file) = args.maybe_text("file") {
+        Ok(Piece {
+            title: args.maybe_text("name").unwrap_or_default().to_string(),
+            detail: String::new(),
+            file: PathBuf::from(file),
+            start_ms: 0,
+            length_ms: None,
+        })
+    } else {
+        let current = || app.player.queue().current().map(|entry| entry.track);
+        let track = args.maybe_id("track").or_else(current);
+        match track.and_then(|id| app.library.find(id)) {
+            None => Err(phone_text("chords_nothing_plays", &[])),
+            Some(listed) => match file_here(app, &listed.track) {
+                None => Err(phone_text("chords_not_here", &[])),
+                Some(file) => Ok(Piece {
+                    title: listed.track.title.clone(),
+                    detail: listed.artists.clone(),
+                    file,
+                    start_ms: listed.track.start_offset_ms,
+                    length_ms: listed.track.duration_ms,
+                }),
+            },
+        }
+    };
+    let every_instrument = args.on("every_instrument");
+    if let Err(why) = piece.and_then(|piece| app.chords.analyse(piece, every_instrument)) {
+        app.chords.fail(why);
+    }
+    Ok(Value::Null)
 }
 
 fn details(app: &App, id: i64) -> Answer {
@@ -1129,6 +1175,24 @@ fn equalizer(app: &App, action: &str, args: &Args) -> Answer {
     }
 }
 
+fn cast(app: &App, action: &str, args: &Args) -> Answer {
+    let casting = &app.casting;
+    let number = |name: &str| args.get(name).and_then(Value::as_f64).unwrap_or(1.) as f32;
+    match action {
+        "state" => return Ok(casting.describe()),
+        "search" => casting.search(),
+        "end_search" => casting.end_search(),
+        "connect" => casting.connect(args.text("device")?, number("volume"))?,
+        "volume" => casting.set_volume(number("volume")),
+        // From here on for the playback thread.
+        "news" => return Ok(casting.news()),
+        "take" => return Ok(json!(casting.take())),
+        "leave" => casting.leave(),
+        _ => return Err(format!("no such command: cast.{action}")),
+    }
+    Ok(Value::Null)
+}
+
 fn timer(app: &App, action: &str, args: &Args) -> Answer {
     let settings = app.settings.with(|settings| settings.sleep_timer);
     let now = args.moment()?;
@@ -1560,6 +1624,10 @@ pub mod tests {
         };
         let tables = [
             "android",
+            "bit_perfect",
+            "cast",
+            "phone",
+            "similar",
             "crossfade",
             "equalizer",
             "import",

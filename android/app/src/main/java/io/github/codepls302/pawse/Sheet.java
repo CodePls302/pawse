@@ -149,6 +149,12 @@ final class Sheet {
         new Sheet(app, title, detail).buttons(tr("cancel"), yes, run).show();
     }
 
+    /** Only to be read. */
+    static void tell(MainActivity app, String title, String detail) {
+        Sheet sheet = new Sheet(app, title, detail);
+        sheet.add(app.ui.button(tr("close_window"), true, v -> sheet.dialog.dismiss())).show();
+    }
+
     static void askText(MainActivity app, String title, String hint, String value, String done, Consumer<String> use) {
         Sheet sheet = new Sheet(app, title);
         EditText field = app.ui.field(hint, value);

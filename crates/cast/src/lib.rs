@@ -13,8 +13,9 @@ mod server;
 mod session;
 mod unicast_mdns;
 
-pub use airplay::RemoteCommand;
+pub use airplay::{RemoteCommand, SAMPLE_RATE as AIRPLAY_RATE};
 pub use airplay_output::{AirPlayOutput, ConnectError};
+pub use dacp::rest as rest_airplay_remote;
 pub use discovery::{Discovery, Receiver, ReceiverKind};
 pub use media::{Cover, Media, Source, StreamOpener, TrackInfo};
 pub use net::PORTS;

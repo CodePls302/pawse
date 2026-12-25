@@ -5,7 +5,7 @@ import collections
 import pathlib
 import sys
 
-STATUSES = ["done", "stage 1", "stage 2", "stage 3", "n/a"]
+STATUSES = ["done", "untested", "n/a"]
 path = pathlib.Path(__file__).resolve().parent.parent / ".docs" / "android-parity.md"
 
 counts = collections.Counter()

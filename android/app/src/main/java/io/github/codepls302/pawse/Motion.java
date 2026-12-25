@@ -15,6 +15,16 @@ import java.util.Map;
 final class Motion implements Choreographer.FrameCallback {
     interface Dancer {
         void frame();
+
+        /** Goes on moving, whatever the music does. */
+        default boolean restless() {
+            return false;
+        }
+
+        /** Deserves more than the frames of a glow. */
+        default boolean smooth() {
+            return false;
+        }
     }
 
     /** Glows and little waves need no more than this. */
@@ -64,16 +74,23 @@ final class Motion implements Choreographer.FrameCallback {
         // Right after a start there is nothing to show yet, but there will be.
         boolean moving = Native.spectrum(player.audible(), seconds, width) | player.isPlaying();
         List<Dancer> all = new ArrayList<>(dancers.keySet());
-        for (Dancer dancer : all) dancer.frame();
+        boolean smooth = width > 0;
+        for (Dancer dancer : all) {
+            dancer.frame();
+            moving |= dancer.restless();
+            smooth |= dancer.smooth();
+        }
         if (!moving) return;
         running = true;
-        int every = width == 0 ? SLOW_MS : switch (Theme.spectrum.optString("frame_rate")) {
+        int every = !smooth ? SLOW_MS : width == 0 ? 16 : switch (Theme.spectrum.optString("frame_rate")) {
             case "high_refresh" -> 0;
             case "efficient" -> SLOW_MS;
             default -> 16;
         };
-        // The next frame after a little less than that, so as not to miss the one meant.
-        Choreographer.getInstance().postFrameCallbackDelayed(this, Math.max(0, every - 10));
+        // The next frame after a little less than that, so as not to miss the one meant, but not
+        // so much less that a fast screen shows one in between.
+        long spent = (System.nanoTime() - nanos) / 1_000_000;
+        Choreographer.getInstance().postFrameCallbackDelayed(this, Math.max(0, every - 5 - spent));
     }
 
     static void invalidate(View view) {

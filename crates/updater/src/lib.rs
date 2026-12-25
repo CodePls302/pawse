@@ -5,7 +5,7 @@ use gpui::{
 };
 use gpui_component::WindowExt as _;
 use gpui_component::notification::{Notification, NotificationType};
-use semver::Version;
+use release_feed::{Version, version};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,8 +20,6 @@ mod install;
 #[cfg(not(feature = "self-update"))]
 #[path = "disabled/install.rs"]
 mod install;
-
-mod version;
 
 use install::Staged;
 

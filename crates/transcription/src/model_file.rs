@@ -49,8 +49,10 @@ pub const MODEL_SUBDIR: &str = "yourmt3-plus";
 pub const MODEL_DIR_ENV: &str = "PAWSE_TRANSCRIPTION_MODEL_DIR";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
-const BODY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// Caps the whole transfer, not only the headers: ureq checks the body against it too.
+const TOTAL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+/// Armed again on every read.
+const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 
 static DOWNLOADING: Mutex<()> = Mutex::new(());
 
@@ -194,8 +196,8 @@ fn download(
     let agent = ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
             .timeout_connect(Some(CONNECT_TIMEOUT))
-            .timeout_recv_response(Some(RESPONSE_TIMEOUT))
-            .timeout_recv_body(Some(BODY_TIMEOUT))
+            .timeout_recv_response(Some(TOTAL_TIMEOUT))
+            .timeout_recv_body(Some(STALL_TIMEOUT))
             .build(),
     );
     let response = agent

@@ -22,4 +22,5 @@ size, so a new one has to earn it.
 - `lyric_rows.rs`, `lyrics_wave.rs` — which line sounds, how far it is sung, how lines move.
 - `tag_edit.rs` — tags of a track or album: the file, then the rows a rescan would give.
 - `ai_prompt/` — the prompt from library and history, and reading the answer.
+- `bit_perfect.rs` — why a signal is not bit-perfect, in words.
 - `covers/` — where an album's cover file may be written.

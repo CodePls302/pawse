@@ -38,6 +38,8 @@ pub struct SourceFormat {
     pub bit_depth: u8,
     pub dsd_rate: Option<u32>,
     pub lossy: bool,
+    /// More than two channels, which are folded into two.
+    pub folded: bool,
 }
 
 impl std::fmt::Display for SourceFormat {
@@ -153,6 +155,7 @@ impl Stream {
                 bit_depth: params.bit_depth,
                 dsd_rate: params.dsd_rate,
                 lossy: false,
+                folded: params.channels.to_u8() > 2,
             },
             skip: frames(target_ms as f64 - landed_ms).min(MAX_SKIP_SECONDS * u64::from(rate)),
             left,
@@ -407,6 +410,7 @@ pub(crate) mod tests {
             bit_depth,
             dsd_rate,
             lossy,
+            folded: false,
         };
         assert_eq!(format.to_string(), line);
     }

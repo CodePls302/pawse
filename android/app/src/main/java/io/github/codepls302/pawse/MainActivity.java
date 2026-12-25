@@ -190,6 +190,7 @@ public final class MainActivity extends Activity {
         playerChanged();
         call("servers.catch_up", Json.of(), done -> { });
         jobs();
+        Updater.onStart(this);
         if (missed) {
             missed = false;
             libraryChanged();
@@ -215,6 +216,7 @@ public final class MainActivity extends Activity {
         super.onStop();
         visible = false;
         shown = null;
+        if (!pages.isEmpty()) top().hidden();
         player.unwatch(playerChanged);
         player.setOnScreen(false);
         getContentResolver().unregisterContentObserver(observer);
@@ -363,6 +365,7 @@ public final class MainActivity extends Activity {
             boolean changed = Scanner.scan(context, player.settings.kept, playlists, force);
             new Handler(Looper.getMainLooper()).post(() -> {
                 scanning = false;
+                AnalysisJob.plan(player, false);
                 if (changed) {
                     Covers.trim();
                     player.libraryChanged();
@@ -400,7 +403,8 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
-        files.result(request, result, data);
+        if (request == Updater.PERMISSION) Updater.permitted(this);
+        else files.result(request, result, data);
     }
 
     @Override

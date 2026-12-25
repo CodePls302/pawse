@@ -30,6 +30,8 @@ name this crate: that is where they were settled, and both apps follow them.
 - `scrobbling.rs` — what a play or a like becomes and who gets it; `scrobble_store.rs`,
   `server_scrobble.rs` — the library as the scrobbler's store, a server as its target;
   `loved.rs` — loved tracks from a service, matched with the library.
+- `cast_media.rs` — a track as something a Chromecast or DLNA device can fetch; its rules are in
+  `pawse/src/cast/doc.md`.
 - `paths.rs` — the data and cache folders. The desktop's come from `dirs`; Android calls
   `paths::set` first.
 

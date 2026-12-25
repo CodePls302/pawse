@@ -1,10 +1,5 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
-
-use audio_embedding::EMBEDDING_VERSION;
-
 use gpui::{App, AppContext, BorrowAppContext, Global};
-use music_library::LibraryRepository;
+use similar_tracks::{Analysis, Options, SimilarTracks, adapter_name};
 
 use crate::library_service::LibraryEvent;
 use crate::services::Services;
@@ -12,110 +7,15 @@ use crate::settings_store::SettingsStore;
 
 mod actions;
 mod autoplay;
-mod fetch;
 pub mod genres;
 mod indexing;
 mod menu;
-mod mix;
-mod neighbors;
-mod pool;
-mod radio;
-mod rerank;
-mod worker;
 
 pub use actions::OnApplied;
 pub use autoplay::{continue_ended_queue, set_queue_refresh};
 pub use indexing::open as open_indexing;
 pub use menu::queue_menu;
-use neighbors::Neighbors;
-pub use rerank::Familiarity;
-
-static INSTANCES: AtomicUsize = AtomicUsize::new(0);
-
-#[derive(Clone)]
-pub struct SimilarTracks {
-    shared: Arc<Shared>,
-}
-
-struct Shared {
-    repo: Arc<dyn LibraryRepository>,
-    neighbors: Neighbors,
-    stop: AtomicBool,
-    progress: Progress,
-    saved: flume::Sender<()>,
-}
-
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Phase {
-    Idle = 0,
-    LoadingModel = 1,
-    Analysing = 2,
-    NoModel = 3,
-    Stopped = 4,
-    NoGpu = 5,
-    GpuFailed = 6,
-    GpuRetry = 7,
-}
-
-const PHASES: [Phase; 8] = [
-    Phase::Idle,
-    Phase::LoadingModel,
-    Phase::Analysing,
-    Phase::NoModel,
-    Phase::Stopped,
-    Phase::NoGpu,
-    Phase::GpuFailed,
-    Phase::GpuRetry,
-];
-
-#[derive(Default)]
-struct Progress {
-    phase: AtomicU8,
-    failed: AtomicUsize,
-    unreachable: AtomicUsize,
-}
-
-impl Progress {
-    fn set_phase(&self, phase: Phase) {
-        self.phase.store(phase as u8, Ordering::Relaxed);
-    }
-
-    fn phase(&self) -> Phase {
-        PHASES
-            .get(self.phase.load(Ordering::Relaxed) as usize)
-            .copied()
-            .unwrap_or(Phase::Idle)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Status {
-    pub phase: Phase,
-    pub analysed: usize,
-    pub total: usize,
-    pub failed: usize,
-    pub unreachable: usize,
-}
-
-impl SimilarTracks {
-    pub fn status(&self) -> music_library::Result<Status> {
-        let (analysed, total) = self.shared.repo.embedding_coverage(EMBEDDING_VERSION)?;
-        let progress = &self.shared.progress;
-        Ok(Status {
-            phase: progress.phase(),
-            analysed,
-            total,
-            failed: progress.failed.load(Ordering::Relaxed),
-            unreachable: progress.unreachable.load(Ordering::Relaxed),
-        })
-    }
-}
-
-struct Running {
-    similar: SimilarTracks,
-    requests: flume::Sender<()>,
-}
+pub use similar_tracks::Familiarity;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Gpu {
@@ -128,7 +28,7 @@ enum Gpu {
 
 #[derive(Default)]
 struct State {
-    running: Option<Running>,
+    running: Option<Analysis>,
     queue_refresh: Option<OnApplied>,
     gpu: Gpu,
 }
@@ -154,7 +54,7 @@ pub fn setup(cx: &mut App) {
 
 fn check_gpu(cx: &mut App) {
     cx.global_mut::<State>().gpu = Gpu::Checking;
-    let check = cx.background_spawn(async { audio_embedding_gpu::adapter_name() });
+    let check = cx.background_spawn(async { adapter_name() });
     cx.spawn(async move |cx| {
         let adapter = check.await;
         cx.update(|cx| {
@@ -203,7 +103,7 @@ pub fn current(cx: &App) -> Option<SimilarTracks> {
     cx.try_global::<State>()?
         .running
         .as_ref()
-        .map(|running| running.similar.clone())
+        .map(|running| running.similar().clone())
 }
 
 pub fn shutdown(cx: &mut App) {
@@ -212,7 +112,7 @@ pub fn shutdown(cx: &mut App) {
 
 fn request_pass(cx: &App) {
     if let Some(running) = cx.try_global::<State>().and_then(|s| s.running.as_ref()) {
-        let _ = running.requests.try_send(());
+        running.request_pass();
     }
 }
 
@@ -232,40 +132,26 @@ fn start(cx: &mut App) {
         log::error!("similar tracks: no data directory for the model");
         return;
     };
-    let scratch_dir = dirs::cache_dir()
+    let scratch = dirs::cache_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("pawse")
-        .join("analysis")
-        .join(format!(
-            "{}-{}",
-            std::process::id(),
-            INSTANCES.fetch_add(1, Ordering::Relaxed)
-        ));
-    let (saved, announcements) = flume::bounded(1);
+        .join("analysis");
     let services = cx.global::<Services>();
-    let shared = Arc::new(Shared {
-        repo: services.library.repo(),
-        neighbors: Neighbors::default(),
-        stop: AtomicBool::new(false),
-        progress: Progress::default(),
-        saved,
-    });
-    let (requests, inbox) = flume::bounded(1);
-    let _ = requests.try_send(());
-    if let Err(e) = worker::spawn(
-        shared.clone(),
+    let started = Analysis::start(
+        services.library.repo(),
         services.remote_media.clone(),
         model_dir,
-        scratch_dir,
-        inbox,
-    ) {
-        log::error!("similar tracks: could not start the analysis thread: {e}");
-        return;
-    }
-    cx.global_mut::<State>().running = Some(Running {
-        similar: SimilarTracks { shared },
-        requests,
-    });
+        &scratch,
+        Options::default(),
+    );
+    let (analysis, announcements) = match started {
+        Ok(started) => started,
+        Err(e) => {
+            log::error!("similar tracks: could not start the analysis thread: {e}");
+            return;
+        }
+    };
+    cx.global_mut::<State>().running = Some(analysis);
     cx.spawn(async move |cx| {
         while announcements.recv_async().await.is_ok() {
             cx.update(|cx| {
@@ -281,34 +167,5 @@ fn stop(cx: &mut App) {
     if cx.try_global::<State>().is_none() {
         return;
     }
-    if let Some(running) = cx.global_mut::<State>().running.take() {
-        running.similar.shared.stop.store(true, Ordering::Relaxed);
-    }
-}
-
-#[cfg(test)]
-fn analyses(rows: &[(i64, Vec<f32>)]) -> Vec<music_library::TrackAnalysis> {
-    rows.iter()
-        .map(|(item_id, vector)| music_library::TrackAnalysis {
-            item_id: *item_id,
-            vector: vector.clone(),
-            styles: Vec::new(),
-            genres: Vec::new(),
-        })
-        .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_phase_reads_back_as_itself() {
-        let progress = Progress::default();
-        assert_eq!(progress.phase(), Phase::Idle);
-        for phase in PHASES {
-            progress.set_phase(phase);
-            assert_eq!(progress.phase(), phase);
-        }
-    }
+    drop(cx.global_mut::<State>().running.take());
 }

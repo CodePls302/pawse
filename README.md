@@ -119,7 +119,7 @@ flatpak run io.github.popovpsk.pawse
 
 ### Android
 
-A native app for the music on the phone and on your servers, Android 8.0 and up, about 17 MB. It shares the desktop's decoder, library, server clients, equalizer, themes and spectrum, so formats, tags and gapless playback behave the same.
+A native app for the music on the phone and on your servers, Android 8.0 and up, about 30 MB (15 MB on 32-bit phones). It shares the desktop's decoder, library, server clients, equalizer, themes and spectrum, so formats, tags and gapless playback behave the same.
 
 <img alt="Pawse on Android: albums, the player, synced lyrics, the equalizer" src=".docs/screenshots/android.jpg" width="840">
 
@@ -130,7 +130,11 @@ A native app for the music on the phone and on your servers, Android 8.0 and up,
 - Plays from Jellyfin, Subsonic and Navidrome, DLNA servers and torrents, and brings in Spotify and YouTube Music libraries. A network cache keeps what you heard for offline listening; playback goes on through dead spots and from Wi-Fi to mobile data.
 - Web lyrics, covers, artist photos and headphone profiles; scrobbling to Last.fm, Libre.fm, ListenBrainz and your own servers.
 - Asks for access to audio files and nothing else. It goes online for the servers and services you connect and, unless you switch them off, for lyrics and artist photos. Passwords and tokens are sealed with the phone's keystore. Android does not count **APE and DSD files, cue sheets, folder covers and `.lrc` files** as audio; Settings → Library → *Read all files* adds them.
-- Not there yet: casting, the web remote, radio by sound, chords and MIDI, 3D covers, bit-perfect USB output, updates from within the app. [What works and what is missing](.docs/android-parity.md), feature by feature.
+- Plays on AirPlay speakers, Chromecast and DLNA devices, and moves between them and the phone in mid-track. A web remote for the browser on your computer, off until you turn it on.
+- Radio, mixes and genres by sound, analysed on the phone while it charges; chords, notes and MIDI files of a track, with every instrument if the phone has the memory; covers in 3D. The models for this are downloaded only after asking. 32-bit phones go without what needs a model.
+- Bit-perfect output to a USB DAC on Android 14 and up, where the phone and the DAC offer it. Not yet tried with a real one.
+- Updates itself from this repository's releases, after checking them and asking you.
+- [What works and how it was tested](.docs/android-parity.md), feature by feature.
 
 There are no releases yet. Take the APK from the latest [test build](https://github.com/CodePls302/pawse/actions/workflows/test-build.yml) (`pawse-android-arm64-v8a` for any current phone; needs a GitHub login) or [build it](.docs/building.md#android). Test builds update each other and keep your library and settings.
 

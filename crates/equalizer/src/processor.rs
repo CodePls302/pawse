@@ -28,6 +28,12 @@ impl Control {
         self.generation.fetch_add(1, Ordering::Release);
     }
 
+    /// Whether there is anything to apply, from the next block on.
+    pub fn is_on(&self) -> bool {
+        let bands = self.bands.lock().unwrap_or_else(PoisonError::into_inner);
+        bands.is_some()
+    }
+
     fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
     }

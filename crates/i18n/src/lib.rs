@@ -43,6 +43,7 @@ mod ja;
 mod ko;
 mod nl;
 mod normalization;
+mod phone;
 mod pl;
 mod playlist_features;
 mod playlist_import;
@@ -70,6 +71,7 @@ pub use cast::{CastStrings, cast_strings};
 pub use crossfade::{CrossfadeStrings, crossfade_strings};
 pub use equalizer::{EqualizerStrings, equalizer_strings};
 pub use normalization::{NormalizationStrings, normalization_strings};
+pub use phone::phone_text;
 pub use playlist_features::{PlaylistFeaturesStrings, playlist_features_strings};
 pub use playlist_import::{PlaylistImportStrings, playlist_import_strings};
 pub use similar::{SimilarStrings, similar_strings};
@@ -876,6 +878,10 @@ pub fn text(name: &str) -> Option<&'static str> {
         Some(("equalizer", field)) => equalizer_strings().get(field),
         Some(("import", field)) => playlist_import_strings().get(field),
         Some(("normalization", field)) => normalization_strings().get(field),
+        Some(("phone", field)) => phone::get(field),
+        Some(("similar", field)) => similar_strings().get(field),
+        Some(("bit_perfect", field)) => bit_perfect_strings().get(field),
+        Some(("cast", field)) => cast_strings().get(field),
         Some(("playlist", field)) => playlist_features_strings().get(field),
         Some(("spectrum", field)) => spectrum_strings().get(field),
         Some(("streaming", field)) => streaming_strings().get(field),

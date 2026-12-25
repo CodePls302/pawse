@@ -1,5 +1,6 @@
 //! The play queue: an order of tracks, where playback is in it, and what follows.
 
+use std::collections::HashSet;
 use std::hash::{BuildHasher, Hasher};
 
 use app_core::queue::{QueueSource, RepeatMode};
@@ -52,6 +53,25 @@ pub struct Queue {
     repeat: RepeatMode,
     last_uid: u32,
     revision: u32,
+    /// The tracks that were current last, the latest at the end.
+    heard: Vec<i64>,
+    /// The uids of what was mixed in.
+    mixed: HashSet<u32>,
+}
+
+const HEARD_KEPT: usize = 16;
+
+/// What to look for to mix it into the queue, see [`Queue::mix_in`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct MixPlan {
+    /// The queue's own tracks, which the mix should sound like.
+    pub basis: Vec<i64>,
+    /// Everything that stays in the queue.
+    pub keep: Vec<i64>,
+    /// After how many tracks something is put.
+    pub anchors: usize,
+    /// The queue this was made for.
+    pub revision: u32,
 }
 
 impl Queue {
@@ -112,6 +132,9 @@ impl Queue {
         self.custom = false;
         self.source = source;
         self.revision += 1;
+        self.heard.clear();
+        self.mixed.clear();
+        self.note_current();
         if shuffle {
             self.set_shuffle(true, random_seed());
         }
@@ -158,6 +181,116 @@ impl Queue {
             self.revision += 1;
         }
         self.position = index;
+        self.note_current();
+        true
+    }
+
+    fn note_current(&mut self) {
+        let Some(current) = self.current() else {
+            return;
+        };
+        if self.heard.last() != Some(&current.track) {
+            self.heard.push(current.track);
+            if self.heard.len() > HEARD_KEPT {
+                self.heard.remove(0);
+            }
+        }
+    }
+
+    /// The last `count` different tracks that were current, the latest at the end.
+    pub fn played_tail(&self, count: usize) -> Vec<i64> {
+        let mut tail: Vec<i64> = Vec::with_capacity(count);
+        for &track in self.heard.iter().rev() {
+            if tail.len() == count {
+                break;
+            }
+            if !tail.contains(&track) {
+                tail.push(track);
+            }
+        }
+        tail.reverse();
+        tail
+    }
+
+    /// Put `tracks` in the place of everything but the current one, which goes on playing.
+    pub fn follow_with(&mut self, tracks: &[i64], seed: u64) {
+        let Some(current) = self.current() else {
+            return;
+        };
+        let shuffled = self.is_shuffled();
+        self.replace(tracks, 0, false, Source::default());
+        self.entries.insert(0, current);
+        self.heard = vec![current.track];
+        if shuffled {
+            self.set_shuffle(true, seed);
+        }
+    }
+
+    /// Go on behind the last track with `tracks`, and move to the first of them.
+    pub fn go_on_with(&mut self, tracks: &[i64]) -> bool {
+        if tracks.is_empty() || self.entries.is_empty() {
+            return false;
+        }
+        let first = self.entries.len();
+        self.insert(first, tracks);
+        self.source = Source::default();
+        self.queued = 0;
+        self.select(first)
+    }
+
+    /// Mixed tracks go behind this one and those after it: not in between what was queued by
+    /// hand.
+    fn first_anchor(&self) -> usize {
+        self.position + self.queued
+    }
+
+    pub fn mix_plan(&self) -> MixPlan {
+        let first = self.first_anchor();
+        let stays = |(at, entry): &(usize, &Entry)| *at <= first || !self.is_mixed(entry);
+        let kept: Vec<(usize, &Entry)> = self.entries.iter().enumerate().filter(stays).collect();
+        MixPlan {
+            basis: (kept.iter())
+                .filter(|(_, entry)| !self.is_mixed(entry))
+                .map(|(_, entry)| entry.track)
+                .collect(),
+            keep: kept.iter().map(|(_, entry)| entry.track).collect(),
+            anchors: kept.iter().filter(|(at, _)| *at >= first).count(),
+            revision: self.revision,
+        }
+    }
+
+    fn is_mixed(&self, entry: &Entry) -> bool {
+        self.mixed.contains(&entry.uid)
+    }
+
+    /// Put `gaps[n]` of `picks` behind the nth anchor of the plan, in place of what was
+    /// mixed in before and has not been played. `false` if the queue changed meanwhile.
+    pub fn mix_in(&mut self, plan: &MixPlan, picks: &[i64], gaps: &[usize]) -> bool {
+        if plan.revision != self.revision {
+            return false;
+        }
+        let first = self.first_anchor();
+        for at in (first + 1..self.entries.len()).rev() {
+            let uid = self.entries[at].uid;
+            if self.mixed.remove(&uid) {
+                self.entries.remove(at);
+                if let Some(natural) = &mut self.natural {
+                    natural.retain(|&known| known != uid);
+                }
+            }
+        }
+        let mut picks = picks;
+        let mut at = first;
+        for &gap in gaps {
+            let (block, rest) = picks.split_at(gap.min(picks.len()));
+            picks = rest;
+            self.insert(at + 1, block);
+            let added = self.entries.iter().skip(at + 1).take(block.len());
+            self.mixed.extend(added.map(|entry| entry.uid));
+            at += 1 + block.len();
+        }
+        self.source = Source::default();
+        self.revision += 1;
         true
     }
 
@@ -478,6 +611,73 @@ mod tests {
         queue.set_repeat(repeat);
         let uid = queue.current().unwrap().uid;
         assert_eq!(queue.after(uid).map(|entry| entry.track), expected);
+    }
+
+    #[test]
+    fn a_radio_replaces_all_but_the_current_track() {
+        let mut queue = queue(&[1, 2, 3], 1);
+        queue.enqueue(&[9], false, false);
+        let playing = queue.current().unwrap();
+        queue.follow_with(&[20, 21, 22], 7);
+        assert_eq!(tracks(&queue), [2, 20, 21, 22]);
+        assert_eq!(queue.current(), Some(playing));
+        assert!(!queue.is_custom() && queue.queued() == 0);
+
+        queue.set_shuffle(true, 3);
+        queue.follow_with(&[30, 31], 7);
+        assert!(queue.is_shuffled());
+        assert_eq!(queue.current(), Some(playing));
+        queue.set_shuffle(false, 0);
+        assert_eq!(tracks(&queue), [2, 30, 31]);
+    }
+
+    #[test]
+    fn mixed_tracks_follow_their_anchors_and_are_replaced_by_the_next_mix() {
+        let mut queue = queue(&[1, 2, 3, 4], 1);
+        queue.enqueue(&[9], false, false);
+        let plan = queue.mix_plan();
+        assert_eq!(plan.basis, [1, 2, 9, 3, 4]);
+        // Behind what was queued by hand, and behind the two after it.
+        assert_eq!(plan.anchors, 3);
+        assert!(queue.mix_in(&plan, &[100, 101, 102, 103], &[1, 2, 1]));
+        assert_eq!(tracks(&queue), [1, 2, 9, 100, 3, 101, 102, 4, 103]);
+        assert!(!queue.mix_in(&plan, &[200], &[1]), "the queue is another");
+
+        queue.select(3);
+        let plan = queue.mix_plan();
+        assert_eq!(plan.basis, [1, 2, 9, 3, 4]);
+        assert_eq!(plan.keep, [1, 2, 9, 100, 3, 4]);
+        assert!(queue.mix_in(&plan, &[200, 201], &[1, 1, 1]));
+        assert_eq!(tracks(&queue), [1, 2, 9, 100, 200, 3, 201, 4]);
+    }
+
+    #[test]
+    fn a_mix_survives_turning_shuffle_off() {
+        let mut queue = queue(&[1, 2, 3], 0);
+        queue.set_shuffle(true, 11);
+        let plan = queue.mix_plan();
+        assert!(queue.mix_in(&plan, &[100, 101, 102], &[1, 1, 1]));
+        let shuffled = tracks(&queue);
+        queue.set_shuffle(false, 0);
+        let plain = tracks(&queue);
+        for mixed in [100, 101, 102] {
+            let before = |list: &[i64]| list[list.iter().position(|&t| t == mixed).unwrap() - 1];
+            assert_eq!(before(&shuffled), before(&plain));
+        }
+    }
+
+    #[test]
+    fn a_queue_goes_on_from_what_was_played() {
+        let mut queue = queue(&[1, 2, 3, 4], 0);
+        queue.select(3);
+        queue.select(1);
+        queue.select(3);
+        assert_eq!(queue.played_tail(5), [1, 2, 4]);
+        assert_eq!(queue.played_tail(2), [2, 4]);
+        assert!(queue.go_on_with(&[50, 51]));
+        assert_eq!(queue.current().unwrap().track, 50);
+        assert_eq!(tracks(&queue), [1, 2, 3, 4, 50, 51]);
+        assert!(!queue.go_on_with(&[]));
     }
 
     #[test]

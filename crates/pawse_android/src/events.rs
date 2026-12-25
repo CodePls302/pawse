@@ -25,6 +25,18 @@ pub fn audio() {
     send(&json!({ "event": "audio" }));
 }
 
+/// Something happened on the device that is played on, see `Casting::news`.
+pub fn cast() {
+    send(&json!({ "event": "cast" }));
+}
+
+/// A browser wants the player to do something, see `WebRemote::hear`.
+pub fn remote(order: &Value) {
+    let mut event = order.clone();
+    event["event"] = json!("remote");
+    send(&event);
+}
+
 /// Tracks, likes or playlists are different now.
 pub fn library() {
     send(&json!({ "event": "library" }));
@@ -35,7 +47,8 @@ pub fn files(folder: &Path) {
     send(&json!({ "event": "files", "folder": folder.to_string_lossy() }));
 }
 
-/// Something about `what` changed: `servers`, `lyrics`, `scrobbling`, `artist`, `jobs`.
+/// Something about `what` changed: `servers`, `lyrics`, `scrobbling`, `artist`, `jobs`,
+/// `cast`, `volume`.
 pub fn changed(what: &str) {
     send(&json!({ "event": "changed", "what": what }));
 }

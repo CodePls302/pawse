@@ -39,6 +39,8 @@ pub struct Preferences {
     pub cover_show_artist: bool,
     pub cover_show_progress: bool,
     pub cover_show_controls: bool,
+    pub cover_art_3d_enabled: bool,
+    pub cover_art_3d_style: CoverArt3DStyle,
     pub full_screen_mode: FullScreenMode,
 
     pub spectrum_visible: bool,
@@ -106,6 +108,24 @@ pub struct Preferences {
     /// Also on a network that is paid for by the megabyte. The desktop knows no such thing.
     pub torrents_metered: bool,
 
+    /// Whether to look for devices to play on when the listener asks where to play.
+    pub cast_enabled: bool,
+    pub cast_device_volume: bool,
+
+    /// Hand the music to a USB DAC past the mixer, where Android can.
+    pub exact_usb: bool,
+    pub remote_enabled: bool,
+    pub remote_port: u16,
+
+    pub similar_tracks_enabled: bool,
+    /// `familiar`, `any` or `new`.
+    pub similar_familiarity: String,
+    pub similar_autoplay: bool,
+    pub sound_genres_shown: bool,
+
+    /// Look for a new version when the app is opened. It is never fetched or installed unasked.
+    pub auto_update: bool,
+
     #[serde(flatten)]
     pub other: Map<String, Value>,
 }
@@ -130,6 +150,8 @@ impl Default for Preferences {
             cover_show_artist: true,
             cover_show_progress: true,
             cover_show_controls: true,
+            cover_art_3d_enabled: false,
+            cover_art_3d_style: CoverArt3DStyle::default(),
             full_screen_mode: FullScreenMode::default(),
             // On, as in the first version of this app.
             spectrum_visible: true,
@@ -190,6 +212,16 @@ impl Default for Preferences {
             torrents_enabled: false,
             torrent_upload: TorrentUpload::default(),
             torrents_metered: false,
+            cast_enabled: true,
+            cast_device_volume: true,
+            exact_usb: false,
+            remote_enabled: false,
+            remote_port: pawse_remote::DEFAULT_PORT,
+            similar_tracks_enabled: false,
+            similar_familiarity: "any".to_string(),
+            similar_autoplay: true,
+            sound_genres_shown: false,
+            auto_update: true,
             other: Map::new(),
         }
     }

@@ -117,12 +117,27 @@ final class Online {
             case "audio" -> player.arrived();
             case "library" -> main.post(() -> {
                 player.libraryChanged();
+                AnalysisJob.plan(player, false);
                 MainActivity.show(app -> app.libraryChanged());
             });
             case "files" -> index(new File(Json.text(event, "folder")));
-            case "say" -> main.post(() -> MainActivity.show(app -> app.say(text)));
-            default -> main.post(() -> MainActivity.show(app -> app.changed(what)));
+            case "cast" -> player.castHappened();
+            case "remote" -> player.webRemote.happened(event);
+            case "say" -> say(text);
+            default -> changed(what);
         }
+    }
+
+    void say(String text) {
+        main.post(() -> MainActivity.show(app -> app.say(text)));
+    }
+
+    void changed(String what) {
+        main.post(() -> {
+            if (what.equals("cast") || what.equals("volume")) player.deviceChanged();
+            if (what.startsWith("lyrics")) player.news("lyrics");
+            MainActivity.show(app -> app.changed(what));
+        });
     }
 
     /** Tell Android of files it has not seen; its index then has the library updated. */

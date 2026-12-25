@@ -6,10 +6,10 @@ use music_library::Track;
 use rand::Rng;
 use ui_resources::i18n::similar_strings;
 
-use super::mix::GAP;
 use crate::playback_queue::{MixPlan, QueueSnapshot, QueueSource};
 use crate::services::Services;
 use crate::settings_store::SettingsStore;
+use similar_tracks::GAP;
 
 pub type OnApplied = Rc<dyn Fn(&mut App)>;
 

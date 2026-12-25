@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use atomic_float::AtomicF32;
 use audio_common::{AudioBatch, AudioSamples};
-use audio_output::{
+use audio_sink::{
     AudioOutput, EngineOutput, FadeEvent, FadeState, SignalTap, apply_fade_gain,
     calculate_volume_scaled,
 };
@@ -348,6 +348,23 @@ impl AirPlayOutput {
             .map(|stream| stream.unheard_frames())
             .unwrap_or(0);
         Duration::from_secs_f64((queued as u64 + unheard) as f64 / f64::from(SAMPLE_RATE))
+    }
+
+    /// Stereo frames at `airplay::SAMPLE_RATE` that `write` takes right now without waiting.
+    pub fn room(&self) -> usize {
+        let taken = lock(&self.buffer.queue).len() + RESAMPLE_CHUNK * CHANNELS * 2;
+        queue_capacity().saturating_sub(taken) / CHANNELS
+    }
+
+    /// Let go of the speaker while paused. The next `resume` connects again and plays on
+    /// where it was.
+    pub fn suspend(&self) {
+        if self.intent.load(Ordering::SeqCst) {
+            return;
+        }
+        let stream = lock(&self.stream).take();
+        drop(stream);
+        lock(&self.route).take();
     }
 
     pub fn set_device_volume(&self, volume: f32) {

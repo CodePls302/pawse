@@ -6,6 +6,7 @@ members = [
     "crates/audio_embedding",
     "crates/audio_embedding_gpu",
     "crates/audio_output",
+    "crates/audio_sink",
     "crates/audio_engine",
     "crates/music_library",
     "crates/music_indexer",
@@ -29,6 +30,7 @@ members = [
     "crates/i18n",
     "crates/online",
     "crates/app_core",
+    "crates/library_access",
     "crates/look",
     "crates/cue_parser",
     "crates/playlist_file",
@@ -37,11 +39,14 @@ members = [
     "crates/lyrics",
     "crates/tag_writer",
     "crates/dsd",
+    "crates/cover_art_3d",
     "crates/cover_search",
     "crates/artist_info",
     "crates/cast",
     "crates/chromecast",
     "crates/airplay",
+    "crates/release_feed",
+    "crates/similar_tracks",
     "crates/spectrum",
     "crates/transcription",
     "crates/equalizer",
@@ -89,6 +94,28 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 panic = "unwind"
+
+# Runs YourMT3+. Its time goes into the kernels of `tract-linalg`, which stay as they are.
+[profile.android.package.tract-core]
+opt-level = "z"
+
+[profile.android.package.tract-data]
+opt-level = "z"
+
+[profile.android.package.tract-extra]
+opt-level = "z"
+
+[profile.android.package.tract-hir]
+opt-level = "z"
+
+[profile.android.package.tract-nnef]
+opt-level = "z"
+
+[profile.android.package.tract-onnx]
+opt-level = "z"
+
+[profile.android.package.tract-onnx-opl]
+opt-level = "z"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

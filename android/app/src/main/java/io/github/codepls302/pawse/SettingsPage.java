@@ -28,6 +28,7 @@ final class SettingsPage extends Page {
     private final Settings settings;
     private final Form form;
     private Switch files;
+    private Updater updater;
 
     SettingsPage(MainActivity app) {
         this(app, "settings");
@@ -37,9 +38,12 @@ final class SettingsPage extends Page {
         group(R.drawable.lyrics, "lyrics", SettingsPage::lyrics);
         group(R.drawable.equalizer, "android.playback", SettingsPage::playback);
         group(R.drawable.folder, "settings_library", SettingsPage::library);
+        if (android.os.Process.is64Bit()) open(R.drawable.sparkles, "similar.settings_title", SimilarPage::new);
         open(R.drawable.swap, "import.servers_title", ServersPage::new);
         open(R.drawable.share, "server_scrobbling_link", ScrobblePage::new);
         group(R.drawable.queue, "settings_top_bar", SettingsPage::sections);
+        remote = open(R.drawable.remote, "remote_control", SettingsPage::remote);
+        showRemote();
         group(R.drawable.info, "menu_help", SettingsPage::about);
     }
 
@@ -55,18 +59,22 @@ final class SettingsPage extends Page {
         open(icon, name, page);
     }
 
-    private void open(int icon, String name, Function<MainActivity, ? extends Page> page) {
+    /** Returns an empty line below the name. */
+    private TextView open(int icon, String name, Function<MainActivity, ? extends Page> page) {
         ImageView image = Ui.colored(new ImageView(app), Theme.MUTED);
         image.setImageResource(icon);
         LinearLayout row = ui.row();
         LinearLayout.LayoutParams square = ui.size(ui.px(22), ui.px(22));
         square.rightMargin = ui.px(18);
         row.addView(image, square);
-        row.addView(ui.text(tr(name), 16, Theme.TEXT, false), ui.rest());
+        TextView below = ui.text("", 13, Theme.MUTED, false);
+        below.setVisibility(android.view.View.GONE);
+        row.addView(ui.column(ui.text(tr(name), 16, Theme.TEXT, false), below), ui.rest());
         row.setPadding(ui.px(20), 0, ui.px(20), 0);
         row.setMinimumHeight(ui.px(58));
         Ui.pressable(row, v -> app.open(page.apply(app)));
         form.column.addView(row);
+        return below;
     }
 
     // Look.
@@ -172,6 +180,10 @@ final class SettingsPage extends Page {
         form.toggle("show_repeat_shuffle", tr("repeat_shuffle"), tr("repeat_shuffle_desc"));
         form.toggle("show_time_labels", tr("time_labels"), tr("time_labels_desc"));
         form.toggle("show_track_duration", tr("track_duration"), tr("android.track_duration_desc"));
+        form.section(tr("phone.art_title"));
+        form.toggle("cover_art_3d_enabled", tr("phone.art_title"), tr("phone.art_desc"));
+        form.choice("cover_art_3d_style", tr("phone.art_object"), null, ArtView.STYLES.toArray(new String[0]),
+                Menus.artNames());
         form.section(tr("cover_mode"));
         form.note(tr("android.cover_view_hint"));
         form.toggle("cover_show_artist", tr("artist_name"), tr("cover_artist_desc"));
@@ -222,6 +234,19 @@ final class SettingsPage extends Page {
         form.action(tr("tools.tools_timer"), null, () -> app.open(ToolsPage.timer(app)));
         form.toggle("volume_normalization", tr("normalization.setting"), tr("android.normalization_desc"));
         form.toggle("queue_deduplication", tr("queue_deduplication"), tr("queue_deduplication_desc"));
+        form.toggle(tr("phone.exact_title"), tr("phone.exact_desc"), settings.on("exact_usb"), on -> {
+            settings.set("exact_usb", on);
+            app.settingChanged("exact_usb");
+            app.player.rethinkOutput();
+        });
+        form.action(tr("bit_perfect.about_title"), null, app.menus::exact);
+        form.section(tr("cast.streaming"));
+        form.toggle(tr("cast.cast_enabled"), tr("phone.cast_devices_desc"), settings.on("cast_enabled"), on -> {
+            if (!on && app.player.isCasting()) app.player.comeHome();
+            settings.set("cast_enabled", on);
+            app.player.deviceChanged();
+        });
+        form.toggle("cast_device_volume", tr("cast.device_volume"), tr("phone.cast_volume_desc"));
         form.section(tr("crossfade.title"));
         form.note(tr("android.crossfade_about"));
         form.slider(tr("crossfade.length"), tr("crossfade.length_desc"), 0, 12, 0.5f,
@@ -302,6 +327,52 @@ final class SettingsPage extends Page {
         return page;
     }
 
+    // The web remote.
+
+    private TextView remote;
+
+    private static SettingsPage remote(MainActivity app) {
+        SettingsPage page = new SettingsPage(app, "remote_control");
+        WebRemote remote = app.player.webRemote;
+        page.form.toggle(tr("remote_control"), tr("remote_control_desc"), remote.isOn(), on -> {
+            page.settings.set("remote_enabled", on);
+            remote.update();
+        });
+        page.remote = page.form.note("");
+        page.remote.setTextIsSelectable(true);
+        TextView[] port = new TextView[1];
+        port[0] = page.form.action(tr("remote_port"), page.settings.text("remote_port"), () -> Sheet.askText(app,
+                tr("remote_port"), tr("remote_port_desc"), page.settings.text("remote_port"), tr("tag_save"), entered -> {
+                    // Below that, Android gives no app a port.
+                    if (!entered.matches("[0-9]{4,5}") || Integer.parseInt(entered) < 1024
+                            || Integer.parseInt(entered) > 65535) return;
+                    page.settings.set("remote_port", Integer.parseInt(entered));
+                    port[0].setText(entered);
+                    remote.update();
+                }));
+        page.form.note(tr("phone.remote_open"));
+        page.showRemote();
+        return page;
+    }
+
+    /** Whether it can be reached, and where. */
+    private void showRemote() {
+        if (remote == null) return;
+        WebRemote server = app.player.webRemote;
+        String text = String.join("\n", server.addresses());
+        if (!server.isOn()) text = "";
+        else if (!server.problem().isEmpty()) text = server.problem();
+        else if (text.isEmpty()) text = tr("phone.remote_no_network");
+        remote.setText(text);
+        remote.setVisibility(text.isEmpty() ? android.view.View.GONE : android.view.View.VISIBLE);
+    }
+
+    @Override
+    void changed(String what) {
+        if (what.equals("remote")) showRemote();
+        if (updater != null && (what.equals("update") || what.equals("jobs"))) updater.look();
+    }
+
     // About.
 
     private static SettingsPage about(MainActivity app) {
@@ -309,6 +380,7 @@ final class SettingsPage extends Page {
         page.form.action(tr("version"), page.version(), null);
         page.form.action(tr("repository"), REPOSITORY, () -> browse(app, REPOSITORY));
         page.form.action(tr("feedback"), REPOSITORY + "/issues", () -> browse(app, REPOSITORY + "/issues"));
+        page.updater = new Updater(app, page.form);
         page.form.section(tr("android.keyboard"));
         String[][] keys = {
             {"Space", tr("play") + " / " + tr("pause")}, {"←  →", tr("android.position") + " ± 5 s"},

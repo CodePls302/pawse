@@ -14,6 +14,8 @@ use music_library::LibraryRepository;
 use online::remote_media::{CacheStore, RemoteMedia};
 use serde_json::{Value, json};
 
+use crate::casting::Casting;
+use crate::chords::Chords;
 use crate::events;
 use crate::jobs::Jobs;
 use crate::library::Library;
@@ -22,13 +24,21 @@ use crate::online_commands::Desk;
 use crate::player::Player;
 use crate::prefs::{DARK, LIGHT, Store};
 use crate::queue::Queue;
+use crate::similar::Similar;
 use crate::timer::SleepTimer;
+use crate::updates::Updates;
 use crate::visual::{Visual, shown_style};
+use crate::web_remote::WebRemote;
 
 pub struct App {
     pub library: Arc<Library>,
     pub player: Arc<Player>,
     pub network: Arc<Network>,
+    pub casting: Arc<Casting>,
+    pub similar: Similar,
+    pub chords: Chords,
+    pub remote: WebRemote,
+    pub updates: Updates,
     /// Long jobs: filling the cache, moving an album, looking for covers.
     pub jobs: Jobs,
     pub desk: Desk,
@@ -129,11 +139,39 @@ impl App {
             connection,
             private,
         );
+        let casting = Casting::new(
+            Arc::clone(&library),
+            Arc::clone(&player),
+            Arc::clone(&settings),
+        );
+        let remote = WebRemote::new(
+            Arc::clone(&library),
+            Arc::clone(&player),
+            Arc::clone(&network),
+            Arc::clone(&settings),
+        );
+        let jobs = Jobs::default();
+        let similar = Similar::new(
+            Arc::clone(&library),
+            Arc::clone(&player),
+            Arc::clone(&network),
+            Arc::clone(&settings),
+            jobs.clone(),
+            private,
+            cache,
+        );
+        let chords = Chords::new(jobs.clone(), private);
+        let updates = Updates::new(jobs.clone(), cache);
         let app = Self {
             library,
             player,
             network,
-            jobs: Jobs::default(),
+            casting,
+            similar,
+            chords,
+            remote,
+            updates,
+            jobs,
             desk: Desk::default(),
             settings,
             timer: Mutex::default(),
@@ -169,7 +207,16 @@ impl App {
                 self.jobs.stop("artists");
                 events::changed("artist");
             }
-            "lyrics_from_internet" => self.network.apply_lyrics(),
+            "similar_tracks_enabled" if !self.settings.with(|s| s.similar_tracks_enabled) => {
+                self.similar.stop();
+            }
+            "cast_device_volume" => self.casting.apply_volume_mode(),
+            "cast_enabled" if !self.settings.with(|s| s.cast_enabled) => self.casting.close(),
+            "lyrics_from_internet" => {
+                self.network.apply_lyrics();
+                self.remote.apply();
+            }
+            "lyrics_prefer_web" | "artists_grouping" => self.remote.apply(),
             _ => {}
         }
     }

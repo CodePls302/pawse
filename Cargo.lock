@@ -259,6 +259,7 @@ name = "app_core"
 version = "1.0.0"
 dependencies = [
  "anyhow",
+ "audio_sink",
  "chrono",
  "equalizer",
  "i18n",
@@ -701,6 +702,7 @@ dependencies = [
  "alsa",
  "atomic_float",
  "audio_common",
+ "audio_sink",
  "audio_thread_priority 0.35.1",
  "cpal",
  "libc",
@@ -713,6 +715,14 @@ dependencies = [
  "serde_json",
  "windows 0.62.2",
  "windows-core 0.62.2",
+]
+
+[[package]]
+name = "audio_sink"
+version = "1.0.0"
+dependencies = [
+ "atomic_float",
+ "audio_common",
 ]
 
 [[package]]
@@ -1213,7 +1223,7 @@ dependencies = [
  "atomic_float",
  "audio_common",
  "audio_decoder",
- "audio_output",
+ "audio_sink",
  "chromecast",
  "dlna",
  "flume",
@@ -1327,6 +1337,18 @@ dependencies = [
  "cfg-if",
  "encoding_rs",
  "memchr",
+]
+
+[[package]]
+name = "chord_notes"
+version = "1.0.0"
+dependencies = [
+ "audio_common",
+ "audio_decoder",
+ "log",
+ "spectrum",
+ "tempfile",
+ "transcription",
 ]
 
 [[package]]
@@ -1693,6 +1715,19 @@ dependencies = [
  "unicode-linebreak",
  "unicode-script",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "cover_art_3d"
+version = "1.0.0"
+dependencies = [
+ "app_core",
+ "bytemuck",
+ "image",
+ "log",
+ "pollster",
+ "spectrum",
+ "wgpu",
 ]
 
 [[package]]
@@ -4744,6 +4779,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
+name = "library_access"
+version = "1.0.0"
+dependencies = [
+ "app_core",
+ "image",
+ "log",
+ "lyrics",
+ "music_indexer",
+ "music_library",
+ "online",
+ "pawse_remote",
+]
+
+[[package]]
 name = "libredox"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6449,6 +6498,7 @@ dependencies = [
  "audio_common",
  "audio_decoder",
  "autoeq",
+ "cast",
  "dirs 6.0.0",
  "dlna",
  "equalizer",
@@ -6641,14 +6691,13 @@ dependencies = [
  "artist_info",
  "audio_common",
  "audio_decoder",
- "audio_embedding",
- "audio_embedding_gpu",
  "audio_engine",
  "audio_output",
  "autoeq",
- "bytemuck",
  "cast",
+ "chord_notes",
  "chrono",
+ "cover_art_3d",
  "cover_search",
  "diagnostics",
  "dirs 6.0.0",
@@ -6662,12 +6711,12 @@ dependencies = [
  "image",
  "interprocess",
  "jellyfin",
+ "library_access",
  "log",
  "look",
  "loudness",
  "lyrics",
  "media_integration",
- "media_stream",
  "music_indexer",
  "music_library",
  "net_runtime",
@@ -6677,7 +6726,6 @@ dependencies = [
  "online",
  "pawse_remote",
  "playlist_file",
- "pollster",
  "rand 0.9.5",
  "raw-window-handle",
  "rfd",
@@ -6688,6 +6736,7 @@ dependencies = [
  "serde",
  "serde_json",
  "server_http",
+ "similar_tracks",
  "spectrum",
  "spotify",
  "subsonic",
@@ -6698,11 +6747,9 @@ dependencies = [
  "text_blur",
  "torrent",
  "track_analysis",
- "transcription",
  "ui_components",
  "ui_resources",
  "updater",
- "wgpu",
  "window_level",
  "winresource",
  "youtube_music",
@@ -6717,8 +6764,13 @@ dependencies = [
  "artist_info",
  "audio_common",
  "audio_decoder",
+ "audio_embedding",
+ "audio_sink",
  "autoeq",
+ "cast",
+ "chord_notes",
  "chrono",
+ "cover_art_3d",
  "cover_search",
  "dlna",
  "dsd",
@@ -6728,23 +6780,29 @@ dependencies = [
  "image",
  "jni 0.21.1",
  "jni 0.22.4",
+ "library_access",
  "log",
  "look",
  "loudness",
  "lyrics",
  "music_indexer",
  "music_library",
+ "naga",
  "net_runtime",
  "nucleo-matcher",
  "online",
+ "pawse_remote",
  "playlist_file",
+ "release_feed",
  "rstest",
+ "rubato",
  "rustls-platform-verifier 0.6.2",
  "rustls-platform-verifier 0.7.0",
  "scrobble",
  "secret_store",
  "serde",
  "serde_json",
+ "similar_tracks",
  "spectrum",
  "spotify",
  "tag_writer",
@@ -7645,6 +7703,19 @@ name = "relative-path"
 version = "1.9.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba39f3699c378cd8970968dcbff9c43159ea4cfbd88d43c00b22f2ef10a435d2"
+
+[[package]]
+name = "release_feed"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "ureq",
+]
 
 [[package]]
 name = "renderdoc-sys"
@@ -8625,6 +8696,25 @@ checksum = "bbbb5d9659141646ae647b42fe094daf6c6192d1620870b449d9557f748b2daa"
 dependencies = [
  "bstr",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "similar_tracks"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "audio_decoder",
+ "audio_embedding",
+ "audio_embedding_gpu",
+ "flume",
+ "log",
+ "media_stream",
+ "music_library",
+ "online",
+ "rand 0.9.5",
+ "rstest",
+ "serde",
+ "tempfile",
 ]
 
 [[package]]
@@ -10231,13 +10321,9 @@ dependencies = [
  "gpui-pre",
  "log",
  "net_runtime",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.10.9",
+ "release_feed",
  "tempfile",
  "ui_resources",
- "ureq",
 ]
 
 [[package]]
