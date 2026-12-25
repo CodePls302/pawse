@@ -10,11 +10,13 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use crypto::Key;
-pub use crypto::{Error, is_sealed};
+pub use crypto::{Error, KEY_LEN, is_sealed};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Keychain,
+    /// The app keeps the key, in a place this crate cannot reach by itself.
+    App,
     File,
     Binary,
 }
@@ -37,6 +39,22 @@ pub fn init(dir: &Path) -> Source {
         return keys.source;
     }
     KEYS.get_or_init(|| load(dir)).source
+}
+
+/// Seal with a key the app keeps, as Android's keystore can only be reached from Java.
+pub fn init_with(key: [u8; KEY_LEN]) -> Source {
+    let keys = KEYS.get_or_init(|| {
+        let key = Key::new(key);
+        Keys {
+            source: Source::App,
+            seal: key.clone(),
+            all: vec![key, embedded::key()],
+        }
+    });
+    if keys.source != Source::App {
+        log::warn!("secrets: keys were in use before init; keeping them");
+    }
+    keys.source
 }
 
 pub fn watch_reseal<T>(work: impl FnOnce() -> T) -> (T, bool) {
