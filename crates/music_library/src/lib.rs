@@ -348,8 +348,10 @@ mod tests {
         };
         lib.save_artist_info("Nobody", &nobody).unwrap();
         assert!(lib.artists_without_info().unwrap().is_empty());
+        assert_eq!(lib.artists_with_photo().unwrap(), [artist_id].into());
 
         scan(&lib, vec![]);
+        assert!(lib.artists_with_photo().unwrap().is_empty());
         assert_eq!(lib.artist_info("Artist").unwrap(), Some(row));
         assert_eq!(lib.artist_info("Nobody").unwrap(), Some(nobody));
         assert_eq!(lib.artist_info("Unknown").unwrap(), None);

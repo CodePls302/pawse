@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use artist_info::{ArtistFacts, Kind, Lookup, Membership};
+use artist_info::{ArtistFacts, Lookup};
 use gpui::{
     App, AppContext, Context, Div, Entity, FontWeight, Hsla, ParentElement, RenderImage,
     SharedString, Styled, Subscription, div, px,
@@ -24,7 +24,6 @@ const THUMB_PX: u32 = 80;
 const PHOTO_SIZE: f32 = 150.;
 const PHOTO_RADIUS: f32 = 6.;
 const TOP_PAD: f32 = 12.;
-const GENRES_SHOWN: usize = 3;
 pub const HEADER_HEIGHT: f32 = 182.;
 
 pub struct Card {
@@ -362,82 +361,14 @@ fn build_card(
     photo: Option<Arc<RenderImage>>,
     strings: &ArtistCardStrings,
 ) -> Option<Card> {
-    let lines: Vec<SharedString> = [
-        origin_line(facts, strings),
-        genres_line(facts),
-        members_line(facts, strings),
-    ]
-    .into_iter()
-    .flatten()
-    .map(SharedString::from)
-    .collect();
+    let lines: Vec<SharedString> = artists::card_lines(facts, strings)
+        .into_iter()
+        .map(SharedString::from)
+        .collect();
     if lines.is_empty() && photo.is_none() {
         return None;
     }
     Some(Card { photo, lines })
-}
-
-fn origin_line(facts: &ArtistFacts, strings: &ArtistCardStrings) -> Option<String> {
-    let mut place: Vec<&str> = Vec::new();
-    for name in [&facts.begin_area, &facts.area].into_iter().flatten() {
-        if !place.contains(&name.as_str()) {
-            place.push(name);
-        }
-    }
-    let parts: Vec<String> = [years(facts, strings), Some(place.join(", "))]
-        .into_iter()
-        .flatten()
-        .filter(|part| !part.is_empty())
-        .collect();
-    (!parts.is_empty()).then(|| parts.join(" · "))
-}
-
-fn years(facts: &ArtistFacts, strings: &ArtistCardStrings) -> Option<String> {
-    match (facts.begin_year, facts.end_year) {
-        (Some(begin), Some(end)) => Some(format!("{begin}–{end}")),
-        (Some(begin), None) if facts.ended => Some(begin.to_string()),
-        (Some(begin), None) => Some(match facts.kind {
-            Kind::Person => strings.born(begin),
-            Kind::Group | Kind::Other => strings.since(begin),
-        }),
-        (None, Some(end)) => Some(format!("–{end}")),
-        (None, None) => None,
-    }
-}
-
-fn genres_line(facts: &ArtistFacts) -> Option<String> {
-    let genres: Vec<&str> = facts
-        .genres
-        .iter()
-        .take(GENRES_SHOWN)
-        .map(String::as_str)
-        .collect();
-    (!genres.is_empty()).then(|| genres.join(", "))
-}
-
-fn members_line(facts: &ArtistFacts, strings: &ArtistCardStrings) -> Option<String> {
-    if !facts.members.is_empty() {
-        let current: Vec<&Membership> = facts.members.iter().filter(|m| m.current).collect();
-        let shown = if current.is_empty() {
-            facts.members.iter().collect()
-        } else {
-            current
-        };
-        return Some(strings.members(&names(&shown)));
-    }
-    if !facts.member_of.is_empty() {
-        let mut bands: Vec<&Membership> = facts.member_of.iter().collect();
-        bands.sort_by_key(|m| !m.current);
-        return Some(strings.member_of(&names(&bands)));
-    }
-    None
-}
-
-fn names(list: &[&Membership]) -> String {
-    list.iter()
-        .map(|m| m.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 pub fn card_header(
@@ -491,95 +422,10 @@ pub fn card_header(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rstest::rstest;
-    use ui_resources::i18n::Lang;
-
-    fn strings() -> &'static ArtistCardStrings {
-        artist_card_strings_for(Lang::En)
-    }
-
-    fn member(name: &str, current: bool) -> Membership {
-        Membership {
-            name: name.into(),
-            current,
-        }
-    }
-
-    fn facts(kind: Kind, begin: Option<i32>, end: Option<i32>, ended: bool) -> ArtistFacts {
-        ArtistFacts {
-            kind,
-            begin_year: begin,
-            end_year: end,
-            ended,
-            ..ArtistFacts::default()
-        }
-    }
-
-    #[rstest]
-    #[case::active_group(facts(Kind::Group, Some(1994), None, false), Some("since 1994"))]
-    #[case::living_person(facts(Kind::Person, Some(1972), None, false), Some("born 1972"))]
-    #[case::split_group(facts(Kind::Group, Some(1964), Some(2014), true), Some("1964–2014"))]
-    #[case::ended_without_end(facts(Kind::Group, Some(1993), None, true), Some("1993"))]
-    #[case::only_end(facts(Kind::Other, None, Some(2001), true), Some("–2001"))]
-    #[case::unknown(facts(Kind::Group, None, None, false), None)]
-    fn years_line(#[case] facts: ArtistFacts, #[case] expected: Option<&str>) {
-        assert_eq!(years(&facts, strings()).as_deref(), expected);
-    }
-
-    #[test]
-    fn origin_joins_years_and_places_once() {
-        let mut rammstein = facts(Kind::Group, Some(1994), None, false);
-        rammstein.begin_area = Some("Berlin".into());
-        rammstein.area = Some("Germany".into());
-        assert_eq!(
-            origin_line(&rammstein, strings()).as_deref(),
-            Some("since 1994 · Berlin, Germany")
-        );
-        let mut same = facts(Kind::Group, None, None, false);
-        same.begin_area = Some("Iceland".into());
-        same.area = Some("Iceland".into());
-        assert_eq!(origin_line(&same, strings()).as_deref(), Some("Iceland"));
-        assert_eq!(
-            origin_line(&facts(Kind::Group, None, None, false), strings()),
-            None
-        );
-    }
-
-    #[test]
-    fn members_prefer_the_current_lineup() {
-        let mut band = facts(Kind::Group, None, None, false);
-        band.members = vec![member("Gone", false), member("Here", true)];
-        assert_eq!(
-            members_line(&band, strings()).as_deref(),
-            Some("Members: Here")
-        );
-        band.members = vec![member("A", false), member("B", false)];
-        assert_eq!(
-            members_line(&band, strings()).as_deref(),
-            Some("Members: A, B")
-        );
-    }
-
-    #[test]
-    fn a_person_lists_current_bands_first() {
-        let mut person = facts(Kind::Person, None, None, false);
-        person.member_of = vec![member("D12", false), member("Bad Meets Evil", true)];
-        assert_eq!(
-            members_line(&person, strings()).as_deref(),
-            Some("Member of: Bad Meets Evil, D12")
-        );
-    }
-
-    #[test]
-    fn genres_show_the_top_three() {
-        let mut band = facts(Kind::Group, None, None, false);
-        band.genres = vec!["a".into(), "b".into(), "c".into(), "d".into()];
-        assert_eq!(genres_line(&band).as_deref(), Some("a, b, c"));
-    }
 
     #[test]
     fn nothing_to_show_is_no_card() {
-        let bare = facts(Kind::Group, None, None, false);
-        assert!(build_card(&bare, None, strings()).is_none());
+        let strings = artist_card_strings_for(ui_resources::i18n::Lang::En);
+        assert!(build_card(&ArtistFacts::default(), None, strings).is_none());
     }
 }

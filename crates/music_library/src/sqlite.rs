@@ -2243,6 +2243,16 @@ impl LibraryRepository for SqliteLibrary {
         })
     }
 
+    fn artists_with_photo(&self) -> Result<HashSet<i64>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare_cached(
+            "SELECT a.id FROM artists a JOIN artist_info i ON i.name = a.name \
+             WHERE i.photo IS NOT NULL",
+        )?;
+        let ids = stmt.query_map([], |row| row.get(0))?;
+        Ok(ids.collect::<std::result::Result<_, _>>()?)
+    }
+
     fn artist_info(&self, name: &str) -> Result<Option<ArtistInfoRow>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare_cached(

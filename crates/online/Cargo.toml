@@ -17,6 +17,7 @@ audio_decoder = { path = "../audio_decoder" }
 autoeq = { path = "../autoeq" }
 dlna = { path = "../dlna" }
 equalizer = { path = "../equalizer" }
+i18n = { path = "../i18n" }
 jellyfin = { path = "../jellyfin" }
 lyrics = { path = "../lyrics" }
 media_stream = { path = "../media_stream" }
