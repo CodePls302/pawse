@@ -15,13 +15,13 @@ Not here: protocols, the media server, discovery threads and ports
 
 - `mod.rs` — `Player`, `CastState`, `connect` / `disconnect`, `start_discovery` /
   `set_enabled`, event forwarding, the hand-over (`switch`), the volume modes.
-- `media.rs` — a library `Track` → `cast::Media` for renderers: which file or server
+- `online::cast_media` (shared with the Android app) — a library `Track` → `cast::Media` for renderers: which file or server
   stream, the cue offset and length, title / artist / album, the large cover. A server
   track is a `cast::Source::Stream` opener (`stream_source`) that holds the first stream
   for the `Source`'s life, so the shared download is not cancelled between the probe and
   the device's first request; later calls open more readers on the same download.
 
-Tests cover `Progress::follow` and the `media.rs` helpers only.
+Tests here cover `Progress::follow` only; `cast_media` has its own.
 
 ## Targets
 

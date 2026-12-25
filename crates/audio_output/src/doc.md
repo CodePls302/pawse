@@ -13,11 +13,9 @@ picker and settings (`pawse/src/doc.md`), the per-platform exclusive paths
 ## Files
 
 - `output.rs` — `Output`, `EngineOutput` (with `set_equalized` and `set_normalized`, no-ops
-  by default),
-  `FadeEvent`, `OutputEvent`,
+  by default), `OutputEvent`,
   `native_mode_available`, `pipewire_alsa_missing`.
-- `cpal_stream.rs` — `AudioOutput` trait, `CpalOutputStream` (shared mode), `FadeState` /
-  `apply_fade_gain`, the volume curve.
+- `cpal_stream.rs` — `AudioOutput` trait, `CpalOutputStream` (shared mode).
 - `device.rs` — `DeviceManager`: selection by UID, enumeration, the Linux PipeWire sink list
   (`pactl`) and the `PIPEWIRE_NODE` pin.
 - `default_watch.rs` — flag set when the system default output changes.
@@ -25,9 +23,10 @@ picker and settings (`pawse/src/doc.md`), the per-platform exclusive paths
   `with_tap` feeds every `pop_slice` to a `SignalTap`. `write_samples_blocking` converts
   into one reused producer-side scratch (F32 goes in as is): a write into a full buffer
   is partial, so the engine writes the rest of a batch several times.
-- `tap.rs` — `SignalTap`, the lock-free mono copy of what the device plays, for the
-  spectrum.
-- `bit_perfect.rs` — `BitPerfectStatus` / `BitPerfectIssue`, `UNITY_VOLUME_TOLERANCE`.
+- In the crate `audio_sink`, which needs no sound card and is what `cast` and the Android app
+  take: `SignalTap`, the lock-free mono copy of what the device plays, for the spectrum;
+  `FadeEvent`, `FadeState` / `apply_fade_gain`, the volume curve; `BitPerfectStatus` /
+  `BitPerfectIssue`, `UNITY_VOLUME_TOLERANCE`.
 - `thread_priority.rs` — `RenderThreadPriority`, `boost_decoder_thread`.
 - `exclusive/` — `ExclusiveOutput` over a platform `Backend`; `render.rs` is the one render
   function all three backends share; `unsupported.rs` is the stub for other targets.

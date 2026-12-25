@@ -14,8 +14,9 @@ toast strings (`i18n/src/doc.md`, read at toast time — this crate's only use o
 - `lib.rs` — public API (`init`, `check_now`, `set_enabled`, `apply_and_restart`, `handle`,
   `is_supported`, the `CheckForUpdates` action, `ToastWindow`), `AutoUpdater` with its
   `Status` and poll loop (`POLL_INTERVAL`, 6 h), the toasts.
-- `github.rs` — `fetch_latest`: `releases/latest`, per-OS asset choice, the asset's `digest`.
-- `version.rs` — tag parsing (leading `v` stripped), `is_newer` (strictly greater).
+- `github.rs` — `fetch_latest`: the repository, and per-OS asset choice.
+- The crate `release_feed`, shared with the Android app, asks GitHub, parses tags, downloads and
+  compares digests.
 - `install/` — per-platform download and apply (`install/doc.md`).
 - `disabled/` — stand-ins when `self-update` is off (`disabled/doc.md`).
 
@@ -79,7 +80,7 @@ What the code and `release.yml` both rely on.
   declarations in `lib.rs`, the outer split in `is_supported()`, the gate on `managed_by_am`.
   Check all three when changing one.
 - `release.yml` scans every built binary for the `pawse-updater` user agent: required in
-  installer builds, forbidden in the portable one. Keep that string in the crate. The scan is
+  installer builds, forbidden in the portable one. Keep that string (it is in `release_feed`). The scan is
   `LC_ALL=C tr -c '[:print:]' '\n' | grep -c`, not `findstr` (exits 2 on the long lines of a
   binary, which a found-or-not guard reads as a pass) and not `grep -a` (once missed a string
   the build contained). `ci.yml` also compiles the portable configuration (`disabled/doc.md`).

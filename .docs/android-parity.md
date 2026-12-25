@@ -8,14 +8,14 @@ testing went is in the pull request that set it.
 | Status | Meaning |
 |---|---|
 | done | Works |
-| stage 1 | Everything that works on the phone without a network |
-| stage 2 | Needs the network: servers, streaming, web lyrics and pictures, scrobbling |
-| stage 3 | Casting, web remote, on-device models, MIDI, 3D covers, USB output, updater |
+| untested | Built, but not seen working: an emulator lacks the hardware for it |
 | n/a | Not possible or not meaningful on Android, with the reason |
 
 `python3 scripts/android-parity.py` prints the counts and checks the format.
 
 ![Pawse on Android online: servers, an album from one, playing it, its lyrics, scrobbling](screenshots/android-online.jpg)
+
+![Pawse on Android, the rest: where to play, a 3D cover, recommendations, chords and notes, the web remote, updates](screenshots/android-extras.jpg)
 
 ## Library
 
@@ -101,13 +101,13 @@ testing went is in the pull request that set it.
 | Automatic sleep timer at night | done | |
 | Volume control | done | The phone's volume keys and slider |
 | Media keys, lock screen, headset, notification | done | Media session |
-| Sound-based radio, queue mixes, autoplay | stage 3 | |
-| Similar tracks, how familiar they are | stage 3 | |
-| Genres detected from the sound | stage 3 | |
-| AirPlay, Chromecast and DLNA renderers | stage 3 | |
-| Bit-perfect, exclusive output | stage 3 | USB DACs, through Android 14's bit-perfect mixer or a USB driver of our own |
-| Bit-perfect indicator and its explanation | stage 3 | |
-| Output device picker | stage 3 | Android's own output switcher is in the media notification; choosing a USB DAC comes with bit-perfect output |
+| Sound-based radio, queue mixes, autoplay | done | Off until turned on under Settings → Recommendations, which fetches a 33 MB model after asking. The library is analysed on the phone while it charges, or when started by hand. 64-bit phones with Vulkan only |
+| Similar tracks, how familiar they are | done | As above |
+| Genres detected from the sound | done | As above |
+| AirPlay, Chromecast and DLNA renderers | done | Under the output button of the player; the music can move between devices and the phone while it plays, also with the screen off. AirPlay 1 seen with a real software receiver (shairport-sync), AirPlay 2, Chromecast and DLNA with small ones of our own, none with a bought device |
+| Bit-perfect, exclusive output | untested | For USB DACs, through Android 14's bit-perfect mixer attributes; off until turned on under Settings → Playback. Needs a phone and a DAC that offer them. Integer output was seen on the emulator's speaker, the way past the mixer was not |
+| Bit-perfect indicator and its explanation | done | Shown while bit-perfect output is on. Seen saying why it is not available; the good case needs a DAC |
+| Output device picker | untested | In the same sheet as the network devices, once the phone has more than one output, which the emulator does not. Android's own switcher is in the media notification |
 
 ## Equalizer
 
@@ -155,7 +155,7 @@ testing went is in the pull request that set it.
 | Frequency readout in the measuring styles | done | By touch instead of the pointer |
 | Spectrum backdrop, its blur and intensity | done | |
 | Reduced motion | done | Follows Android's *Remove animations* |
-| 3D cover art: jewel case, vinyl, floppy, cube, cassette | stage 3 | |
+| 3D cover art: jewel case, vinyl, floppy, cube, cassette | done | Off until turned on under Settings → Now playing. Turns with the finger, moves with the beat, and draws only while it is visible and moves |
 
 ## Tools
 
@@ -166,8 +166,8 @@ testing went is in the pull request that set it.
 | Listening history | done | |
 | Covers: save an album's cover next to its files | done | With *Read all files* |
 | Covers: search the web for missing ones | done | Saving needs *Read all files* |
-| Chords and notes of a track, MIDI export | stage 3 | |
-| Transcription of every instrument (YourMT3+) | stage 3 | |
+| Chords and notes of a track, MIDI export | done | Tools → Chords & MIDI, or the menu of a track |
+| Transcription of every instrument (YourMT3+) | done | Fetches a 181 MB model after asking. Needs a 64-bit phone with 800 MB of free memory, and says so where that is missing |
 
 ## Services and system
 
@@ -178,8 +178,8 @@ testing went is in the pull request that set it.
 | Local CSV scrobble log | done | Kept in the app, exported through the save dialog |
 | Rewrite rules and presets | done | |
 | Loved tracks: send and import | done | Real with Navidrome and Jellyfin, against mocks for Last.fm and the others |
-| Web remote | stage 3 | |
-| Automatic updates | stage 3 | The APK is checked and handed to Android's installer |
+| Web remote | done | Off until turned on. Only reachable from Wi-Fi or a cable, not from the mobile network, and without a password, as on the desktop. Seen with an HTTP client, not in a browser |
+| Automatic updates | done | Looks at the releases of this repository when the app is opened. Fetches one when asked to, checks digest, package, signature and version, and hands it to Android's installer. Seen against a mock of GitHub, as there is no release yet |
 | Keyboard shortcuts | done | For tablets, Chromebooks and TV boxes. Listed under Settings → Help |
 | Onboarding: theme, language, music | done | One page |
 | Settings that survive an update | done | |

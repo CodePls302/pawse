@@ -9,22 +9,15 @@ Not here: when to check, which asset, toasts (`../doc.md`); the feature-off stan
 ## Files
 
 - `mod.rs` — `Staged` (carries the installer path on Windows only), dispatch by OS,
-  `finalize_on_quit` (runs the installer on Windows, no-op elsewhere), the shared blocking
-  `download_file`.
+  `finalize_on_quit` (runs the installer on Windows, no-op elsewhere), `download_file` over
+  `release_feed::Download`.
 - `macos.rs`, `windows.rs`, `linux.rs` — one backend each.
 
 ## Download
 
-- `download_file` retries and resumes with `Range`; any reply but `206` restarts from zero.
-  The partial file is removed only once every attempt is spent.
-- The body is stream-hashed (SHA-256) and compared with the asset's `digest`. A mismatch
-  re-downloads from scratch (also how a bad resume heals). Enforced only when the API gave a
-  `sha256:` digest, otherwise it warns and proceeds. It covers bytes altered in transit or on
-  the CDN; it is not a substitute for signing.
-- ureq's timeouts are not independent: `RecvBody` is checked against `RecvResponse` too, so
-  `recv_response` (15 min) caps the whole transfer and `recv_body` (60 s) is the stall
-  detector, re-armed on every read. Do not shorten `recv_response` as if it were a headers
-  timeout: it fails slow downloads of a healthy file.
+`crates/release_feed/src/doc.md`. The digest is enforced only when the API gave a `sha256:`
+one, otherwise it warns and proceeds. It covers bytes altered in transit or on the CDN; it is
+not a substitute for signing.
 
 ## macOS
 

@@ -5,7 +5,8 @@ Folder modules (`library_views`, `track_list`, `cast`,
 `similar_tracks`, `tools`, `sleep_timer`, `cover_skin`, `main_view`, `spectrum_view`,
 `lyrics_blur`, `mini_player`, `normalization`) have their own
 `doc.md`; the library crates have theirs. What the Android app does as well is in `app_core`,
-`look` and `online`; where this file describes the rules of such code, it names the crate.
+`look`, `online`, `library_access`, `similar_tracks`, `cover_art_3d`, `chord_notes` and
+`release_feed`; where this file describes the rules of such code, it names the crate.
 
 ## Files
 
@@ -65,7 +66,7 @@ Playback and now playing:
   narrow footer, mini player with `fit_window`: deferred, kept inside the window) / footer
   volume.
 - `audio_settings.rs` — header output controls; `bit_perfect_info.rs` — their tooltip and
-  dialog. `pipewire_alsa_gate.rs` — Linux window shown instead of the app.
+  dialog, in the words of `app_core::bit_perfect`. `pipewire_alsa_gate.rs` — Linux window shown instead of the app.
 
 Library and sources:
 - `library_service.rs` — `LibraryService`, the app's door to `LibraryRepository`: scans,
@@ -937,7 +938,7 @@ nothing changes until the user picks a length.
   has the check and the trigger shows its icon with "Playing on …" (`casting_to`, rebuilt
   on `CastState` change, not in `render`). What happens once chosen: `cast/doc.md`.
 - `bit_perfect_info`: tooltip (cached per status) and dialog come from
-  `BitPerfectStatus::issues`; `NoSource` alone means "nothing is playing yet", not a
+  `BitPerfectStatus::issues` by way of `app_core::bit_perfect`; `NoSource` alone means "nothing is playing yet", not a
   problem.
 
 ## Linux startup gate (`pipewire_alsa_gate.rs`, `main.rs`)
@@ -1287,7 +1288,7 @@ keeps the Artists tab's bounded photo stores.
 - Right after a move `AlbumExport::is_done` hides the album header's cache and move
   buttons until the next `CatalogChanged`. Cancel ends quietly, without an error toast.
 
-## Web remote reader and lyrics access (`library_service.rs`, `online::lyrics_fetch`)
+## Web remote reader and lyrics access (`library_access`, `online::lyrics_fetch`)
 
 - `LibraryAccess` implements `pawse_remote::LibraryReader`; the server calls it on
   `net_runtime`'s blocking pool, several requests at once. Albums and artists sort with

@@ -54,6 +54,7 @@ libraries, `crates/pawse_android` is the native half, described in
 Requirements, next to Rust and CMake:
 
 - **JDK 17 or newer**
+- **Node.js 20+**, for the web remote
 - **Android SDK** with platform 36 and NDK `30.0.16248370`, found through `ANDROID_HOME` or
   `sdk.dir` in `android/local.properties`:
 
@@ -70,6 +71,7 @@ Requirements, next to Rust and CMake:
 ## Build
 
 ```sh
+cd web && npm ci && npm run build && cd ..   # the page of the web remote, missing in the app otherwise
 cd android
 ./gradlew assembleRelease -Pabi=arm64-v8a   # one APK; without -Pabi all three
 adb install -r app/build/outputs/apk/release/app-arm64-v8a-release.apk
@@ -105,6 +107,23 @@ export PAWSE_ANDROID_KEY_PASSWORD=...        # only if it differs from the keyst
 The test build workflow does the same with repository secrets of those names, where
 `PAWSE_ANDROID_KEYSTORE_BASE64` holds the file as `base64 < pawse.keystore`. Without them, as
 in a fork, it falls back to a debug key made for that run, and no build updates another.
+
+## Releases and updates
+
+`release.yml` builds the APKs next to the desktop's packages and names them
+`pawse_<version>_<abi>.apk`, which is how the app's updater finds them. The updater looks only at
+the releases of `CodePls302/pawse`, and takes an APK only with the SHA-256 digest GitHub publishes for it,
+the app's own package name and signature, and a higher version code.
+
+- The version code of release 1.2.3 is 1010203. Only the workflow passes `-Prelease`, which adds
+  the million; every other build has the code of the version in `Cargo.toml` (10000) and is called
+  `…-test`. So any release installs over any test build, whatever its number, and a test build
+  over a release only after uninstalling that. Minor and patch numbers go up to 99.
+- A release has to be signed with the key of the test builds, from the secrets above, or nobody
+  who has one can update. Without the secret the workflow refuses to release.
+- To try the updater, build with `PAWSE_UPDATE_TEST_SERVER=http://127.0.0.1:<port>`, and let
+  that address answer like `api.github.com` and `github.com`, through `adb reverse`. It is
+  compiled in; an app built without it cannot be pointed anywhere else.
 
 ## Last.fm
 
