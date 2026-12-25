@@ -1,3 +1,4 @@
+pub(crate) use app_core::playlist_look::style_label;
 use gpui::{
     App, AppContext, Axis, Context, Entity, ParentElement, SharedString, Styled, Subscription, div,
     px,
@@ -68,24 +69,6 @@ pub(crate) const SMOOTHINGS: [SpectrumSmoothing; 4] = [
     SpectrumSmoothing::Sixth,
     SpectrumSmoothing::Twelfth,
 ];
-
-pub(crate) fn style_label(style: SpectrumStyle) -> SharedString {
-    let s = spectrum_strings();
-    match style {
-        SpectrumStyle::Cover => s.style_cover.clone(),
-        SpectrumStyle::Silhouette => s.style_silhouette.clone(),
-        SpectrumStyle::Zones => s.style_zones.clone(),
-        SpectrumStyle::Analyzer => s.style_analyzer.clone(),
-        // brand-inspired looks: names are the same in every language
-        SpectrumStyle::Monstercat => SharedString::new_static("Monstercat"),
-        SpectrumStyle::SoundCloud => SharedString::new_static("SoundCloud"),
-        SpectrumStyle::Gutter => SharedString::new_static("Dubstep Gutter"),
-        SpectrumStyle::Braindance => SharedString::new_static("Braindance"),
-        SpectrumStyle::Wavetrain3D => SharedString::new_static("3D Wavetrain"),
-        SpectrumStyle::WavetrainRibbon3D => SharedString::new_static("3D Ribbon"),
-        SpectrumStyle::WavetrainMesh3D => SharedString::new_static("3D Mesh"),
-    }
-}
 
 fn tilt_label(tilt: SpectrumTilt) -> SharedString {
     match tilt {

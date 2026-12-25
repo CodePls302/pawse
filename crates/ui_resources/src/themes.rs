@@ -3,55 +3,13 @@ use std::path::PathBuf;
 use gpui::App;
 use gpui_component::theme::ThemeRegistry;
 
-const BUNDLED_THEMES: &[(&str, &str)] = &[
-    ("adventure.json", include_str!("../themes/adventure.json")),
-    ("alduin.json", include_str!("../themes/alduin.json")),
-    ("asciinema.json", include_str!("../themes/asciinema.json")),
-    ("ayu.json", include_str!("../themes/ayu.json")),
-    ("catppuccin.json", include_str!("../themes/catppuccin.json")),
-    (
-        "cyberpunk2077.json",
-        include_str!("../themes/cyberpunk2077.json"),
-    ),
-    ("everforest.json", include_str!("../themes/everforest.json")),
-    ("fahrenheit.json", include_str!("../themes/fahrenheit.json")),
-    ("flexoki.json", include_str!("../themes/flexoki.json")),
-    ("gruvbox.json", include_str!("../themes/gruvbox.json")),
-    ("harper.json", include_str!("../themes/harper.json")),
-    ("hybrid.json", include_str!("../themes/hybrid.json")),
-    ("jellybeans.json", include_str!("../themes/jellybeans.json")),
-    ("kibble.json", include_str!("../themes/kibble.json")),
-    (
-        "macos-classic.json",
-        include_str!("../themes/macos-classic.json"),
-    ),
-    ("matrix.json", include_str!("../themes/matrix.json")),
-    (
-        "mellifluous.json",
-        include_str!("../themes/mellifluous.json"),
-    ),
-    ("molokai.json", include_str!("../themes/molokai.json")),
-    (
-        "monochrome-noir.json",
-        include_str!("../themes/monochrome-noir.json"),
-    ),
-    ("solarized.json", include_str!("../themes/solarized.json")),
-    ("spaceduck.json", include_str!("../themes/spaceduck.json")),
-    ("tokyonight.json", include_str!("../themes/tokyonight.json")),
-    ("twilight.json", include_str!("../themes/twilight.json")),
-    (
-        "vintage-paper.json",
-        include_str!("../themes/vintage-paper.json"),
-    ),
-];
-
 fn stage_bundled_themes() -> anyhow::Result<PathBuf> {
     let dir = dirs::data_dir()
         .ok_or_else(|| anyhow::anyhow!("data dir unavailable"))?
         .join("pawse")
         .join("themes");
     std::fs::create_dir_all(&dir)?;
-    for (name, body) in BUNDLED_THEMES {
+    for (name, body) in look::themes::BUNDLED {
         let path = dir.join(name);
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, body)?;

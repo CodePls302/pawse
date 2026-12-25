@@ -24,9 +24,9 @@ use gpui_component::{
 use nucleo_matcher::{Config, Matcher};
 use ui_resources::i18n::equalizer_strings;
 
-use crate::fuzzy::fuzzy_sorted;
 use crate::localization::tr;
 use crate::theme_colors::Colors;
+use app_core::fuzzy::fuzzy_sorted;
 
 use super::{EqualizerView, graph};
 

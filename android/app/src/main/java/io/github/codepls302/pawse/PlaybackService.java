@@ -1,5 +1,7 @@
 package io.github.codepls302.pawse;
 
+import static io.github.codepls302.pawse.Words.tr;
+
 import android.annotation.SuppressLint;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -36,7 +38,7 @@ public final class PlaybackService extends Service {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable quit = this::stopSelf;
     private final Runnable watcher = this::update;
-    private final long[] state = new long[8];
+    private final long[] state = new long[Player.STATE];
     private Player player;
     private MediaSession session;
     private Row shown;
@@ -51,7 +53,7 @@ public final class PlaybackService extends Service {
     public void onCreate() {
         player = Player.get(this);
         NotificationChannel channel =
-                new NotificationChannel(CHANNEL, "Playback", NotificationManager.IMPORTANCE_LOW);
+                new NotificationChannel(CHANNEL, tr("android.playback"), NotificationManager.IMPORTANCE_LOW);
         channel.setShowBadge(false);
         getSystemService(NotificationManager.class).createNotificationChannel(channel);
 
@@ -137,12 +139,12 @@ public final class PlaybackService extends Service {
         player.now(state);
         Row row = player.current();
         if (row != shown) {
-            boolean sameCover = shown != null && row != null && shown.cover == row.cover;
+            boolean sameCover = shown != null && row != null && shown.cover() == row.cover();
             shown = row;
             if (!sameCover) {
-                cover = row == null || row.cover == 0 ? null : Covers.cached(row.cover, 1);
-                if (cover == null && row != null && row.cover != 0) {
-                    Covers.load(row.cover, 1, () -> shown == row, bitmap -> {
+                cover = row == null || row.cover() == 0 ? null : Covers.cached(row.cover(), 1);
+                if (cover == null && row != null && row.cover() != 0) {
+                    Covers.load(row.cover(), 1, () -> shown == row, bitmap -> {
                         cover = bitmap;
                         describe();
                         getSystemService(NotificationManager.class)
@@ -203,11 +205,11 @@ public final class PlaybackService extends Service {
                 .setCategory(Notification.CATEGORY_TRANSPORT)
                 .setShowWhen(false)
                 .setOngoing(playing)
-                .addAction(action(R.drawable.previous, "Previous", PREVIOUS))
+                .addAction(action(R.drawable.previous, tr("previous"), PREVIOUS))
                 .addAction(playing
-                        ? action(R.drawable.pause, "Pause", TOGGLE)
-                        : action(R.drawable.play, "Play", TOGGLE))
-                .addAction(action(R.drawable.next, "Next", NEXT))
+                        ? action(R.drawable.pause, tr("pause"), TOGGLE)
+                        : action(R.drawable.play, tr("play"), TOGGLE))
+                .addAction(action(R.drawable.next, tr("next"), NEXT))
                 .setStyle(new Notification.MediaStyle()
                         .setMediaSession(session.getSessionToken())
                         .setShowActionsInCompactView(0, 1, 2))

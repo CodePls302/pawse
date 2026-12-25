@@ -1,54 +1,10 @@
 use gpui::Hsla;
 use gpui_component::theme::ThemeColor;
 
-use super::color::{Oklch, to_hsla, to_oklch};
+pub use look::scheme::{LIGHT_COVER, MIN_TINT_STRENGTH, Tint};
+use look::scheme::{Relight, Tinter, mixed};
 
-pub const LIGHT_COVER: f32 = 0.62;
-pub const MIN_TINT_STRENGTH: f32 = 0.15;
-const NEUTRAL_CHROMA: f32 = 0.02;
-const DARK_BACKGROUND: (f32, f32) = (0.12, 0.27);
-const LIGHT_BACKGROUND: (f32, f32) = (0.93, 0.99);
-const MIN_SPAN: f32 = 0.5;
-const MIN_BASE_SPAN: f32 = 0.05;
-const FOREGROUND_LIMIT: (f32, f32) = (0.08, 0.97);
-const LIGHTNESS_LIMIT: (f32, f32) = (0.02, 0.995);
-const SURFACE_CHROMA_DARK: f32 = 0.022;
-const SURFACE_CHROMA_LIGHT: f32 = 0.012;
-const TEXT_CHROMA_DARK: f32 = 0.032;
-const TEXT_CHROMA_LIGHT: f32 = 0.022;
-const RATIO_LIMIT: (f32, f32) = (0.6, 1.8);
-const FLAT_CHROMA: f32 = 0.004;
-const CHROMA_DIP: f32 = 0.5;
-const ACCENT_DARK: (f32, f32) = (0.78, 0.13);
-const ACCENT_LIGHT: (f32, f32) = (0.52, 0.15);
-const ACCENT_LIMIT: (f32, f32) = (0.25, 0.92);
-const MAX_ACCENT_CHROMA: f32 = 0.2;
-const ON_ACCENT_SPLIT: f32 = 0.55;
-const ON_ACCENT_DARK: f32 = 0.22;
-const ON_ACCENT_LIGHT: f32 = 0.98;
-const ON_ACCENT_CHROMA: f32 = 0.02;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Tint {
-    pub hue: f32,
-    pub strength: f32,
-}
-
-impl Tint {
-    pub fn none() -> Self {
-        Self {
-            hue: 0.,
-            strength: 0.,
-        }
-    }
-
-    pub fn faded(self) -> Self {
-        Self {
-            hue: self.hue,
-            strength: 0.,
-        }
-    }
-}
+use super::color::{ours, theirs};
 
 fn as_color(value: &serde_json::Value) -> Option<Hsla> {
     let hex = serde_json::Value::from(value.as_str()?);
@@ -73,23 +29,6 @@ fn map_colors(colors: &ThemeColor, transform: impl Fn(Hsla) -> Hsla) -> ThemeCol
     serde_json::from_value(serde_json::Value::Object(mapped)).unwrap_or(*colors)
 }
 
-fn mixed(from: Hsla, to: Hsla, t: f32) -> Hsla {
-    let (start, end) = (to_oklch(from), to_oklch(to));
-    let (start_radians, end_radians) = (start.h.to_radians(), end.h.to_radians());
-    let (start_a, start_b) = (start.c * start_radians.cos(), start.c * start_radians.sin());
-    let (end_a, end_b) = (end.c * end_radians.cos(), end.c * end_radians.sin());
-    let a = start_a + (end_a - start_a) * t;
-    let b = start_b + (end_b - start_b) * t;
-    to_hsla(
-        Oklch {
-            l: start.l + (end.l - start.l) * t,
-            c: (a * a + b * b).sqrt(),
-            h: b.atan2(a).to_degrees().rem_euclid(360.),
-        },
-        from.a + (to.a - from.a) * t,
-    )
-}
-
 pub fn mix(from: &ThemeColor, to: &ThemeColor, t: f32) -> ThemeColor {
     let (Ok(serde_json::Value::Object(source)), Ok(serde_json::Value::Object(target))) =
         (serde_json::to_value(from), serde_json::to_value(to))
@@ -101,7 +40,7 @@ pub fn mix(from: &ThemeColor, to: &ThemeColor, t: f32) -> ThemeColor {
         .map(|(key, value)| {
             let color = as_color(&value)
                 .zip(target.get(&key).and_then(as_color))
-                .map(|(from, to)| mixed(from, to, t))
+                .map(|(from, to)| theirs(mixed(ours(from), ours(to), t)))
                 .and_then(|color| serde_json::to_value(color).ok());
             match color {
                 Some(color) => (key, color),
@@ -113,150 +52,46 @@ pub fn mix(from: &ThemeColor, to: &ThemeColor, t: f32) -> ThemeColor {
 }
 
 pub fn anchors(base: &ThemeColor, cover_l: f32) -> (f32, f32) {
-    let background = to_oklch(base.background).l;
-    let foreground = to_oklch(base.foreground).l;
-    let span = (foreground - background).abs().max(MIN_SPAN);
-    if cover_l < LIGHT_COVER {
-        let t = (cover_l / LIGHT_COVER).clamp(0., 1.);
-        let bg = DARK_BACKGROUND.0 + (DARK_BACKGROUND.1 - DARK_BACKGROUND.0) * t;
-        (bg, (bg + span).min(FOREGROUND_LIMIT.1))
-    } else {
-        let t = ((cover_l - LIGHT_COVER) / (1. - LIGHT_COVER)).clamp(0., 1.);
-        let bg = LIGHT_BACKGROUND.0 + (LIGHT_BACKGROUND.1 - LIGHT_BACKGROUND.0) * t;
-        (bg, (bg - span).max(FOREGROUND_LIMIT.0))
-    }
+    look::scheme::anchors(ours(base.background), ours(base.foreground), cover_l)
 }
 
-pub fn relit(base: &ThemeColor, (bg, fg): (f32, f32)) -> ThemeColor {
-    let from_bg = to_oklch(base.background).l;
-    let span = to_oklch(base.foreground).l - from_bg;
-    if span.abs() < MIN_BASE_SPAN {
+pub fn relit(base: &ThemeColor, to: (f32, f32)) -> ThemeColor {
+    let Some(relight) = Relight::new(ours(base.background), ours(base.foreground), to) else {
         return *base;
-    }
-    map_colors(base, |color| {
-        let source = to_oklch(color);
-        let t = (source.l - from_bg) / span;
-        to_hsla(
-            Oklch {
-                l: (bg + (fg - bg) * t).clamp(LIGHTNESS_LIMIT.0, LIGHTNESS_LIMIT.1),
-                c: source.c,
-                h: source.h,
-            },
-            color.a,
-        )
-    })
-}
-
-fn accent_tint(color: Hsla, hue: f32, anchor: Oklch, target: (f32, f32)) -> Hsla {
-    let base = to_oklch(color);
-    if base.c < NEUTRAL_CHROMA {
-        return color;
-    }
-    let chroma = if anchor.c > NEUTRAL_CHROMA {
-        target.1 * (base.c / anchor.c)
-    } else {
-        target.1
     };
-    to_hsla(
-        Oklch {
-            l: (target.0 + base.l - anchor.l).clamp(ACCENT_LIMIT.0, ACCENT_LIMIT.1),
-            c: chroma.min(MAX_ACCENT_CHROMA),
-            h: hue,
-        },
-        color.a,
-    )
-}
-
-fn on_accent(color: Hsla, hue: f32, accent_l: f32) -> Hsla {
-    to_hsla(
-        Oklch {
-            l: if accent_l > ON_ACCENT_SPLIT {
-                ON_ACCENT_DARK
-            } else {
-                ON_ACCENT_LIGHT
-            },
-            c: ON_ACCENT_CHROMA,
-            h: hue,
-        },
-        color.a,
-    )
-}
-
-fn blend(color: Hsla, hue: f32, strength: f32, target: f32, anchor: f32) -> Hsla {
-    let base = to_oklch(color);
-    let goal = if anchor < NEUTRAL_CHROMA {
-        target
-    } else {
-        target * (base.c / anchor).clamp(RATIO_LIMIT.0, RATIO_LIMIT.1)
-    };
-    let mut delta = (hue - base.h).rem_euclid(360.);
-    if delta > 180. {
-        delta -= 360.;
-    }
-    let carried = (base.c / FLAT_CHROMA).clamp(0., 1.);
-    let rotation = strength + (1. - strength) * (1. - carried);
-    let travel = delta.abs() / 180. * carried;
-    let dip = 1. - CHROMA_DIP * travel * (std::f32::consts::PI * strength).sin().max(0.);
-    to_hsla(
-        Oklch {
-            l: base.l,
-            c: (base.c + (goal - base.c) * strength) * dip,
-            h: (base.h + delta * rotation).rem_euclid(360.),
-        },
-        color.a,
-    )
+    map_colors(base, |color| theirs(relight.apply(ours(color))))
 }
 
 pub fn matches(a: &ThemeColor, b: &ThemeColor) -> bool {
     a.background == b.background && a.foreground == b.foreground && a.primary == b.primary
 }
 
-macro_rules! tint_accents {
-    ($colors:expr, $hue:expr, $anchor:expr, $target:expr, $($field:ident),+ $(,)?) => {
-        $($colors.$field = accent_tint($colors.$field, $hue, $anchor, $target);)+
-    };
-}
-
-macro_rules! tint_on_accents {
-    ($colors:expr, $hue:expr, $accent_l:expr, $($field:ident),+ $(,)?) => {
-        $($colors.$field = on_accent($colors.$field, $hue, $accent_l);)+
-    };
-}
-
-macro_rules! tint_blends {
-    ($colors:expr, $hue:expr, $strength:expr, $target:expr, $anchor:expr, $($field:ident),+ $(,)?) => {
-        $($colors.$field = blend($colors.$field, $hue, $strength, $target, $anchor);)+
+macro_rules! tint {
+    ($colors:expr, $turn:expr, $($field:ident),+ $(,)?) => {
+        $($colors.$field = theirs($turn(ours($colors.$field)));)+
     };
 }
 
 pub fn tinted(base: &ThemeColor, tint: Tint) -> ThemeColor {
     let mut colors = *base;
-    if tint.strength <= 0. {
+    let Some(tinter) = Tinter::new(
+        ours(base.background),
+        ours(base.foreground),
+        ours(base.primary),
+        tint,
+    ) else {
         return colors;
-    }
-    let light = to_oklch(base.background).l > LIGHT_COVER;
-    let (surface, text) = if light {
-        (SURFACE_CHROMA_LIGHT, TEXT_CHROMA_LIGHT)
-    } else {
-        (SURFACE_CHROMA_DARK, TEXT_CHROMA_DARK)
     };
-    let surface_anchor = to_oklch(base.background).c;
-    let text_anchor = to_oklch(base.foreground).c;
-    let target = if light { ACCENT_LIGHT } else { ACCENT_DARK };
-    let anchor = to_oklch(base.primary);
-    tint_on_accents!(
+    tint!(
         colors,
-        tint.hue,
-        target.0,
+        |color| tinter.on_accent(color),
         primary_foreground,
         button_primary_foreground,
         sidebar_primary_foreground,
     );
-    tint_accents!(
+    tint!(
         colors,
-        tint.hue,
-        anchor,
-        target,
+        |color| tinter.accent(color),
         primary,
         primary_active,
         primary_hover,
@@ -278,12 +113,9 @@ pub fn tinted(base: &ThemeColor, tint: Tint) -> ThemeColor {
         drag_border,
         sidebar_primary,
     );
-    tint_blends!(
+    tint!(
         colors,
-        tint.hue,
-        tint.strength,
-        surface,
-        surface_anchor,
+        |color| tinter.surface(color),
         background,
         title_bar,
         title_bar_border,
@@ -330,12 +162,9 @@ pub fn tinted(base: &ThemeColor, tint: Tint) -> ThemeColor {
         skeleton,
         drop_target,
     );
-    tint_blends!(
+    tint!(
         colors,
-        tint.hue,
-        tint.strength,
-        text,
-        text_anchor,
+        |color| tinter.text(color),
         foreground,
         muted_foreground,
         accent_foreground,
@@ -358,8 +187,9 @@ pub fn tinted(base: &ThemeColor, tint: Tint) -> ThemeColor {
 #[cfg(test)]
 mod tests {
     use super::super::color::{Oklch, to_hsla, to_oklch};
-    use super::{ACCENT_DARK, MIN_SPAN, Tint, anchors, map_colors, mix, relit, tinted};
+    use super::{Tint, anchors, map_colors, mix, relit, tinted};
     use gpui_component::theme::ThemeColor;
+    use look::scheme::{ACCENT_DARK, MIN_SPAN};
 
     fn dark_theme() -> ThemeColor {
         let mut t = ThemeColor::default();

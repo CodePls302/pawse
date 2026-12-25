@@ -1,8 +1,11 @@
 package io.github.codepls302.pawse;
 
+import static io.github.codepls302.pawse.Words.tr;
+
+import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -10,7 +13,8 @@ import android.content.res.Configuration;
 import android.database.ContentObserver;
 import android.graphics.Bitmap;
 import android.graphics.Insets;
-import android.net.Uri;
+import android.graphics.drawable.ColorDrawable;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -18,9 +22,8 @@ import android.os.Looper;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
-import android.view.ContextThemeWrapper;
 import android.view.Gravity;
-import android.view.Menu;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -28,35 +31,48 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.PopupMenu;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
+import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 
-/** The window: a top bar, the page on top of the stack, and the mini player. */
+/** The window: a top bar with the tabs, the page on top of the stack, and the mini player. */
 public final class MainActivity extends Activity {
-    private static final int[] TAB_ICONS = {
-        R.drawable.albums, R.drawable.artists, R.drawable.notes, R.drawable.playlists,
+    /** What the first page can be: its name in the settings, its label, what turns it off, its list. */
+    private record Tab(String name, String label, String wanted, int kind) {}
+
+    private static final int TOOLS = -1;
+    private static final Tab[] TABS = {
+        new Tab("albums", "tab_albums", null, Native.ALBUMS),
+        new Tab("artists", "tab_artists", null, Native.ARTISTS),
+        new Tab("genres", "tab_genres", "genres_enabled", Native.GENRES),
+        new Tab("tracks", "all_tracks", null, Native.TRACKS),
+        new Tab("liked", "tab_liked", "liked_enabled", Native.LIKED),
+        new Tab("playlists", "tab_playlists", "playlists_enabled", Native.PLAYLISTS),
+        new Tab("tools", "tools.tools", "tools_enabled", TOOLS),
     };
-    private static final int[] TAB_VIEWS = {Native.ALBUMS, Native.ARTISTS, Native.TRACKS, Native.PLAYLISTS};
-    private static final String[] TAB_NAMES = {"Albums", "Artists", "Tracks", "Playlists"};
-    private static final String[] SORTS = {"Title", "Artist", "Album", "Date added"};
     private static final int RESCAN_DELAY_MS = 2000;
 
     /** One at a time, also across a recreated activity. Main thread only. */
     private static boolean scanning;
+    private static boolean scanAgain;
     @SuppressLint("StaticFieldLeak") // Only between onStart and onStop.
     private static MainActivity shown;
 
     Ui ui;
     Player player;
+    Motion motion;
+    Menus menus;
+    private Files files;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<Page> pages = new ArrayList<>();
     private final Runnable playerChanged = this::playerChanged;
@@ -69,27 +85,51 @@ public final class MainActivity extends Activity {
             main.postDelayed(rescan, RESCAN_DELAY_MS);
         }
     };
-    private LinearLayout root, bar, mini;
+    private FrameLayout stage;
+    private Backdrop backdrop;
+    private LinearLayout root, bar, tabs, mini;
+    private HorizontalScrollView tabStrip;
     private FrameLayout content;
     private TextView status, miniTitle, miniArtist;
     private ImageView miniCover, miniPlay;
     private View miniProgress;
+    private WindowInsets insets;
     private Row playing;
-    private Bitmap tint;
-    private final long[] state = new long[8];
-    private boolean visible, asked;
+    private final long[] state = new long[Player.STATE];
+    private boolean visible, asked, bare;
+    private String looked = "", look = "";
     private Object back;
+    private final List<Dialog> dialogs = new ArrayList<>();
 
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         player = Player.get(this);
+        motion = new Motion(player);
+        menus = new Menus(this);
+        files = new Files(this);
+        Theme.start(player.settings.kept.getString("look", null), night());
+        build();
+        home();
+        if (saved == null) opened(getIntent());
+    }
+
+    /** Everything that holds a string or a font, so also after a change of those. */
+    private void build() {
+        Fonts.apply(this, player.settings);
         ui = new Ui(this);
-        Theme.apply(this, player.settings, null);
-        root = Ui.colored(ui.column(), Theme.BACKGROUND);
+        stage = new FrameLayout(this);
+        stage.addView(backdrop = new Backdrop(this));
+        root = ui.column();
         bar = ui.row();
         bar.setPadding(ui.px(6), 0, ui.px(6), 0);
         root.addView(bar, ui.size(Ui.MATCH, ui.px(56)));
+        tabs = ui.row();
+        tabs.setPadding(ui.px(8), 0, ui.px(8), 0);
+        tabStrip = new HorizontalScrollView(this);
+        tabStrip.setHorizontalScrollBarEnabled(false);
+        tabStrip.addView(tabs);
+        root.addView(tabStrip, ui.size(Ui.MATCH, Ui.WRAP));
         content = new FrameLayout(this);
         root.addView(content, new LinearLayout.LayoutParams(Ui.MATCH, 0, 1));
         status = ui.text("", 13, Theme.MUTED, false);
@@ -98,17 +138,29 @@ public final class MainActivity extends Activity {
         status.setVisibility(View.GONE);
         root.addView(status);
         root.addView(mini = miniPlayer());
-        root.setOnApplyWindowInsetsListener((view, insets) -> {
-            pad(insets);
-            return insets;
+        stage.addView(root);
+        stage.setOnApplyWindowInsetsListener((view, now) -> {
+            insets = now;
+            pad();
+            return now;
         });
-        setContentView(root);
-        restyle();
+        setContentView(stage);
+        playing = null;
+        styled();
+    }
+
+    /** Another language or font: only new views have it. */
+    void rebuild() {
+        for (Page page : pages) page.closed();
+        pages.clear();
+        build();
         home();
+        playerChanged();
     }
 
     @SuppressWarnings("deprecation") // The replacement starts with Android 11.
-    private void pad(WindowInsets insets) {
+    private void pad() {
+        if (insets == null) return;
         if (Build.VERSION.SDK_INT >= 30) {
             Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
                     | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
@@ -128,14 +180,18 @@ public final class MainActivity extends Activity {
         player.setOnScreen(true);
         playerChanged();
         if (Scanner.allowed(this)) {
-            getContentResolver().registerContentObserver(Scanner.AUDIO, true, observer);
-            if (!pages.isEmpty() && pages.get(0) instanceof WelcomePage) home();
+            watchLibrary();
             for (Page page : pages) if (page instanceof SettingsPage) page.reload();
-            main.post(progress);
-            scan(false);
-        } else if (!asked) {
+        } else if (!asked && player.settings.on("onboarding_complete")) {
             askForAccess();
         }
+    }
+
+    private void watchLibrary() {
+        getContentResolver().registerContentObserver(Scanner.AUDIO, true, observer);
+        if (!pages.isEmpty() && pages.get(0) instanceof WelcomePage page) page.reload();
+        main.post(progress);
+        scan(false);
     }
 
     @Override
@@ -151,8 +207,15 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        for (Dialog dialog : dialogs) dialog.dismiss();
         for (Page page : pages) page.closed();
         super.onDestroy();
+    }
+
+    /** Closed with the activity, should it go first. */
+    void watch(Dialog dialog) {
+        dialogs.removeIf(old -> !old.isShowing());
+        dialogs.add(dialog);
     }
 
     @Override
@@ -172,47 +235,74 @@ public final class MainActivity extends Activity {
         return visible;
     }
 
+    // Asking the native side.
+
+    /** Run a command and hand over what it says. What goes wrong is shown. */
+    void call(String name, JSONObject arguments, Consumer<Object> done) {
+        player.load(() -> Json.read(Native.call(name, arguments.toString())), answer -> take(answer, done, null));
+    }
+
+    /** For commands that take their time. */
+    void callSlowly(String name, JSONObject arguments, Consumer<Object> done, Runnable failed) {
+        player.loadSlowly(() -> Json.read(Native.call(name, arguments.toString())),
+                answer -> take(answer, done, failed));
+    }
+
+    private void take(Object answer, Consumer<Object> done, Runnable failed) {
+        if (isDestroyed()) return;
+        if (answer instanceof JSONObject object && object.has("error")) {
+            say(object.optString("error"));
+            if (failed != null) failed.run();
+        } else {
+            done.accept(answer);
+        }
+    }
+
+    /** Change playlists or likes, then show it. */
+    void edit(String name, JSONObject arguments) {
+        call(name, arguments, done -> libraryChanged());
+    }
+
+    /** The lists are out of date, and maybe the queue with a playlist it plays. */
+    void libraryChanged() {
+        for (Page page : pages) page.reload();
+        player.editQueue(() -> false);
+        restyle();
+    }
+
+    void like(long track, boolean on) {
+        player.load(() -> {
+            Native.like(track, on);
+            return null;
+        }, done -> {
+            for (Page page : pages) page.reload();
+        });
+    }
+
+    void settingChanged(String key) {
+        for (Page page : new ArrayList<>(pages)) page.settingChanged(key);
+        switch (key) {
+            case "crossfade", "volume_normalization", "queue_deduplication" -> player.editQueue(() -> false);
+            case "sleep_timer" -> player.timer("state", 0, state -> { });
+            case "genres_enabled", "liked_enabled", "playlists_enabled", "tools_enabled" -> showTop();
+            default -> restyle();
+        }
+    }
+
     // Access and scanning.
 
-    private void askForAccess() {
+    void askForAccess() {
         asked = true;
-        requestPermissions(new String[] {Scanner.permission()}, 0);
+        requestPermissions(Scanner.permissions(), 0);
+    }
+
+    boolean refusedForGood() {
+        return asked && !shouldShowRequestPermissionRationale(Scanner.permission());
     }
 
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
-        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
-            home();
-            getContentResolver().registerContentObserver(Scanner.AUDIO, true, observer);
-            scan(false);
-        }
-    }
-
-    private final class WelcomePage extends Page {
-        WelcomePage() {
-            super(MainActivity.this);
-            ImageView paw = Ui.colored(new ImageView(app), Theme.ACCENT);
-            paw.setImageResource(R.drawable.paw);
-            TextView text = ui.text("Pawse plays the music on this device.\nIt needs your permission to read it.",
-                    16, Theme.MUTED, false);
-            text.setMaxLines(6);
-            text.setGravity(Gravity.CENTER);
-            text.setPadding(ui.px(32), ui.px(20), ui.px(32), ui.px(24));
-            LinearLayout column = ui.column();
-            column.setGravity(Gravity.CENTER);
-            column.addView(paw, ui.size(ui.px(72), ui.px(72)));
-            column.addView(text);
-            column.addView(ui.button("Allow access", true, v -> {
-                if (shouldShowRequestPermissionRationale(Scanner.permission())) {
-                    askForAccess();
-                } else {
-                    // Refused for good: Android no longer shows the question.
-                    startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            Uri.fromParts("package", getPackageName(), null)));
-                }
-            }), ui.size(Ui.WRAP, Ui.WRAP));
-            view = column;
-        }
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) watchLibrary();
     }
 
     boolean scanning() {
@@ -220,14 +310,20 @@ public final class MainActivity extends Activity {
     }
 
     void scan(boolean force) {
-        if (scanning || !Scanner.allowed(this)) return;
+        if (!Scanner.allowed(this)) return;
+        if (scanning) {
+            // What was just set, such as a folder, came too late for the scan that is running.
+            scanAgain |= force;
+            return;
+        }
         scanning = true;
         main.post(progress);
         Context context = getApplicationContext();
         Player player = this.player;
+        boolean playlists = player.settings.on("folder_playlists");
         Thread thread = new Thread(() -> {
             player.awaitOpen();
-            boolean changed = Scanner.scan(context, player.settings, force);
+            boolean changed = Scanner.scan(context, player.settings.kept, playlists, force);
             new Handler(Looper.getMainLooper()).post(() -> {
                 scanning = false;
                 if (changed) {
@@ -239,7 +335,11 @@ public final class MainActivity extends Activity {
                 app.progress();
                 // Lists opened during the scan show what there was of the library then.
                 for (Page page : app.pages) page.reload();
-                if (force && !changed) app.say("Nothing new");
+                if (force) app.say(tr(changed ? "library_updated" : "library_up_to_date"));
+                if (scanAgain) {
+                    scanAgain = false;
+                    app.scan(true);
+                }
             });
         }, "scan");
         thread.setPriority(Thread.MIN_PRIORITY + 1);
@@ -248,9 +348,9 @@ public final class MainActivity extends Activity {
 
     private void progress() {
         main.removeCallbacks(progress);
-        int read = scanning ? Native.scanProgress() : 0;
+        int read = scanning && player.isOpen() ? Native.scanProgress() : 0;
         status.setVisibility(read > 0 ? View.VISIBLE : View.GONE);
-        if (read > 0) status.setText("Reading music… " + read);
+        if (read > 0) status.setText(tr("library_updating") + " " + read);
         if (scanning) main.postDelayed(progress, 250);
     }
 
@@ -258,11 +358,61 @@ public final class MainActivity extends Activity {
         Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
     }
 
+    // Files in and out.
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        files.result(request, result, data);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        opened(intent);
+    }
+
+    private void opened(Intent intent) {
+        if (intent == null) return;
+        files.opened(intent);
+        // Not again when the activity comes back.
+        intent.setAction(Intent.ACTION_MAIN);
+    }
+
+    void pickCover(Consumer<String> use) {
+        files.pickImage(use);
+    }
+
+    void importPlaylists() {
+        files.importPlaylists();
+    }
+
+    void exportPlaylist(long id) {
+        files.exportPlaylist(id);
+    }
+
+    Files files() {
+        return files;
+    }
+
     // Pages.
 
-    private void home() {
-        int tab = player.settings.number("tab");
-        Page page = Scanner.allowed(this) ? new ListPage(this, TAB_VIEWS[tab], null) : new WelcomePage();
+    private static Page first(MainActivity app, Tab tab) {
+        return tab.kind == TOOLS ? new ToolsPage(app) : new ListPage(app, tab.kind);
+    }
+
+    private boolean wanted(Tab tab) {
+        return tab.wanted == null || player.settings.on(tab.wanted);
+    }
+
+    private Tab tab() {
+        String name = player.settings.text("tab");
+        for (Tab tab : TABS) if (tab.name.equals(name) && wanted(tab)) return tab;
+        return TABS[0];
+    }
+
+    void home() {
+        boolean welcome = !Scanner.allowed(this) || !player.settings.on("onboarding_complete");
+        Page page = welcome ? new WelcomePage(this) : first(this, tab());
         for (Page old : pages) old.closed();
         pages.clear();
         open(page);
@@ -279,11 +429,22 @@ public final class MainActivity extends Activity {
         showTop();
     }
 
-    private Page top() {
+    /** It is about to be deleted. */
+    void leavePlaylist(long id) {
+        for (Page page : new ArrayList<>(pages)) {
+            if (page instanceof ListPage list && list.kind == Native.PLAYLIST && list.id == id) close(page);
+        }
+    }
+
+    Page top() {
         return pages.get(pages.size() - 1);
     }
 
-    private void showTop() {
+    boolean isTop(Page page) {
+        return !pages.isEmpty() && top() == page;
+    }
+
+    void showTop() {
         Page page = top();
         content.removeAllViews();
         // It may have been off screen when the theme changed.
@@ -292,10 +453,24 @@ public final class MainActivity extends Activity {
         if (page != top()) return;
         content.addView(page.view);
         page.shown();
+        showBar();
+        if (page instanceof SearchPage search) search.focus();
+        else getSystemService(InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(), 0);
+        showMini();
+        listenForBack(pages.size() > 1);
+        backdrop.follow(page instanceof NowPlayingPage || page instanceof LyricsPage);
+    }
+
+    /** Also when a page wants the window for itself, or gives it back. */
+    void showBar() {
+        Page page = top();
         bar.removeAllViews();
-        if (pages.size() > 1) {
+        boolean first = pages.size() == 1, welcome = page instanceof WelcomePage;
+        bar.setVisibility(page.bare() || welcome ? View.GONE : View.VISIBLE);
+        tabStrip.setVisibility(first && !welcome ? View.VISIBLE : View.GONE);
+        if (!first) {
             boolean down = page instanceof NowPlayingPage;
-            addIcon(ui.icon(down ? R.drawable.down : R.drawable.back, "Back", Theme.TEXT, v -> goBack()));
+            bar.addView(ui.icon(down ? R.drawable.down : R.drawable.back, tr("android.back"), Theme.TEXT, v -> goBack()));
             if (page instanceof SearchPage search) {
                 bar.addView(search.field, ui.rest());
             } else {
@@ -304,40 +479,67 @@ public final class MainActivity extends Activity {
                 bar.addView(title, ui.rest());
             }
             page.actions(bar);
-        } else if (page instanceof ListPage list) {
-            for (int i = 0; i < TAB_ICONS.length; i++) {
-                int tab = i;
-                boolean here = list.kind == TAB_VIEWS[i];
-                ImageView icon = ui.icon(TAB_ICONS[i], TAB_NAMES[i], here ? Theme.ACCENT : Theme.MUTED, v -> {
-                    player.settings.set("tab", tab);
-                    home();
-                });
-                icon.setSelected(here);
-                icon.setAlpha(here ? 1f : 0.55f);
-                addIcon(icon);
-            }
-            bar.addView(new View(this), ui.rest());
+        } else if (!welcome) {
+            TextView title = ui.text("Pawse", 20, Theme.TEXT, true);
+            title.setPadding(ui.px(12), 0, ui.px(6), 0);
+            bar.addView(title, ui.rest());
             page.actions(bar);
-            addIcon(ui.icon(R.drawable.search, "Search", Theme.MUTED, v -> open(new SearchPage())));
-            addIcon(ui.icon(R.drawable.settings, "Settings", Theme.MUTED, v -> open(new SettingsPage(this))));
+            bar.addView(ui.icon(R.drawable.search, tr("android.search"), Theme.MUTED, v -> open(new SearchPage())));
+            bar.addView(ui.icon(R.drawable.settings, tr("settings"), Theme.MUTED, v -> open(new SettingsPage(this))));
+            fillTabs();
         }
         for (int i = 0; i < bar.getChildCount(); i++) {
             if (bar.getChildAt(i) instanceof ImageView icon) {
                 icon.getLayoutParams().width = icon.getLayoutParams().height = ui.px(48);
             }
         }
-        if (page instanceof SearchPage search) search.focus();
-        else getSystemService(InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(), 0);
-        showMini();
-        listenForBack(pages.size() > 1);
+        if (bare != page.bare()) {
+            bare = page.bare();
+            showSystemBars(!bare || !player.settings.text("full_screen_mode").equals("system"));
+        }
     }
 
-    private void addIcon(View icon) {
-        bar.addView(icon);
+    private void fillTabs() {
+        tabs.removeAllViews();
+        Tab here = tab();
+        for (Tab tab : TABS) {
+            if (!wanted(tab)) continue;
+            boolean on = tab == here;
+            TextView label = ui.text(tr(tab.label), 15, on ? Theme.ACCENT : Theme.MUTED, on);
+            label.setGravity(Gravity.CENTER);
+            label.setPadding(ui.px(12), 0, ui.px(12), 0);
+            label.setMinHeight(ui.px(42));
+            label.setSelected(on);
+            label.setBackground(Ui.ripple(null, new ColorDrawable(-1)));
+            label.setOnClickListener(v -> {
+                player.settings.set("tab", tab.name);
+                home();
+            });
+            tabs.addView(label);
+            if (on) {
+                label.post(() -> tabStrip.scrollTo(label.getLeft() - (tabStrip.getWidth() - label.getWidth()) / 2, 0));
+            }
+        }
+    }
+
+    @SuppressWarnings("deprecation") // The replacement starts with Android 11.
+    private void showSystemBars(boolean on) {
+        View decor = getWindow().getDecorView();
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = decor.getWindowInsetsController();
+            controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            if (on) controller.show(WindowInsets.Type.systemBars());
+            else controller.hide(WindowInsets.Type.systemBars());
+        } else {
+            int full = View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+            int now = decor.getSystemUiVisibility();
+            decor.setSystemUiVisibility(on ? now & ~full : now | full);
+        }
     }
 
     private void goBack() {
-        close(top());
+        if (!top().back()) close(top());
     }
 
     /** Only while there is a page to leave, so that otherwise the system animates leaving the app. */
@@ -362,32 +564,42 @@ public final class MainActivity extends Activity {
         else super.onBackPressed();
     }
 
+    /** What a field says, as it is typed. */
+    static final class Typed implements TextWatcher {
+        private final Consumer<String> use;
+
+        Typed(Consumer<String> use) {
+            this.use = use;
+        }
+
+        @Override
+        public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+
+        @Override
+        public void onTextChanged(CharSequence text, int start, int before, int count) {}
+
+        @Override
+        public void afterTextChanged(Editable text) {
+            use.accept(text.toString());
+        }
+    }
+
     private final class SearchPage extends Page {
         final EditText field = Ui.colored(new EditText(MainActivity.this), Theme.TEXT);
         private final ListPage results;
 
         SearchPage() {
             super(MainActivity.this);
-            results = new ListPage(app, Native.SEARCH, null);
+            results = new ListPage(app, Native.SEARCH);
             view = results.view;
-            field.setHint("Search");
-            field.setTextSize(17);
+            field.setHint(tr("search_placeholder"));
+            field.setTextSize(17 * Ui.textScale);
+            field.setTypeface(Ui.plain);
             field.setBackground(null);
             field.setSingleLine();
             field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
             field.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-            field.addTextChangedListener(new TextWatcher() {
-                @Override
-                public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
-
-                @Override
-                public void onTextChanged(CharSequence text, int start, int before, int count) {}
-
-                @Override
-                public void afterTextChanged(Editable text) {
-                    results.search(text.toString());
-                }
-            });
+            field.addTextChangedListener(new Typed(results::search));
             field.setOnEditorActionListener((view, action, event) -> {
                 getSystemService(InputMethodManager.class).hideSoftInputFromWindow(view.getWindowToken(), 0);
                 return true;
@@ -416,6 +628,11 @@ public final class MainActivity extends Activity {
         }
 
         @Override
+        boolean step(int by) {
+            return results.step(by);
+        }
+
+        @Override
         void closed() {
             results.closed();
         }
@@ -426,13 +643,14 @@ public final class MainActivity extends Activity {
     private LinearLayout miniPlayer() {
         miniCover = new ImageView(this);
         miniCover.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        ListPage.round(miniCover, ui.px(6));
+        Ui.round(miniCover, ui.px(6));
         miniTitle = ui.text("", 14, Theme.TEXT, true);
         miniArtist = ui.text("", 12, Theme.MUTED, false);
-        miniPlay = ui.icon(R.drawable.play, "Play", Theme.ACCENT, v -> player.toggle());
-        View next = ui.icon(R.drawable.next, "Next", Theme.TEXT, v -> player.skip(true));
+        miniPlay = ui.icon(R.drawable.play, tr("play"), Theme.ACCENT, v -> player.toggle());
+        View next = ui.icon(R.drawable.next, tr("next"), Theme.TEXT, v -> player.skip(true));
         LinearLayout row = ui.row();
-        row.setPadding(ui.px(12), 0, ui.px(6), 0);
+        row.setPadding(ui.px(12), ui.px(4), ui.px(6), ui.px(4));
+        row.setMinimumHeight(ui.px(62));
         LinearLayout.LayoutParams square = ui.size(ui.px(44), ui.px(44));
         square.rightMargin = ui.px(12);
         row.addView(miniCover, square);
@@ -441,17 +659,19 @@ public final class MainActivity extends Activity {
         row.addView(next, ui.size(ui.px(48), ui.px(48)));
         miniProgress = Ui.colored(new View(this), Theme.ACCENT);
         miniProgress.setPivotX(0);
-        LinearLayout mini = Ui.colored(ui.column(), Theme.SURFACE);
+        LinearLayout mini = Ui.colored(ui.column(), Theme.BAR);
         mini.addView(miniProgress, ui.size(Ui.MATCH, ui.px(2)));
-        mini.addView(row, ui.size(Ui.MATCH, ui.px(62)));
-        mini.setContentDescription("Now playing");
+        mini.addView(row, ui.size(Ui.MATCH, Ui.WRAP));
+        mini.setContentDescription(tr("settings_now_playing"));
         mini.setOnClickListener(v -> open(new NowPlayingPage(this)));
         mini.setVisibility(View.GONE);
         return mini;
     }
 
     private void showMini() {
-        boolean wanted = playing != null && !(top() instanceof NowPlayingPage);
+        Page top = top();
+        boolean wanted = playing != null && !(top instanceof NowPlayingPage) && !(top instanceof LyricsPage)
+                && !(top instanceof WelcomePage);
         mini.setVisibility(wanted ? View.VISIBLE : View.GONE);
         miniTick();
     }
@@ -468,7 +688,7 @@ public final class MainActivity extends Activity {
     private void playerChanged() {
         Row row = player.current();
         if (row != playing) {
-            boolean sameCover = row != null && playing != null && row.cover == playing.cover;
+            boolean sameCover = row != null && playing != null && row.cover() == playing.cover();
             playing = row;
             if (row != null) {
                 miniTitle.setText(row.title);
@@ -476,232 +696,136 @@ public final class MainActivity extends Activity {
             }
             if (!sameCover) {
                 showCover(null);
-                if (row != null && row.cover != 0) Covers.load(row.cover, 1, () -> playing == row, this::showCover);
+                if (row != null && row.cover() != 0) {
+                    Covers.load(row.cover(), 1, () -> playing == row, this::showCover);
+                }
             }
         }
         miniPlay.setImageResource(player.isPlaying() ? R.drawable.pause : R.drawable.play);
-        miniPlay.setContentDescription(player.isPlaying() ? "Pause" : "Play");
+        miniPlay.setContentDescription(tr(player.isPlaying() ? "pause" : "play"));
         String error = player.takeError();
-        if (error != null) say(error);
+        if (error != null) say(tr("playback_failed_title") + ": " + error);
         for (Page page : new ArrayList<>(pages)) page.playerChanged();
         showMini();
+        motion.wake();
+        restyle();
     }
 
     private void showCover(Bitmap cover) {
-        tint = cover;
         if (cover == null) miniCover.setImageResource(R.drawable.notes);
         else miniCover.setImageBitmap(cover);
         miniCover.setImageTintList(cover == null
-                ? android.content.res.ColorStateList.valueOf(Theme.muted) : null);
-        if (player.settings.on("adaptive", false)) restyle();
+                ? android.content.res.ColorStateList.valueOf(Theme.color(Theme.MUTED)) : null);
+        backdrop.setCover(cover);
     }
 
     // Colours.
 
-    @SuppressWarnings("deprecation") // Android 15 draws behind the bars; older ones need a colour.
+    private boolean night() {
+        return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    /** Ask what the app should look like now, which may depend on what is playing. */
     void restyle() {
-        Theme.apply(this, player.settings, player.settings.on("adaptive", false) ? tint : null);
-        Ui.restyle(root);
-        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Theme.background));
-        getWindow().setStatusBarColor(Theme.background);
-        getWindow().setNavigationBarColor(Theme.background);
+        player.now(state);
+        long cover = playing == null ? 0 : playing.cover();
+        JSONObject scene = Json.of("playing", player.isPlaying(), "dark", night(), "cover", cover,
+                "still", !ValueAnimator.areAnimatorsEnabled());
+        String asked = scene.toString();
+        looked = asked;
+        player.load(() -> looked.equals(asked) ? Native.call("look", asked) : null, answer -> {
+            backdrop.settingsChanged();
+            if (answer == null || answer.equals(look) || isDestroyed()) return;
+            look = answer;
+            Theme.apply(Json.object(answer));
+            player.settings.kept.edit().putString("look", answer).apply();
+            styled();
+        });
+    }
+
+    @SuppressWarnings("deprecation") // Android 15 draws behind the bars; older ones need a colour.
+    private void styled() {
+        Ui.restyle(stage);
+        for (Page page : pages) page.styled();
+        getWindow().setBackgroundDrawable(new ColorDrawable(Theme.color(Theme.BACKGROUND)));
+        getWindow().setStatusBarColor(0);
+        getWindow().setNavigationBarColor(0);
         View decor = getWindow().getDecorView();
         if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
             int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                     | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
             decor.getWindowInsetsController().setSystemBarsAppearance(Theme.dark ? 0 : light, light);
         } else {
-            decor.setSystemUiVisibility(Theme.dark ? 0
-                    : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+            int light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            int now = decor.getSystemUiVisibility() | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+            decor.setSystemUiVisibility(Theme.dark ? now & ~light : now | light);
         }
+        motion.wake();
     }
 
-    /** For dialogs and menus, which are the system's own. */
-    private Context themed() {
-        return new ContextThemeWrapper(this, Theme.dark
-                ? android.R.style.Theme_Material : android.R.style.Theme_Material_Light);
+    // The keyboard.
+
+    @Override
+    public boolean onKeyDown(int code, KeyEvent event) {
+        if (shortcut(code, event)) return true;
+        return super.onKeyDown(code, event);
     }
 
-    AlertDialog.Builder dialog() {
-        return new AlertDialog.Builder(this, Theme.dark
-                ? android.R.style.Theme_Material_Dialog_Alert : android.R.style.Theme_Material_Light_Dialog_Alert);
+    /** The desktop's, for what no focused view wanted. */
+    private boolean shortcut(int code, KeyEvent event) {
+        boolean control = event.isCtrlPressed() || event.isMetaPressed();
+        switch (code) {
+            case KeyEvent.KEYCODE_J -> {
+                return top().step(1);
+            }
+            case KeyEvent.KEYCODE_K -> {
+                return top().step(-1);
+            }
+            case KeyEvent.KEYCODE_ESCAPE -> {
+                if (pages.size() < 2) return false;
+                goBack();
+            }
+            case KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_LEFT -> {
+                int way = code == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1;
+                if (control) player.skip(way > 0);
+                else if (player.now(state)) player.seek(Math.max(0, state[1] + way * SEEK_MS));
+            }
+            default -> {
+                return false;
+            }
+        }
+        return true;
     }
 
-    // Menus.
+    private static final int SEEK_MS = 5000;
 
-    private static final class Actions {
-        final PopupMenu menu;
-        final List<Runnable> work = new ArrayList<>();
-
-        Actions(Context context, View anchor) {
-            menu = new PopupMenu(context, anchor, Gravity.END);
-            menu.setOnMenuItemClickListener(item -> {
-                work.get(item.getItemId()).run();
+    /** Before the views, which keep some keys for themselves: a list the arrows, a button Space. */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        boolean typing = getCurrentFocus() instanceof EditText;
+        int code = event.getKeyCode();
+        boolean arrow = code >= KeyEvent.KEYCODE_DPAD_UP && code <= KeyEvent.KEYCODE_DPAD_RIGHT;
+        // A focused button would take Space for a press; Enter does that already.
+        if (!typing && code == KeyEvent.KEYCODE_SPACE) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) player.toggle();
+            return true;
+        }
+        if (!typing && arrow && event.getAction() == KeyEvent.ACTION_DOWN) {
+            if (event.isAltPressed() && code <= KeyEvent.KEYCODE_DPAD_DOWN) {
+                return top().step(code == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : -1);
+            }
+            // Up and down alone move through the rows, so the volume takes Control.
+            if (event.isCtrlPressed() && code >= KeyEvent.KEYCODE_DPAD_LEFT) return shortcut(code, event);
+            if (event.isCtrlPressed()) {
+                getSystemService(AudioManager.class).adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                        code == KeyEvent.KEYCODE_DPAD_UP ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER,
+                        AudioManager.FLAG_SHOW_UI);
                 return true;
-            });
-        }
-
-        Actions add(String title, Runnable action) {
-            menu.getMenu().add(Menu.NONE, work.size(), Menu.NONE, title);
-            work.add(action);
-            return this;
-        }
-    }
-
-    void sortMenu(View anchor) {
-        Actions actions = new Actions(themed(), anchor);
-        for (int i = 0; i < SORTS.length; i++) {
-            int sort = i;
-            actions.add(SORTS[i], () -> {
-                player.settings.set("sort", sort);
-                top().reload();
-            });
-            actions.menu.getMenu().getItem(i).setCheckable(true).setChecked(i == player.settings.number("sort"));
-        }
-        actions.menu.show();
-    }
-
-    /** What can be done with a row of a list. */
-    void menu(ListPage page, RowView view) {
-        Row row = view.row;
-        int index = view.index;
-        Actions actions = new Actions(themed(), view);
-        if (page.kind == ListPage.QUEUE) {
-            actions.add("Remove", () -> player.editQueue(() -> Native.editQueue(Native.REMOVE, index, 0)));
-            if (index > 0) {
-                actions.add("Move up", () -> player.editQueue(() -> Native.editQueue(Native.MOVE, index, index - 1)));
             }
-            actions.add("Move down", () -> player.editQueue(() -> Native.editQueue(Native.MOVE, index, index + 1)));
-        } else if (row.kind == Row.TRACK) {
-            long list = page.handle();
-            actions.add("Play next", () -> enqueue(list, index, true));
-            actions.add("Add to queue", () -> enqueue(list, index, false));
-            if (page.kind == Native.PLAYLIST) {
-                actions.add("Remove from playlist",
-                        () -> edit(() -> Native.editPlaylist(Native.REMOVE_TRACK, page.id, row.id, "")));
-            }
-        } else {
-            actions.add("Play", () -> withTracks(row, list -> player.play(list, -1, false)));
-            actions.add("Shuffle", () -> withTracks(row, list -> player.play(list, -1, true)));
-            actions.add("Play next", () -> withTracks(row, list -> enqueue(list, -1, true)));
-            actions.add("Add to queue", () -> withTracks(row, list -> enqueue(list, -1, false)));
         }
-        if (row.kind == Row.PLAYLIST) {
-            actions.add("Rename", () -> askName("Rename playlist", row.title,
-                    name -> edit(() -> Native.editPlaylist(Native.RENAME, row.id, 0, name))));
-            actions.add("Delete", () -> dialog()
-                    .setMessage("Delete “" + row.title + "”? Its tracks stay in the library.")
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Delete", (dialog, button) ->
-                            edit(() -> Native.editPlaylist(Native.DELETE, row.id, 0, "")))
-                    .show());
-        }
-        if (row.kind == Row.TRACK) addTrackActions(actions, row);
-        actions.menu.show();
-    }
-
-    void trackMenu(View anchor, Row track) {
-        if (track == null) return;
-        Actions actions = new Actions(themed(), anchor);
-        addTrackActions(actions, track);
-        actions.menu.show();
-    }
-
-    private void addTrackActions(Actions actions, Row track) {
-        actions.add("Add to playlist…", () -> addToPlaylist(track.id));
-        actions.add("Like or unlike", () -> player.load(() -> Native.liked(track.id), on -> {
-            like(track.id, !on);
-            say(on ? "Unliked" : "Liked");
-        }));
-        actions.add("Go to album", () -> openRelated(track.id, false));
-        actions.add("Go to artist", () -> openRelated(track.id, true));
-    }
-
-    private void enqueue(long list, int index, boolean next) {
-        player.editQueue(() -> {
-            int count = Native.enqueue(list, index, next);
-            main.post(() -> say(count == 1 ? "1 track queued" : count + " tracks queued"));
-            return false;
-        });
-    }
-
-    private void withTracks(Row row, Consumer<Long> use) {
-        player.load(() -> Native.list(row.inside(), row.id, ""), list -> {
-            use.accept(list);
-            player.close(list);
-        });
-    }
-
-    void openRelated(long track, boolean artist) {
-        player.load(() -> Row.parse(Native.related(track, artist)), row -> {
-            if (row != null) open(new ListPage(this, row.inside(), row));
-        });
-    }
-
-    void like(long track, boolean on) {
-        edit(() -> Native.like(track, on));
-    }
-
-    /** Change the library, then show it. */
-    private void edit(Runnable change) {
-        player.load(() -> {
-            change.run();
-            return null;
-        }, done -> {
-            for (Page page : pages) {
-                if (page instanceof ListPage list && (list.kind == Native.PLAYLISTS
-                        || list.kind == Native.PLAYLIST || list.kind == Native.LIKED)) page.reload();
-            }
-        });
-    }
-
-    private void addToPlaylist(long track) {
-        player.load(() -> {
-            long list = Native.list(Native.PLAYLISTS, 0, "");
-            List<Row> rows = new ArrayList<>();
-            for (int i = 0; i < Native.count(list); i++) {
-                Row row = Row.at(list, i);
-                if (row.kind == Row.PLAYLIST) rows.add(row);
-            }
-            Native.close(list);
-            return rows;
-        }, rows -> {
-            CharSequence[] names = new CharSequence[rows.size() + 1];
-            names[0] = "New playlist…";
-            for (int i = 0; i < rows.size(); i++) names[i + 1] = rows.get(i).title;
-            dialog().setTitle("Add to playlist").setItems(names, (dialog, picked) -> {
-                if (picked == 0) newPlaylist(track);
-                else edit(() -> Native.editPlaylist(Native.ADD_TRACK, rows.get(picked - 1).id, track, ""));
-            }).show();
-        });
-    }
-
-    /** With {@code track} in it, unless that is 0. */
-    void newPlaylist(long track) {
-        askName("New playlist", "", name -> edit(() -> {
-            long id = Native.editPlaylist(Native.CREATE, 0, 0, name);
-            if (track != 0) Native.editPlaylist(Native.ADD_TRACK, id, track, "");
-        }));
-    }
-
-    private void askName(String title, String name, Consumer<String> done) {
-        EditText field = new EditText(themed());
-        field.setText(name);
-        field.setHint("Name");
-        field.setSingleLine();
-        field.setSelectAllOnFocus(true);
-        FrameLayout frame = new FrameLayout(this);
-        frame.setPadding(ui.px(20), ui.px(8), ui.px(20), 0);
-        frame.addView(field);
-        AlertDialog dialog = dialog().setTitle(title).setView(frame)
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("OK", (d, button) -> {
-                    String entered = field.getText().toString().trim();
-                    if (!entered.isEmpty()) done.accept(entered);
-                })
-                .create();
-        dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
-        dialog.show();
-        field.requestFocus();
+        return super.dispatchKeyEvent(event);
     }
 }

@@ -17,13 +17,13 @@ use crate::theme_colors::Colors;
 use nucleo_matcher::{Config, Matcher};
 use ui_components::artist_avatar::artist_avatar;
 
-use crate::fuzzy::fuzzy_sorted;
 use crate::library_service::LibraryEvent;
 use crate::library_views::albums_view::{OpenLibrarySettings, empty_library, has_music_sources};
 use crate::localization::{LangChanged, tr};
 use crate::services::Services;
 use crate::settings_store::SettingsStore;
 use crate::similar_tracks::genres;
+use app_core::fuzzy::fuzzy_sorted;
 use music_library::SoundGenres;
 
 #[derive(Clone, Debug)]

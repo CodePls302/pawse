@@ -1,0 +1,18 @@
+[package]
+name = "look"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "Themes, colours and the spectrum's painters, free of any UI toolkit"
+
+[dependencies]
+app_core = { path = "../app_core" }
+i18n = { path = "../i18n" }
+spectrum = { path = "../spectrum", default-features = false }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[build-dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true

@@ -1,9 +1,3 @@
-mod answer;
-mod builder;
-mod options;
-mod taste;
-mod template;
-
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
@@ -23,10 +17,11 @@ use ui_resources::i18n::{ToolsStrings, tools_strings};
 use crate::services::Services;
 use crate::theme_colors::Colors;
 
-pub use builder::build_prompt;
-pub use options::{
-    DEFAULT_COUNT, Detail, Mode, Period, PromptOptions, RELEASE_PERIODS, language_name,
+pub use app_core::ai_prompt::{
+    DEFAULT_COUNT, Detail, Mode, Period, PromptOptions, RELEASE_PERIODS, build_prompt,
+    language_name,
 };
+use app_core::ai_prompt::{answer, taste};
 
 const PREVIEW_CHARS: usize = 4000;
 const PREVIEW_HEIGHT: f32 = 320.;

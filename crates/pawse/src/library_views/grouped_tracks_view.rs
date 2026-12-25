@@ -28,7 +28,6 @@ use crate::track_list::{
 use nucleo_matcher::{Config, Matcher};
 use ui_components::cover_thumb::cover_thumb;
 
-use crate::fuzzy::fuzzy_scored;
 use crate::library_service::{LibraryEvent, LibraryService};
 use crate::library_views::track_row::{
     GUEST_SHARE, TITLE_MIN_WIDTH, TITLE_SHARE, artist_column, guest_credits,
@@ -37,6 +36,7 @@ use crate::localization::{LangChanged, tr};
 use crate::now_playing::{NavigateToAlbumRequested, NavigateToArtistRequested};
 use crate::services::Services;
 use crate::settings_store::SettingsStore;
+use app_core::fuzzy::fuzzy_scored;
 use music_library::{ArtistGrouping, GenreSort, SoundGenres};
 
 const TRACK_ROW_HEIGHT: f32 = 36.;

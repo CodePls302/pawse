@@ -46,9 +46,10 @@ Release binary: `target/release/pawse` (`pawse.exe` on Windows).
 
 # Android
 
-The Android app is a separate, smaller front end: `android/` is a plain Java project
-without any libraries, `crates/pawse_android` is the native half. What it does and leaves
-out is in [`crates/pawse_android/src/doc.md`](../crates/pawse_android/src/doc.md).
+The Android app is a separate front end: `android/` is a plain Java project without any
+libraries, `crates/pawse_android` is the native half, described in
+[`crates/pawse_android/src/doc.md`](../crates/pawse_android/src/doc.md). What it can do is in
+[Android parity](android-parity.md).
 
 Requirements, next to Rust and CMake:
 
@@ -105,4 +106,4 @@ optional.
 
 The manifest declares `MANAGE_EXTERNAL_STORAGE` for the opt-in "Read all files" setting.
 Play allows that permission only after a review. An upload there may have to drop it, and
-with it APE, DSD, cue sheets and folder covers.
+with it APE, DSD, cue sheets, folder covers, `.lrc` files and saving covers next to the music.

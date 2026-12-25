@@ -4,19 +4,16 @@ pub(crate) mod paint;
 pub mod playlist_waveform;
 pub mod quick_menu;
 pub mod settings;
-pub mod wavetrain;
-
-use std::sync::Arc;
+pub use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use audio_engine::EngineEvent;
 use audio_output::SignalTap;
 use gpui::{
-    App, AppContext, Bounds, Context, DispatchPhase, Entity, EntityId, Font, Global,
-    InteractiveElement, IntoElement, MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window,
-    canvas, div,
+    App, AppContext, Bounds, Context, DispatchPhase, Entity, EntityId, Global, InteractiveElement,
+    IntoElement, MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, canvas, div,
 };
 use gpui_component::ActiveTheme;
 use spectrum::{Analyzer, Settings, ZONES};
@@ -31,15 +28,14 @@ use crate::settings_store::{
 use crate::theme_colors::Colors;
 use paint::{Frame, Palette};
 
-pub const WIDE_MAX_WIDTH: f32 = 1_200.;
-pub const COVER_FRACTION: f32 = 0.3;
+pub use look::spectrum_layout::{COVER_FRACTION, Placement, WIDE_MAX_WIDTH, placement};
+use look::spectrum_layout::{points_for, release_seconds};
 
 const IDLE_POLL: Duration = Duration::from_millis(250);
 const LATENCY_REFRESH: Duration = Duration::from_secs(3);
 const ZONE_TEXT_REFRESH: Duration = Duration::from_millis(125);
 const HIDDEN_AFTER: Duration = Duration::from_secs(1);
 const DEFAULT_POINTS: usize = 256;
-const MAX_POINTS: usize = 1_024;
 /// Points the analyzer keeps when only the backdrop reads it: it folds them
 /// into 8–28 soft bars, so 64 log-spaced points is 2–8× oversampled already.
 const BACKDROP_POINTS: usize = 64;
@@ -57,13 +53,6 @@ pub fn shared(cx: &App) -> Option<Entity<SpectrumView>> {
         .and_then(|shared| shared.0.upgrade())
 }
 
-/// The analyzer's point count for a plot of `width` px drawn in `style`.
-fn points_for(style: SpectrumStyle, width: f32) -> Option<usize> {
-    let width = paint::plot_width(style, width);
-    (width > 1.)
-        .then(|| ((width / paint::point_step(style, width)) as usize + 1).clamp(2, MAX_POINTS))
-}
-
 /// The resolved colours a style paints with (`Palette`), from the colour
 /// setting and the theme.
 fn palette(color: SpectrumColor, cx: &App) -> Palette {
@@ -74,39 +63,19 @@ fn palette(color: SpectrumColor, cx: &App) -> Palette {
             .map_or_else(|| Colors::primary(cx), |c| gpui::rgb(c).into()),
     };
     let cyber_chrome = cyber::chrome(cx);
-    Palette {
+    paint::Colors {
         accent,
         fg: Colors::foreground(cx),
         muted: Colors::muted_foreground(cx),
         signal: cyber_chrome.map_or(accent, |c| c.signal),
         yellow: cyber_chrome.map_or(accent, |c| c.yellow),
         yellow_ink: cyber_chrome.map_or(Colors::background(cx), |c| c.yellow_ink),
-        is_dark: cx.theme().mode.is_dark(),
-        rainbow: color == SpectrumColor::Rainbow,
-        themed: color == SpectrumColor::Theme,
     }
-}
-
-pub struct Block {
-    pub gap: f32,
-    min: f32,
-    share: f32,
-    max: f32,
-}
-
-impl Block {
-    pub fn fit(&self, stack: f32, keep: f32) -> Option<f32> {
-        let height = (stack * self.share)
-            .clamp(self.min, self.max)
-            .min(stack - keep - self.gap);
-        (height >= self.min).then_some(height)
-    }
-}
-
-pub enum Placement {
-    Overlay,
-    Below(Block),
-    Strip(Block),
+    .palette(
+        cx.theme().mode.is_dark(),
+        color == SpectrumColor::Rainbow,
+        color == SpectrumColor::Theme,
+    )
 }
 
 /// Resolve the active spectrum style for rendering and layout. When
@@ -120,81 +89,9 @@ pub fn effective_style(style: SpectrumStyle, cx: &App) -> SpectrumStyle {
     }
 }
 
-pub fn placement(style: SpectrumStyle) -> Placement {
-    match style {
-        SpectrumStyle::Cover => Placement::Overlay,
-        SpectrumStyle::Silhouette => Placement::Strip(Block {
-            gap: 0.,
-            min: 40.,
-            share: 0.09,
-            max: 112.,
-        }),
-        SpectrumStyle::Zones => Placement::Below(Block {
-            gap: 22.,
-            min: 110.,
-            share: 0.22,
-            max: 260.,
-        }),
-        SpectrumStyle::Analyzer => Placement::Below(Block {
-            gap: 26.,
-            min: 210.,
-            share: 0.38,
-            max: 420.,
-        }),
-        SpectrumStyle::Monstercat => Placement::Below(Block {
-            gap: 22.,
-            min: 110.,
-            share: 0.26,
-            max: 300.,
-        }),
-        SpectrumStyle::SoundCloud => Placement::Below(Block {
-            gap: 20.,
-            min: 90.,
-            share: 0.2,
-            max: 220.,
-        }),
-        SpectrumStyle::Gutter => Placement::Below(Block {
-            gap: 16.,
-            min: 200.,
-            share: 0.42,
-            max: 460.,
-        }),
-        SpectrumStyle::Braindance => Placement::Below(Block {
-            gap: 16.,
-            min: 76.,
-            share: 0.22,
-            max: 220.,
-        }),
-        SpectrumStyle::Wavetrain3D
-        | SpectrumStyle::WavetrainRibbon3D
-        | SpectrumStyle::WavetrainMesh3D => Placement::Below(Block {
-            gap: 18.,
-            min: 140.,
-            share: 0.30,
-            max: 340.,
-        }),
-    }
-}
-
-fn release_seconds(style: SpectrumStyle) -> f32 {
-    match style {
-        SpectrumStyle::Cover => 0.34,
-        SpectrumStyle::Silhouette => 0.3,
-        SpectrumStyle::Zones => 0.22,
-        SpectrumStyle::Analyzer => 0.16,
-        SpectrumStyle::Monstercat => 0.2,
-        SpectrumStyle::SoundCloud => 0.18,
-        SpectrumStyle::Gutter => 0.14,
-        SpectrumStyle::Braindance => 0.18,
-        SpectrumStyle::Wavetrain3D
-        | SpectrumStyle::WavetrainRibbon3D
-        | SpectrumStyle::WavetrainMesh3D => 0.22,
-    }
-}
-
 pub struct SpectrumView {
     analyzer: Analyzer,
-    wavetrain: wavetrain::WavetrainHistory,
+    wavetrain: look::wavetrain::WavetrainHistory,
     style: SpectrumStyle,
     color: SpectrumColor,
     gain: SpectrumGain,
@@ -266,7 +163,7 @@ impl SpectrumView {
             cx.observe_global::<CastState>(|this: &mut Self, cx| this.wake_from_sleep(cx));
         let mut view = Self {
             analyzer: Analyzer::new(),
-            wavetrain: wavetrain::WavetrainHistory::default(),
+            wavetrain: look::wavetrain::WavetrainHistory::default(),
             style: SpectrumStyle::default(),
             color: SpectrumColor::default(),
             gain: SpectrumGain::default(),
@@ -430,11 +327,7 @@ impl SpectrumView {
         cx: &mut App,
     ) {
         let ui_font = window.text_style().font();
-        let mono_font = Font {
-            family: cx.theme().mono_font_family.clone(),
-            ..ui_font.clone()
-        };
-        let name_font = paint::semibold(&ui_font);
+        let fonts = paint::Fonts::new(ui_font, cx.theme().mono_font_family.clone());
         let frame = Frame {
             analyzer: &self.analyzer,
             wavetrain: &self.wavetrain,
@@ -448,11 +341,12 @@ impl SpectrumView {
             readout: None,
             zone_text: &self.zone_text,
             legend: &self.legend,
-            ui_font: &ui_font,
-            name_font: &name_font,
-            mono_font: &mono_font,
         };
-        paint::draw(&frame, bounds, window, cx);
+        paint::draw(
+            &frame,
+            paint::bounds(bounds),
+            &mut paint::Surface::new(window, cx, &fonts),
+        );
     }
 
     /// Paint the inline moving waveform for the currently playing playlist row.
@@ -589,15 +483,7 @@ impl SpectrumView {
     }
 
     fn refresh_legend(&mut self) {
-        let fft = spectrum::window_len(if self.rate > 0 { self.rate } else { 44_100 });
-        let fraction = (1. / self.settings.smoothing_octaves).round() as u32;
-        let tilt = self.settings.tilt_db_per_octave;
-        let tilt = if tilt > 0. {
-            format!("tilt +{tilt} dB/oct")
-        } else {
-            "tilt off".to_string()
-        };
-        self.legend = format!("FFT {fft} · 1/{fraction} oct · {tilt} · zones dBFS RMS").into();
+        self.legend = look::spectrum_layout::legend(self.settings, self.rate).into();
     }
 
     fn sync_tap(&mut self, cx: &mut Context<Self>) {
@@ -815,11 +701,7 @@ impl Render for SpectrumView {
         let sweep_phase = (self.sweep_epoch.elapsed().as_secs_f32() / 2.6).fract();
         let gain_db = self.gain.db();
         let ui_font = window.text_style().font();
-        let mono_font = Font {
-            family: cx.theme().mono_font_family.clone(),
-            ..ui_font.clone()
-        };
-        let name_font = paint::semibold(&ui_font);
+        let fonts = paint::Fonts::new(ui_font, cx.theme().mono_font_family.clone());
         let measure = cx.entity();
         let entity = cx.entity();
         let left = cx.entity();
@@ -865,11 +747,12 @@ impl Render for SpectrumView {
                                 readout: this.readout.as_ref().map(|(i, text)| (*i, text)),
                                 zone_text: &this.zone_text,
                                 legend: &this.legend,
-                                ui_font: &ui_font,
-                                name_font: &name_font,
-                                mono_font: &mono_font,
                             };
-                            paint::draw(&frame, bounds, window, cx);
+                            paint::draw(
+                                &frame,
+                                paint::bounds(bounds),
+                                &mut paint::Surface::new(window, cx, &fonts),
+                            );
                         });
                     },
                 )

@@ -7,8 +7,8 @@ Not here: the web lookup and rate limits (`crates/cover_search/src/doc.md`); hos
 ## Files
 
 - `mod.rs` — `CoversState`, the `find` / `apply` / `stop` actions and the page. `layout()` tells `ToolsView` when to rebuild the page.
-- `plan.rs` — `plan`: pure function from `albums()` + `all_tracks()` to the albums worth searching (`Job` = album + target folder) and the ones skipped with a `Skip` reason. Tests live here.
-- `folder.rs` — everything that touches the album folder: `check`, `validate` (a JPEG/PNG with a minimum side) and `write`.
+- `app_core::covers::plan` — `plan`: pure function from `albums()` + `all_tracks()` to the albums worth searching (`Job` = album + target folder) and the ones skipped with a `Skip` reason. Tests live here.
+- `app_core::covers::folder` — everything that touches the album folder: `check`, `validate` (a JPEG/PNG with a minimum side) and `write`.
 
 ## Which albums
 

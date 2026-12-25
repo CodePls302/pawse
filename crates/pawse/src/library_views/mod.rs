@@ -19,4 +19,4 @@ pub mod playlists_view;
 pub(crate) mod track_row;
 pub mod tracks_view;
 pub mod view_menu;
-pub(crate) mod view_order;
+pub(crate) use app_core::view_order;

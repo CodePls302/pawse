@@ -19,7 +19,6 @@ use ui_components::artist_avatar::artist_avatar;
 use ui_components::cover_thumb::artist_tile;
 
 use crate::artist_card::ArtistCards;
-use crate::fuzzy::fuzzy_sorted;
 use crate::library_service::LibraryEvent;
 use crate::library_views::albums_view::{OpenLibrarySettings, empty_library, no_music_message};
 use crate::library_views::artists_grid::{self, TileParams};
@@ -30,6 +29,7 @@ use crate::library_views::view_order::{self, ArtistKey, Section};
 use crate::localization::{LangChanged, tr};
 use crate::services::Services;
 use crate::settings_store::{ArtistsSort, LibraryLayout, SettingsStore};
+use app_core::fuzzy::fuzzy_sorted;
 use music_library::ArtistGrouping;
 
 #[derive(Clone, Debug)]
@@ -167,7 +167,7 @@ impl ArtistsView {
                 settings.artists_grouping(),
                 ArtistsPrefs::read(settings),
                 settings.artists_show_photos(),
-                f32::from(settings.font_scale().px()),
+                settings.font_scale().px(),
             )
         };
 
@@ -213,7 +213,7 @@ impl ArtistsView {
                     settings.artists_grouping(),
                     ArtistsPrefs::read(settings),
                     settings.artists_show_photos(),
-                    f32::from(settings.font_scale().px()),
+                    settings.font_scale().px(),
                 )
             };
             let grouping_changed = this.grouping != grouping;

@@ -15,14 +15,21 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.Process;
+import android.os.SystemClock;
+
+import org.json.JSONObject;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.TimeZone;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -42,6 +49,9 @@ final class Player {
     private static final int BUFFER_MS_ON_SCREEN = 500;
     private static final int MAX_BUFFER_BYTES = 3 << 20;
     private static final int RELEASE_AFTER_MS = 30_000;
+
+    /** How much {@link Native#now} has to say. */
+    static final int STATE = 10;
 
     private static final int NOT_ENDING = 0, SWITCHING = 1, FINISHING = 2;
 
@@ -77,9 +87,15 @@ final class Player {
     private volatile String error;
     private volatile Row current;
     private long currentSlot = -1;
+    private float volume = 1;
+    // What is being listened to, for the history: the slot, since when, and for how long.
+    private long heard, heardSlot = -1, heardStarted, heardMs, heardSince;
 
     /** Reads the library for the views, so that neither they nor playback wait for it. */
     private final ExecutorService reader = Executors.newSingleThreadExecutor();
+    /** For what takes seconds, such as writing tags. Its thread goes when it is not needed. */
+    private final ThreadPoolExecutor slow =
+            new ThreadPoolExecutor(1, 1, 5, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
     private final CountDownLatch opened = new CountDownLatch(1);
 
     // Main thread only.
@@ -98,7 +114,8 @@ final class Player {
 
     private Player(Context context) {
         this.context = context;
-        settings = new Settings(context);
+        settings = new Settings(context, reader);
+        slow.allowCoreThreadTimeOut(true);
         audio = context.getSystemService(AudioManager.class);
         wakeLock = context.getSystemService(PowerManager.class)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pawse:playback");
@@ -113,8 +130,7 @@ final class Player {
         worker = new Handler(thread.getLooper());
         // First in line, so nothing can reach the native side before it is open.
         worker.post(() -> {
-            Native.open(context.getFilesDir().getPath());
-            settings.applySound();
+            Native.open();
             opened.countDown();
             changed();
         });
@@ -126,6 +142,15 @@ final class Player {
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                 .build();
+    }
+
+    boolean isOpen() {
+        return opened.getCount() == 0;
+    }
+
+    /** Off the main thread, once the library is there. */
+    void whenOpen(Runnable work) {
+        worker.post(work);
     }
 
     // What the views and the media session ask. Main thread.
@@ -168,7 +193,7 @@ final class Player {
     }
 
     private void changed() {
-        long[] state = new long[8];
+        long[] state = new long[STATE];
         if (!Native.now(head(), state)) {
             current = null;
         } else if (current == null || currentSlot != state[7] || current.id != state[0]) {
@@ -188,6 +213,15 @@ final class Player {
         });
     }
 
+    /** Like {@link #load}, for work that nobody should wait behind. */
+    <T> void loadSlowly(Supplier<T> work, Consumer<T> done) {
+        slow.execute(() -> {
+            awaitOpen();
+            T result = work.get();
+            main.post(() -> done.accept(result));
+        });
+    }
+
     void awaitOpen() {
         try {
             opened.await();
@@ -199,10 +233,10 @@ final class Player {
     // Commands. Main thread.
 
     /** Replace the queue with a list and play it, from a row or, with -1, from anywhere. */
-    void play(long list, int index, boolean shuffle) {
+    void play(long list, int index, boolean shuffle, int source, long id, String name) {
         // A plain tap on a track keeps shuffle the way it is set.
         worker.post(() -> {
-            if (Native.play(list, index, shuffle || (index >= 0 && shuffled()))) {
+            if (Native.play(list, index, shuffle || (index >= 0 && shuffled()), source, id, name)) {
                 restart(0);
                 main.post(this::play);
             }
@@ -210,7 +244,7 @@ final class Player {
     }
 
     private static boolean shuffled() {
-        long[] state = new long[8];
+        long[] state = new long[STATE];
         Native.now(0, state);
         return state[4] != 0;
     }
@@ -233,6 +267,8 @@ final class Player {
             if (output == null && !restart(resumePosition())) return;
             wakeLock.acquire(10 * 60_000L);
             playing = true;
+            listen(true);
+            tickTimer();
             fill();
             if (output != null) output.play();
             changed();
@@ -362,7 +398,12 @@ final class Player {
 
     private long head() {
         AudioTrack track = output;
-        return track == null ? 0 : wraps + (track.getPlaybackHeadPosition() & 0xffffffffL);
+        if (track == null) return 0;
+        try {
+            return wraps + (track.getPlaybackHeadPosition() & 0xffffffffL);
+        } catch (IllegalStateException released) {
+            return 0; // By the worker, while the main thread was asking.
+        }
     }
 
     /** The head is a 32-bit count, which a long day of hi-res music overflows. */
@@ -373,7 +414,7 @@ final class Player {
     }
 
     private long position() {
-        long[] state = new long[8];
+        long[] state = new long[STATE];
         Native.now(head(), state);
         return state[1];
     }
@@ -410,6 +451,10 @@ final class Player {
             worker.removeCallbacks(release);
             worker.postDelayed(release, RELEASE_AFTER_MS);
         }
+        if (slot() != heardSlot) {
+            forgetHeard();
+            listen(playing);
+        }
         Native.save(ms);
         changed();
         return true;
@@ -439,12 +484,13 @@ final class Player {
                 .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_POWER_SAVING)
                 .build();
         output.setBufferSizeInFrames(target());
+        output.setVolume(volume);
     }
 
     private void closeOutput() {
-        if (output == null) return;
-        output.release();
+        AudioTrack last = output;
         output = null;
+        if (last != null) last.release();
     }
 
     private void fill() {
@@ -453,6 +499,8 @@ final class Player {
         watchForWrap();
         long head = head();
         if (Native.advance(head)) {
+            forgetHeard();
+            listen(true);
             Native.save(0);
             changed();
         }
@@ -490,6 +538,66 @@ final class Player {
         worker.postDelayed(fill, Math.max(wait, 5));
     }
 
+    // The listening history. Pausing does not end a listen, only another track does.
+
+    private long slot() {
+        long[] state = new long[STATE];
+        return Native.now(head(), state) ? state[7] : -1;
+    }
+
+    /** Count the time so far, and go on counting or not. */
+    private void listen(boolean on) {
+        long now = SystemClock.uptimeMillis();
+        if (heardSince != 0) heardMs += now - heardSince;
+        heardSince = on ? now : 0;
+        if (!on || heardSlot != -1) return;
+        long[] state = new long[STATE];
+        if (!Native.now(head(), state)) return;
+        heard = state[0];
+        heardSlot = state[7];
+        heardStarted = System.currentTimeMillis() / 1000;
+        heardMs = 0;
+    }
+
+    private void forgetHeard() {
+        listen(false);
+        if (heardSlot != -1 && heardMs >= 1000) {
+            Native.call("history", Json.of("track", heard, "seconds", heardMs / 1000, "started", heardStarted).toString());
+        }
+        heardSlot = -1;
+    }
+
+    // The sleep timer. The native side decides; this comes back when it says so.
+
+    private final Runnable tickTimer = this::tickTimer;
+
+    private JSONObject askTimer(String action, int minutes) {
+        long local = System.currentTimeMillis();
+        local = (local + TimeZone.getDefault().getOffset(local)) / 1000;
+        JSONObject tick = Json.object(Native.call("timer." + action, Json.of("uptime", SystemClock.elapsedRealtime(),
+                "local", local, "playing", playing, "minutes", minutes).toString()));
+        worker.removeCallbacks(tickTimer);
+        volume = (float) tick.optDouble("volume", 1);
+        if (output != null) output.setVolume(volume);
+        if (tick.optBoolean("pause")) main.post(this::pause);
+        else if (playing && !tick.isNull("again")) worker.postDelayed(tickTimer, tick.optLong("again"));
+        return tick;
+    }
+
+    private void tickTimer() {
+        askTimer("tick", 0);
+    }
+
+    /** {@code state}, {@code start}, {@code track}, {@code extend} or {@code cancel}. */
+    void timer(String action, int minutes, Consumer<JSONObject> done) {
+        worker.post(() -> {
+            JSONObject state = askTimer(action, minutes);
+            // Stopping after the track may mean the next one is buffered in vain.
+            if (output != null && Native.stale()) restart(position());
+            main.post(() -> done.accept(state));
+        });
+    }
+
     private void refill() {
         chunk.clear();
         if (ending == NOT_ENDING) {
@@ -516,6 +624,8 @@ final class Player {
 
     private void stopped() {
         worker.removeCallbacks(fill);
+        worker.removeCallbacks(tickTimer);
+        listen(false);
         playing = false;
         wakeLock.release();
         changed();
@@ -523,7 +633,9 @@ final class Player {
 
     /** The queue is over: rewind to its start and wait there. */
     private void finish(boolean rewind) {
-        if (rewind) Native.editQueue(Native.SELECT, 0, 0);
+        listen(false);
+        forgetHeard();
+        if (rewind) Native.finished();
         closeOutput();
         Native.unload(0);
         resetClock();

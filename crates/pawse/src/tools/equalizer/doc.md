@@ -16,7 +16,7 @@ page (`tools/doc.md`), the bit-perfect reason (`audio_output/src/doc.md`).
   state, the dropdown's label and state), the switch, the toolbar and the profile menu
   (profiles, Save as…, import / export, folder, delete), the save-as and delete dialogs,
   `import` / `export`, `page`.
-- `profiles.rs` — the profile files: `folder`, `list`, `read`, `write`, `delete`,
+- `profiles.rs` and `app_core::eq_profiles` — the profile files: `folder`, `list`, `read`, `write`, `delete`,
   `clean_name`, `same_name` / `contains`, `normalized`.
 - `graph.rs` — the axes (20 Hz–20 kHz log, ±15 dB), `curve`, `Plot`: grid and curve
   painting, the cached curve path; used by the editor and the dialog's preview.
@@ -66,7 +66,7 @@ page (`tools/doc.md`), the bit-perfect reason (`audio_output/src/doc.md`).
   previous selection. Typing selects the best match. Up / Down move the selection from the search
   field: they are caught in the capture phase, because the single-line input swallows
   them.
-- Search is `crate::fuzzy` over model names, best first (equal scores keep the name
+- Search is `app_core::fuzzy` over model names, best first (equal scores keep the name
   order). It runs on the background executor; each keystroke bumps a generation and only
   the newest result is applied, so typing never waits for matching. "No headphones
   match" waits for that result instead of flashing for a stale empty one.

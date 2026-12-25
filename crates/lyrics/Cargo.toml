@@ -7,13 +7,18 @@ publish = false
 [lib]
 path = "src/lib.rs"
 
+[features]
+default = ["web"]
+# Looking lyrics up online. Without it: parsing, word times and writing `.lrc`.
+web = ["dep:anyhow", "dep:log", "dep:roxmltree", "dep:serde", "dep:serde_json", "dep:ureq"]
+
 [dependencies]
-anyhow.workspace = true
-log.workspace = true
-roxmltree = "0.21"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-ureq = "3"
+anyhow = { workspace = true, optional = true }
+log = { workspace = true, optional = true }
+roxmltree = { version = "0.21", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+ureq = { version = "3", optional = true }
 
 [dev-dependencies]
 rstest = "0.26"

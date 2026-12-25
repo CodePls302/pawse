@@ -17,11 +17,11 @@ use ui_resources::i18n::playlist_import_strings;
 
 use crate::library_service::LibraryEvent;
 use crate::localization::tr;
-use crate::playlist_files::FilesOutcome;
 use crate::remote_settings::remote_servers;
 use crate::servers::{PlaylistScope, RemoteError};
 use crate::services::Services;
 use crate::theme_colors::Colors;
+use app_core::playlist_files::FilesOutcome;
 
 const DIALOG_WIDTH: f32 = 480.;
 const RADIO_INDENT: f32 = 24.;

@@ -22,7 +22,6 @@ use crate::track_list::{
 };
 use nucleo_matcher::{Config, Matcher};
 
-use crate::fuzzy::fuzzy_sorted;
 use crate::library_service::LibraryEvent;
 use crate::library_views::album_info::{AlbumInfo, HeightChanged};
 use crate::library_views::track_row::{
@@ -32,6 +31,7 @@ use crate::localization::{LangChanged, tr};
 use crate::now_playing::NavigateToArtistRequested;
 use crate::services::Services;
 use crate::settings_store::SettingsStore;
+use app_core::fuzzy::fuzzy_sorted;
 
 const TOP_PADDING: f32 = 12.;
 const TRACK_ROW_HEIGHT: f32 = 36.;

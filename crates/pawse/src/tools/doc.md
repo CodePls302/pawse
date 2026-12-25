@@ -2,7 +2,7 @@
 
 The Tools screen: utilities that sit next to the player instead of in Settings. Each tool is one `SettingPage` on the shared `ui_components::Settings` widget, so a new tool is a new page in `ToolsView::build_pages`. Pages: Equalizer, AI prompt, Covers, Timer.
 
-Not here: the overlay switching (`MainView::open_tools`, `pawse/src/doc.md`); the sleep timer (`sleep_timer/doc.md`); the Equalizer page (`equalizer/doc.md`); the Covers page (`covers/doc.md`); the screen's strings (`ui_resources/src/doc.md`, `i18n/tools.rs`); the listening-history queries (`music_library/src/doc.md`, "Reading listening history").
+Not here: the overlay switching (`MainView::open_tools`, `pawse/src/doc.md`); the sleep timer (`sleep_timer/doc.md`); the Equalizer page (`equalizer/doc.md`); the Covers page (`covers/doc.md`); the screen's strings (`i18n/src/doc.md`, `i18n/src/tools.rs`); the listening-history queries (`music_library/src/doc.md`, "Reading listening history").
 
 ## Files
 
@@ -10,6 +10,7 @@ Not here: the overlay switching (`MainView::open_tools`, `pawse/src/doc.md`); th
 - `timer.rs` — the Timer page. It only reads `SleepTimer`; field and slider states come from `sleep_timer::controls` (passed in by `MainView`), `duration_field` / `fade_item` from `sleep_timer::settings`. Its automatic-timer row has a Settings button dispatching `OpenSleepTimerSettings`.
 - `ai_prompt/mod.rs` — `AiPromptState`, the page, the `generate` / `copy` / `import_answer` actions.
 - `ai_prompt/options.rs` — `Mode`, `Period`, `Detail`, counts, `PromptOptions`, `language_name`.
+- `app_core::ai_prompt` holds everything but the page, in the files below.
 - `ai_prompt/taste.rs` — `TasteSnapshot` and `gather`: every library read the prompt needs, in one background pass.
 - `ai_prompt/builder.rs` — `build_prompt`, pure: snapshot + options + now to text. Prompt tests live here.
 - `ai_prompt/template.rs` — every sentence of the prompt. Nothing else holds prompt text.

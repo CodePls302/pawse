@@ -29,7 +29,7 @@ use crate::spectrum_view::{self, Placement, SpectrumView};
 use crate::theme_colors::Colors;
 use crate::track_progress_slider::TrackProgressSlider;
 
-pub const COVER_RADIUS: f32 = 12.;
+pub use crate::spectrum_view::paint::COVER_RADIUS;
 const COVER_MARGIN: f32 = 40.;
 const COVER_MIN_SIDE: f32 = 120.;
 const COVER_TEXT_GAP: f32 = 16.;

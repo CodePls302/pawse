@@ -2,7 +2,6 @@
 //! debounced background spectral analysis, in-memory LRU + SQLite caching, and
 //! the non-layout-shifting dock overlay rendered in [`crate::main_view::MainView`].
 
-pub mod analyze;
 pub mod dock;
 
 use std::collections::{HashMap, VecDeque};
@@ -21,7 +20,7 @@ use crate::library_service::LibraryEvent;
 use crate::remote_media::RemoteMedia;
 use crate::services::Services;
 use crate::settings_store::SettingsStore;
-use analyze::{AnalyzeError, FileFingerprint, SPECTROGRAM_VERSION};
+use track_analysis::spectrogram::{AnalyzeError, FileFingerprint, SPECTROGRAM_VERSION};
 
 pub const DEBOUNCE_DELAY: Duration = Duration::from_millis(95);
 const HIDE_GRACE_DELAY: Duration = Duration::from_millis(160);
@@ -644,7 +643,12 @@ fn load_or_analyze(
     }
 
     let analyzed = catch_unwind(AssertUnwindSafe(|| {
-        analyze::analyze_file(&file_path, track.start_offset_ms, track.duration_ms, cancel)
+        track_analysis::spectrogram::analyze_file(
+            &file_path,
+            track.start_offset_ms,
+            track.duration_ms,
+            cancel,
+        )
     }));
 
     match analyzed {

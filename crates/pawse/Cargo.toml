@@ -17,6 +17,8 @@ default = ["self-update"]
 self-update = ["updater/self-update"]
 
 [dependencies]
+app_core = { path = "../app_core" }
+look = { path = "../look" }
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component.workspace = true
@@ -41,6 +43,7 @@ artist_info = { path = "../artist_info" }
 cover_search = { path = "../cover_search" }
 equalizer = { path = "../equalizer" }
 loudness = { path = "../loudness" }
+track_analysis = { path = "../track_analysis" }
 autoeq = { path = "../autoeq" }
 diagnostics = { workspace = true }
 log = { workspace = true }

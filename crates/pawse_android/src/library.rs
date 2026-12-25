@@ -4,18 +4,38 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
+use app_core::fuzzy::fuzzy_sorted;
+use app_core::settings::LibraryLayout;
+use app_core::view_order::{self, AlbumKey, ArtistKey, SectionKey};
+use app_core::{playlist_files, playlist_summary};
+use audio_common::AudioSource as _;
+use audio_common::ReplayGain;
+use i18n::strings;
 use music_indexer::ingest::{settle_derived_rows, to_scan_track};
-use music_indexer::{AUDIO_EXTENSIONS, CUE_EXTENSIONS, ScanEvent, SourceSet};
-use music_library::{
-    AllTracksSort, ArtistGrouping, LibraryRepository, LocalFolder, Result, SqliteLibrary, Track,
+use music_indexer::{
+    AUDIO_EXTENSIONS, CUE_EXTENSIONS, ScanEvent, ScannedTrack, SourceSet, StampedFile,
 };
+use music_library::{
+    AlbumSummary, AllTracksSort, LibraryRepository, LocalFolder, NO_METADATA_ALBUM_ID,
+    NO_METADATA_ARTIST_ID, PlaylistSummary, Result, SqliteLibrary, StoredLoudness, Track,
+};
+use nucleo_matcher::{Config, Matcher};
 
-use crate::rows::{Kind, Row, count, duration};
+use crate::player::Tracks;
+use crate::prefs::{Preferences, Store};
+use crate::rows::{self, Kind, Row, duration};
 use crate::stream::TrackFile;
 
-const GROUPING: ArtistGrouping = ArtistGrouping::AlbumArtist;
 const SEARCH_LIMIT: usize = 200;
+/// How many covers make a mosaic.
+const MOSAIC: usize = 4;
+const LOUDNESS_VERSION: u32 = 1;
+/// A guess from a few places in the file is made while the listener waits.
+const LOUDNESS_BUDGET: Duration = Duration::from_millis(120);
+/// Reading a few places in these means decoding most of the file.
+const SLOW_TO_SAMPLE: [&str; 3] = ["ape", "dsf", "dff"];
 
 /// A file as Android's media index reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,32 +54,148 @@ pub enum Scanned {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum View {
-    Tracks(AllTracksSort),
+    Tracks,
     Albums,
     Artists,
-    Playlists,
+    Genres,
+    /// With what the listener filters them by.
+    Playlists(String),
+    /// All of them, without their groups.
+    EveryPlaylist,
+    /// The playlists a track can be added to.
+    OwnPlaylists,
     Album(i64),
     Artist(i64),
+    Genre(String),
     Playlist(i64),
     Liked,
     Search(String),
+    /// Albums whose files have no picture anywhere.
+    Coverless,
+}
+
+/// What the top of a page says about what it lists.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Summary {
+    pub title: String,
+    pub subtitle: String,
+    pub detail: String,
+    pub covers: Vec<i64>,
+    pub flags: String,
+    pub tracks: usize,
 }
 
 /// Every track once, ready to be searched, shown or played. Built on first use and kept
 /// through a scan, which empties the tables it refills: playback must not notice.
+#[derive(Default)]
 struct Catalog {
-    rows: Vec<Row>,
-    files: Vec<Option<TrackFile>>,
-    lengths: Vec<i64>,
-    haystacks: Vec<String>,
+    tracks: Vec<Listed>,
     by_id: HashMap<i64, usize>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Listed {
+    pub track: Track,
+    pub artists: String,
+    pub album: String,
+}
+
+/// What a track row shows besides its title.
+#[derive(Clone, Copy)]
+struct Look {
+    numbered: bool,
+    artist: bool,
+    album: bool,
+    year: bool,
+    length: bool,
+}
+
+impl Look {
+    fn of(settings: &Preferences) -> Self {
+        Self {
+            numbered: false,
+            artist: settings.playlists_show_artist,
+            album: settings.playlists_show_album,
+            year: settings.playlists_show_year,
+            length: settings.show_track_duration,
+        }
+    }
+
+    fn numbered(settings: &Preferences) -> Self {
+        Self {
+            numbered: true,
+            artist: true,
+            album: false,
+            year: false,
+            length: settings.show_track_duration,
+        }
+    }
+
+    fn row(self, listed: &Listed, discs: bool) -> Row {
+        let track = &listed.track;
+        let mut row = Row::new(Kind::Track, track.id, track.title.as_str());
+        let year = track.year.filter(|year| self.year && *year > 0);
+        row.detail = [
+            self.artist.then_some(listed.artists.as_str()),
+            self.album.then_some(listed.album.as_str()),
+            year.map(|year| year.to_string()).as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+        row.covers.extend(track.cover_art_id);
+        if self.length {
+            row.trail = track.duration_ms.map(duration).unwrap_or_default();
+        }
+        if self.numbered {
+            row.lead = match track.track_number {
+                Some(number) if discs => format!("{}·{number}", track.disc_number),
+                Some(number) => number.to_string(),
+                None => "·".to_string(),
+            };
+        }
+        let marks = [
+            (track.available, rows::GONE, false),
+            (track.liked, rows::LIKED, true),
+            (track.is_cue, rows::CUE, true),
+        ];
+        row.flags.extend(
+            marks
+                .iter()
+                .filter(|(is, _, wanted)| is == wanted)
+                .map(|(_, flag, _)| flag),
+        );
+        row
+    }
+}
+
+/// The filter of a list, in the order it is best shown.
+fn matching<K>(query: &str, names: impl IntoIterator<Item = (K, String)>) -> Vec<K> {
+    fuzzy_sorted(&mut Matcher::new(Config::DEFAULT), query, names)
+}
+
+/// Rows with the heading of every section put before it.
+fn sectioned(rows: Vec<Row>, keys: &[SectionKey]) -> Vec<Row> {
+    let order: Vec<usize> = (0..rows.len()).collect();
+    let mut rows = rows.into_iter();
+    let mut out = Vec::new();
+    for section in view_order::sections(&order, |at| keys[at]) {
+        out.push(Row::header(section.key.label()));
+        out.extend(rows.by_ref().take(section.rows.len()));
+    }
+    out
 }
 
 pub struct Library {
     repo: SqliteLibrary,
+    settings: Arc<Store>,
     lists: Mutex<HashMap<i64, Arc<Vec<Row>>>>,
     last_list: AtomicI64,
     catalog: Mutex<Option<Arc<Catalog>>>,
+    /// Files another app asked to play. They get negative ids and are not kept.
+    guests: Mutex<Vec<Listed>>,
     scanned: AtomicUsize,
 }
 
@@ -67,9 +203,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn has_extension(path: &str, known: &[&str]) -> bool {
-    Path::new(path)
-        .extension()
+fn has_extension(path: &Path, known: &[&str]) -> bool {
+    path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| known.iter().any(|k| k.eq_ignore_ascii_case(extension)))
 }
@@ -85,13 +220,47 @@ fn track_file(track: &Track) -> Option<TrackFile> {
     })
 }
 
+/// Music the decoder plays, in containers the tag reader does not know.
+const UNTAGGED_EXTENSIONS: &[&str] = &["mka", "caf", "mp1", "mp2"];
+
+/// A track that goes by its file's name, provided the decoder can play it.
+fn without_tags(path: &Path) -> anyhow::Result<ScannedTrack> {
+    if let Ok(track) = music_indexer::metadata::read_metadata(path) {
+        return Ok(track);
+    }
+    let decoder = audio_decoder::Decoder::open(path)?;
+    Ok(ScannedTrack {
+        path: path.to_path_buf(),
+        title: path
+            .file_stem()
+            .map(|name| name.to_string_lossy().into_owned()),
+        artist_names: Vec::new(),
+        album_artist_names: Vec::new(),
+        album_title: None,
+        track_number: None,
+        disc_number: None,
+        year: None,
+        release_id: None,
+        release_year: None,
+        genres: Vec::new(),
+        duration_ms: decoder.duration().map(|length| length.as_millis() as u64),
+        cover_art: None,
+        start_offset_ms: None,
+        bitrate: None,
+        is_cue: false,
+        lyrics: Vec::new(),
+    })
+}
+
 impl Library {
-    pub fn open(database: &Path) -> Result<Self> {
+    pub fn open(database: &Path, settings: Arc<Store>) -> Result<Self> {
         Ok(Self {
             repo: SqliteLibrary::open_at(database)?,
+            settings,
             lists: Mutex::default(),
             last_list: AtomicI64::new(0),
             catalog: Mutex::default(),
+            guests: Mutex::default(),
             scanned: AtomicUsize::new(0),
         })
     }
@@ -112,7 +281,7 @@ impl Library {
         match self.scan_files(roots, files) {
             Ok(false) => Scanned::Unchanged,
             Ok(true) => {
-                *lock(&self.catalog) = None;
+                self.forget();
                 Scanned::Changed
             }
             Err(error) => {
@@ -122,14 +291,29 @@ impl Library {
         }
     }
 
-    fn scan_files(&self, roots: &[String], files: Vec<MediaFile>) -> Result<bool> {
+    /// What was read of the library is out of date.
+    pub fn forget(&self) {
+        *lock(&self.catalog) = None;
+    }
+
+    fn scan_files(&self, roots: &[String], mut files: Vec<MediaFile>) -> Result<bool> {
+        let chosen = self.settings.with(|s| s.music_folders.clone());
+        if !chosen.is_empty() {
+            files.retain(|file| {
+                chosen
+                    .iter()
+                    .any(|folder| Path::new(&file.path).starts_with(folder))
+            });
+        }
+        let playlists = self.playlist_files(&files);
         let pick = |known: &[&str]| -> Vec<PathBuf> {
             files
                 .iter()
-                .filter(|file| has_extension(&file.path, known))
+                .filter(|file| has_extension(Path::new(&file.path), known))
                 .map(|file| PathBuf::from(&file.path))
                 .collect()
         };
+        let mut untagged = pick(UNTAGGED_EXTENSIONS);
         let sources = SourceSet {
             cue_files: pick(CUE_EXTENSIONS),
             audio_files: pick(AUDIO_EXTENSIONS),
@@ -137,6 +321,7 @@ impl Library {
             fingerprint: music_indexer::fingerprint(
                 files
                     .into_iter()
+                    .filter(|file| !playlist_file::is_playlist(Path::new(&file.path)))
                     .map(|file| (file.path, u128::from(file.modified), file.size))
                     .collect(),
             ),
@@ -150,7 +335,7 @@ impl Library {
         if self.repo.scan_fingerprint()?.as_ref() == Some(&sources.fingerprint)
             && self.repo.scan_folders()?.as_ref() == Some(&folders_key)
         {
-            return Ok(false);
+            return self.follow_playlist_files(playlists, &folders, false);
         }
 
         let fingerprint = sources.fingerprint.clone();
@@ -180,9 +365,16 @@ impl Library {
                 ScanEvent::Track(track) => session.add_track(to_scan_track(track))?,
                 ScanEvent::Progress { scanned } => self.scanned.store(scanned, Ordering::Relaxed),
                 ScanEvent::Error { path, error } => {
-                    log::warn!("cannot index {}: {error}", path.display());
+                    log::warn!("no tags in {}: {error}", path.display());
+                    untagged.push(path);
                 }
                 ScanEvent::Complete => completed = true,
+            }
+        }
+        for path in untagged {
+            match without_tags(&path) {
+                Ok(track) => session.add_track(to_scan_track(track.into_prepared(None)))?,
+                Err(error) => log::warn!("cannot play {}: {error}", path.display()),
             }
         }
         if parser.join().is_err() || !completed {
@@ -193,8 +385,43 @@ impl Library {
         session.finish()?;
         settle_derived_rows(&self.repo, "scan");
         self.repo.set_scan_meta(&fingerprint, &folders_key)?;
+        self.follow_playlist_files(playlists, &folders, true)?;
         self.repo.maintain_storage()?;
         Ok(true)
+    }
+
+    /// The playlist files to follow, `None` for not doing that.
+    fn playlist_files(&self, files: &[MediaFile]) -> Option<Vec<StampedFile>> {
+        self.settings.with(|s| s.folder_playlists).then(|| {
+            files
+                .iter()
+                .filter(|file| playlist_file::is_playlist(Path::new(&file.path)))
+                .map(|file| StampedFile {
+                    path: PathBuf::from(&file.path),
+                    mtime: file.modified as i64,
+                    size: file.size as i64,
+                })
+                .collect()
+        })
+    }
+
+    fn follow_playlist_files(
+        &self,
+        files: Option<Vec<StampedFile>>,
+        folders: &[LocalFolder],
+        full: bool,
+    ) -> Result<bool> {
+        let Some(files) = files else {
+            return self.repo.clear_file_playlists();
+        };
+        let offline: Vec<PathBuf> = folders
+            .iter()
+            .filter(|folder| !folder.available)
+            .map(|folder| PathBuf::from(&folder.path))
+            .collect();
+        let before = self.repo.file_playlist_stamps()?;
+        playlist_files::sync_folder(&self.repo, &files, &offline, full)?;
+        Ok(before != self.repo.file_playlist_stamps()?)
     }
 
     fn folders(&self, roots: &[String]) -> Result<Vec<LocalFolder>> {
@@ -215,18 +442,6 @@ impl Library {
         Ok(folders)
     }
 
-    pub fn track_file(&self, id: i64) -> Option<TrackFile> {
-        let catalog = self.catalog().ok()?;
-        catalog.files[*catalog.by_id.get(&id)?].clone()
-    }
-
-    pub fn length_ms(&self, id: i64) -> i64 {
-        self.catalog()
-            .ok()
-            .and_then(|catalog| catalog.lengths.get(*catalog.by_id.get(&id)?).copied())
-            .unwrap_or(0)
-    }
-
     /// Build a list and return a handle for [`list`](Self::list). Handles are looked up,
     /// not dereferenced, so a stale one is an empty list and never a dangling pointer.
     pub fn open_list(&self, rows: Vec<Row>) -> i64 {
@@ -244,117 +459,247 @@ impl Library {
     }
 
     pub fn rows(&self, view: &View) -> Result<Vec<Row>> {
+        let settings = self.settings.get();
         match view {
-            View::Tracks(sort) => {
-                let tracks = self.repo.all_tracks_sorted(*sort, sort.default_desc())?;
-                self.track_rows(tracks, false)
+            View::Tracks => {
+                let mut tracks = self
+                    .repo
+                    .all_tracks_sorted(settings.all_tracks_sort, settings.all_tracks_sort_desc)?;
+                tracks.retain(|track| track.available);
+                let mut look = Look::of(&settings);
+                look.album |= settings.all_tracks_sort == AllTracksSort::Album;
+                look.year |= settings.all_tracks_sort == AllTracksSort::Year;
+                self.track_rows(tracks, look)
             }
-            View::Albums => self.album_rows(None),
-            View::Artists => Ok(self
-                .repo
-                .artists(GROUPING)?
-                .into_iter()
-                .map(|artist| {
-                    let mut row = Row::new(Kind::Artist, artist.id, artist.name);
-                    row.detail = count(artist.track_count, "track");
-                    row
-                })
-                .collect::<Vec<_>>())
-            .and_then(|rows| self.with_artist_covers(rows)),
-            View::Playlists => self.playlist_rows(),
-            View::Album(id) => self.track_rows(self.repo.tracks_for_album(*id)?, true),
+            View::Albums => self.albums(&settings),
+            View::Artists => self.artists(&settings),
+            View::Genres => {
+                let covers = self.repo.genre_album_covers(None)?;
+                Ok(self
+                    .repo
+                    .genres(None)?
+                    .into_iter()
+                    .map(|genre| {
+                        let mut row = Row::new(Kind::Genre, 0, genre.name);
+                        row.detail = strings().n_tracks(genre.track_count);
+                        row.covers = mosaic(covers.get(&genre.key));
+                        row.key = genre.key;
+                        row
+                    })
+                    .collect())
+            }
+            View::Playlists(filter) if filter.trim().is_empty() => self.playlists(&settings),
+            View::Playlists(filter) => {
+                let all = self.rows(&View::EveryPlaylist)?;
+                Ok(pick(filter.trim(), all, |row| row.title.clone()))
+            }
+            View::EveryPlaylist => {
+                let covers = self.repo.playlist_cover_ids()?;
+                let all = self.repo.playlists()?;
+                Ok(all.iter().map(|p| playlist_row(p, &covers)).collect())
+            }
+            View::OwnPlaylists => {
+                let covers = self.repo.playlist_cover_ids()?;
+                Ok(self
+                    .repo
+                    .playlists()?
+                    .iter()
+                    .filter(|playlist| playlist.file_path.is_none())
+                    .map(|playlist| playlist_row(playlist, &covers))
+                    .collect())
+            }
+            View::Album(id) => {
+                let tracks = self.repo.tracks_for_album(*id)?;
+                self.album_tracks(tracks, &settings)
+            }
             View::Artist(id) => {
-                let mut rows = self.album_rows(Some(*id))?;
-                let tracks = self.repo.tracks_by_artist(*id, GROUPING)?;
-                if !rows.is_empty() {
-                    rows.insert(0, Row::header("Albums"));
-                    rows.push(Row::header("Tracks"));
+                let mut rows = Vec::new();
+                for album in self.repo.albums()? {
+                    if album.artist_id == Some(*id) {
+                        let mut row = album_row(&album);
+                        row.detail = year_of(&album);
+                        row.trail = String::new();
+                        rows.push(row);
+                    }
                 }
-                rows.extend(self.track_rows(tracks, false)?);
+                let tracks = self.repo.tracks_by_artist(*id, settings.artists_grouping)?;
+                if !rows.is_empty() {
+                    rows.insert(0, Row::header(strings().tab_albums.clone()));
+                    rows.push(Row::header(strings().all_tracks.clone()));
+                }
+                let mut look = Look::of(&settings);
+                look.artist =
+                    settings.artists_grouping == music_library::ArtistGrouping::TrackArtist;
+                look.album = true;
+                rows.extend(self.track_rows(shown(tracks, false), look)?);
                 Ok(rows)
             }
-            View::Playlist(id) => self.track_rows(self.repo.tracks_for_playlist(*id)?, false),
-            View::Liked => self.track_rows(self.repo.liked_tracks()?, false),
-            View::Search(query) => self.search(query),
+            View::Genre(key) => {
+                let tracks = self.repo.tracks_by_genre(
+                    key,
+                    settings.genres_sort,
+                    settings.genres_sort_desc,
+                    None,
+                )?;
+                self.track_rows(shown(tracks, false), Look::of(&settings))
+            }
+            View::Playlist(id) => self.ordered_rows(self.repo.tracks_for_playlist(*id)?, &settings),
+            View::Liked => self.ordered_rows(self.repo.liked_tracks()?, &settings),
+            View::Search(query) => self.search(query, &settings),
+            View::Coverless => Ok(self
+                .repo
+                .albums()?
+                .iter()
+                .filter(|album| album.cover_art_id.is_none() && album.id != NO_METADATA_ALBUM_ID)
+                .map(album_row)
+                .collect()),
         }
     }
 
-    fn track_rows(&self, mut tracks: Vec<Track>, numbered: bool) -> Result<Vec<Row>> {
-        tracks.retain(|track| track.available);
+    fn listed(&self, tracks: Vec<Track>, album: bool) -> Result<Vec<Listed>> {
         let ids: Vec<i64> = tracks.iter().map(|track| track.id).collect();
         let mut artists = self.repo.track_artists_map(&ids)?;
-        let discs = tracks.iter().map(|t| t.disc_number).max().unwrap_or(1) > 1;
+        let mut albums = if album {
+            self.repo.track_albums_map(&ids)?
+        } else {
+            HashMap::new()
+        };
         Ok(tracks
             .into_iter()
-            .map(|track| {
-                let mut row = Row::new(Kind::Track, track.id, track.title);
-                row.detail = artists.remove(&track.id).unwrap_or_default().join(", ");
-                row.cover = track.cover_art_id.unwrap_or(0);
-                row.trail = track.duration_ms.map(duration).unwrap_or_default();
-                if numbered {
-                    row.lead = match track.track_number {
-                        Some(number) if discs => format!("{}·{number}", track.disc_number),
-                        Some(number) => number.to_string(),
-                        None => "·".to_string(),
-                    };
-                }
-                row
+            .map(|track| Listed {
+                artists: artists.remove(&track.id).unwrap_or_default().join(", "),
+                album: albums.remove(&track.id).unwrap_or_default(),
+                track,
             })
             .collect())
     }
 
-    fn album_rows(&self, artist: Option<i64>) -> Result<Vec<Row>> {
-        Ok(self
-            .repo
-            .albums()?
-            .into_iter()
-            .filter(|album| artist.is_none() || album.artist_id == artist)
-            .map(|album| {
-                let year = album.year.map(|year| year.to_string()).unwrap_or_default();
-                let title = if album.title.is_empty() {
-                    "Unknown album".to_string()
-                } else {
-                    album.title
-                };
-                let mut row = Row::new(Kind::Album, album.id, title);
-                row.cover = album.cover_art_id.unwrap_or(0);
-                if artist.is_some() {
-                    row.detail = year;
-                } else {
-                    row.detail = album.artist_name;
-                    row.trail = year;
-                }
-                row
-            })
-            .collect())
+    fn track_rows(&self, tracks: Vec<Track>, look: Look) -> Result<Vec<Row>> {
+        let tracks = self.listed(tracks, look.album)?;
+        Ok(tracks.iter().map(|track| look.row(track, false)).collect())
     }
 
-    fn with_artist_covers(&self, mut rows: Vec<Row>) -> Result<Vec<Row>> {
-        let covers = self.repo.artist_album_covers(GROUPING)?;
-        for row in &mut rows {
-            row.cover = covers
-                .get(&row.id)
-                .and_then(|covers| covers.first())
-                .copied()
-                .unwrap_or(0);
+    /// Rows the listener can move: each knows its place, also when others are hidden.
+    fn ordered_rows(&self, tracks: Vec<Track>, settings: &Preferences) -> Result<Vec<Row>> {
+        let keep = |track: &Track| track.available || settings.playlists_show_unavailable;
+        let places: Vec<usize> = (0..tracks.len()).filter(|&at| keep(&tracks[at])).collect();
+        let tracks = shown(tracks, settings.playlists_show_unavailable);
+        let mut rows = self.track_rows(tracks, Look::of(settings))?;
+        for (row, place) in rows.iter_mut().zip(places) {
+            row.key = place.to_string();
         }
         Ok(rows)
     }
 
-    fn playlist_rows(&self) -> Result<Vec<Row>> {
-        let mut liked = Row::new(Kind::Liked, 0, "Liked");
-        liked.detail = count(self.repo.liked_tracks()?.len() as i64, "track");
+    fn album_tracks(&self, tracks: Vec<Track>, settings: &Preferences) -> Result<Vec<Row>> {
+        let tracks = self.listed(shown(tracks, false), false)?;
+        let discs = tracks.iter().any(|t| t.track.disc_number > 1);
+        let look = Look::numbered(settings);
+        let mut rows = Vec::new();
+        let mut disc = None;
+        for listed in &tracks {
+            let number = listed.track.disc_number;
+            if discs && disc.replace(number) != Some(number) {
+                rows.push(Row::header(strings().disc(number.max(1) as u32)));
+            }
+            rows.push(look.row(listed, false));
+        }
+        Ok(rows)
+    }
+
+    fn albums(&self, settings: &Preferences) -> Result<Vec<Row>> {
+        let albums = self.repo.albums()?;
+        let keys: Vec<AlbumKey> = albums.iter().map(AlbumKey::of).collect();
+        let sort = settings.albums_sort;
+        let order = view_order::order_albums(&keys, sort, settings.albums_sort_desc);
+        let genres = if settings.albums_show_genre && settings.albums_layout == LibraryLayout::List
+        {
+            self.repo.album_genres_map()?
+        } else {
+            HashMap::new()
+        };
+        let rows = order
+            .iter()
+            .map(|&at| {
+                let album = &albums[at];
+                let mut row = album_row(album);
+                if !settings.albums_show_artist {
+                    row.detail = String::new();
+                }
+                if !settings.albums_show_year {
+                    row.trail = String::new();
+                }
+                if let Some(genres) = genres.get(&album.id) {
+                    row.lead = genres.join(", ");
+                }
+                row
+            })
+            .collect();
+        if !settings.albums_grouped {
+            return Ok(rows);
+        }
+        let sections: Vec<_> = order.iter().map(|&at| keys[at].section(sort)).collect();
+        Ok(sectioned(rows, &sections))
+    }
+
+    fn artists(&self, settings: &Preferences) -> Result<Vec<Row>> {
+        let grouping = settings.artists_grouping;
+        let artists = self.repo.artists(grouping)?;
+        let covers = self.repo.artist_album_covers(grouping)?;
+        let keys: Vec<ArtistKey> = artists.iter().map(ArtistKey::of).collect();
+        let sort = settings.artists_sort;
+        let order = view_order::order_artists(&keys, sort, settings.artists_sort_desc);
+        let rows = order
+            .iter()
+            .map(|&at| {
+                let artist = &artists[at];
+                let name = if artist.id == NO_METADATA_ARTIST_ID {
+                    strings().no_metadata.to_string()
+                } else {
+                    artist.name.clone()
+                };
+                let mut row = Row::new(Kind::Artist, artist.id, name);
+                row.detail = strings().n_tracks(artist.track_count);
+                row.covers = mosaic(covers.get(&artist.id));
+                row
+            })
+            .collect();
+        if !settings.artists_grouped || sort != app_core::settings::ArtistsSort::Name {
+            return Ok(rows);
+        }
+        let sections: Vec<_> = order.iter().map(|&at| keys[at].section()).collect();
+        Ok(sectioned(rows, &sections))
+    }
+
+    /// Pinned ones, then the groups with what they hold, then the rest.
+    fn playlists(&self, settings: &Preferences) -> Result<Vec<Row>> {
         let covers = self.repo.playlist_cover_ids()?;
-        let mut rows = vec![liked];
-        rows.extend(self.repo.playlists()?.into_iter().map(|playlist| {
-            let mut row = Row::new(Kind::Playlist, playlist.id, playlist.name);
-            row.detail = count(playlist.track_count, "track");
-            row.cover = playlist
-                .cover_art_id
-                .or_else(|| covers.get(&playlist.id)?.first().copied())
-                .unwrap_or(0);
-            row
-        }));
+        let playlists = self.repo.playlists()?;
+        let groups = self.repo.playlist_groups()?;
+        let known: HashSet<i64> = groups.iter().map(|group| group.id).collect();
+        let row = |playlist| playlist_row(playlist, &covers);
+        let mut rows: Vec<Row> = playlists.iter().filter(|p| p.pinned).map(row).collect();
+        for group in groups {
+            let members: Vec<&PlaylistSummary> = playlists
+                .iter()
+                .filter(|p| !p.pinned && p.group_id == Some(group.id))
+                .collect();
+            let mut fold = Row::new(Kind::Group, group.id, group.name);
+            fold.trail = members.len().to_string();
+            if settings.collapsed_playlist_groups.contains(&group.id) {
+                fold.flags.push(rows::FOLDED);
+                rows.push(fold);
+            } else {
+                rows.push(fold);
+                rows.extend(members.into_iter().map(row));
+            }
+        }
+        rows.extend(
+            playlists
+                .iter()
+                .filter(|p| !p.pinned && !p.group_id.is_some_and(|group| known.contains(&group)))
+                .map(row),
+        );
         Ok(rows)
     }
 
@@ -364,62 +709,92 @@ impl Library {
         }
         let mut tracks = self.repo.all_tracks()?;
         tracks.retain(|track| track.available);
-        let files = tracks.iter().map(track_file).collect();
-        let lengths = tracks.iter().map(|t| t.duration_ms.unwrap_or(0)).collect();
-        let ids: Vec<i64> = tracks.iter().map(|track| track.id).collect();
-        let mut albums = self.repo.track_albums_map(&ids)?;
-        let rows = self.track_rows(tracks, false)?;
+        let tracks = self.listed(tracks, true)?;
         let catalog = Arc::new(Catalog {
-            haystacks: rows
-                .iter()
-                .map(|row| {
-                    let album = albums.remove(&row.id).unwrap_or_default();
-                    format!("{} {} {album}", row.title, row.detail).to_lowercase()
-                })
-                .collect(),
-            by_id: rows
+            by_id: tracks
                 .iter()
                 .enumerate()
-                .map(|(i, row)| (row.id, i))
+                .map(|(at, listed)| (listed.track.id, at))
                 .collect(),
-            rows,
-            files,
-            lengths,
+            tracks,
         });
         *lock(&self.catalog) = Some(Arc::clone(&catalog));
         Ok(catalog)
     }
 
-    fn search(&self, query: &str) -> Result<Vec<Row>> {
-        let query = query.to_lowercase();
-        let terms: Vec<&str> = query.split_whitespace().collect();
-        if terms.is_empty() {
+    /// A track of the library, or one another app sent.
+    pub fn find(&self, id: i64) -> Option<Listed> {
+        if id < 0 {
+            return lock(&self.guests)
+                .iter()
+                .find(|g| g.track.id == id)
+                .cloned();
+        }
+        let catalog = self.catalog().ok()?;
+        catalog.tracks.get(*catalog.by_id.get(&id)?).cloned()
+    }
+
+    fn search(&self, query: &str, settings: &Preferences) -> Result<Vec<Row>> {
+        let query = query.trim();
+        if query.is_empty() {
             return Ok(Vec::new());
         }
-        let hit = |hay: &str| terms.iter().all(|term| hay.contains(term));
-        let named = |rows: Vec<Row>| -> Vec<Row> {
-            rows.into_iter()
-                .filter(|row| hit(&row.title.to_lowercase()))
-                .take(SEARCH_LIMIT)
-                .collect()
+        let grouping = settings.artists_grouping;
+        let names = self.repo.artist_search_haystacks(grouping)?;
+        let artists = pick(query, self.artists(settings)?, |row| {
+            names.get(&row.id).unwrap_or(&row.title).clone()
+        });
+        let haystacks: HashMap<i64, String> = self
+            .repo
+            .album_search_entries()?
+            .into_iter()
+            .map(|entry| (entry.album_id, entry.haystack))
+            .collect();
+        let albums = self.repo.albums()?.iter().map(album_row).collect();
+        let albums = pick(query, albums, |row| {
+            haystacks.get(&row.id).unwrap_or(&row.title).clone()
+        });
+        let genres = if settings.genres_enabled {
+            pick(query, self.rows(&View::Genres)?, |row| row.title.clone())
+        } else {
+            Vec::new()
+        };
+        let playlists = if settings.playlists_enabled {
+            pick(query, self.rows(&View::EveryPlaylist)?, |row| {
+                row.title.clone()
+            })
+        } else {
+            Vec::new()
         };
         let catalog = self.catalog()?;
-        let tracks = catalog
-            .rows
-            .iter()
-            .zip(&catalog.haystacks)
-            .filter(|(_, hay)| hit(hay))
-            .map(|(row, _)| row.clone())
-            .take(SEARCH_LIMIT)
-            .collect();
+        let look = Look {
+            album: true,
+            ..Look::of(settings)
+        };
+        let tracks = matching(
+            query,
+            catalog.tracks.iter().map(|listed| {
+                let title = &listed.track.title;
+                (
+                    listed,
+                    format!("{title} {} {}", listed.artists, listed.album),
+                )
+            }),
+        )
+        .into_iter()
+        .take(SEARCH_LIMIT)
+        .map(|listed| look.row(listed, false))
+        .collect();
         let mut found = Vec::new();
         for (title, rows) in [
-            ("Artists", named(self.rows(&View::Artists)?)),
-            ("Albums", named(self.album_rows(None)?)),
-            ("Tracks", tracks),
+            (&strings().tab_artists, artists),
+            (&strings().tab_albums, albums),
+            (&strings().tab_playlists, playlists),
+            (&strings().tab_genres, genres),
+            (&strings().all_tracks, tracks),
         ] {
             if !rows.is_empty() {
-                found.push(Row::header(title));
+                found.push(Row::header(title.clone()));
                 found.extend(rows);
             }
         }
@@ -428,29 +803,86 @@ impl Library {
 
     /// One row per id, in order; tracks the library lost keep their slot.
     pub fn rows_for(&self, ids: &[i64]) -> Result<Vec<Row>> {
-        let catalog = self.catalog()?;
+        let look = Look {
+            artist: true,
+            album: false,
+            year: false,
+            ..self.settings.with(Look::of)
+        };
         Ok(ids
             .iter()
-            .map(|id| {
-                catalog.by_id.get(id).map_or_else(
-                    || Row::new(Kind::Track, *id, "Unavailable"),
-                    |&index| catalog.rows[index].clone(),
-                )
+            .map(|id| match self.find(*id) {
+                Some(listed) => look.row(&listed, false),
+                None => {
+                    let mut row = Row::new(Kind::Track, *id, strings().unknown.clone());
+                    row.flags.push(rows::GONE);
+                    row
+                }
             })
             .collect())
     }
 
     pub fn known_tracks(&self) -> Result<HashSet<i64>> {
-        Ok(self.catalog()?.by_id.keys().copied().collect())
+        let mut known: HashSet<i64> = self.catalog()?.by_id.keys().copied().collect();
+        known.extend(lock(&self.guests).iter().map(|guest| guest.track.id));
+        Ok(known)
+    }
+
+    /// Take in files another app handed over. Those the library has are played from there.
+    pub fn welcome(&self, files: &[PathBuf]) -> Result<Vec<i64>> {
+        let paths: Vec<String> = files
+            .iter()
+            .map(|file| file.to_string_lossy().into_owned())
+            .collect();
+        let known = self.repo.local_items_by_path(&paths)?;
+        let mut ids = Vec::new();
+        for (file, path) in files.iter().zip(&paths) {
+            if let Some(items) = known.get(path).filter(|items| !items.is_empty()) {
+                ids.extend(items);
+                continue;
+            }
+            let name = file.file_stem().unwrap_or_default().to_string_lossy();
+            let tags = music_indexer::metadata::read_metadata(file)
+                .or_else(|_| without_tags(file))
+                .ok();
+            let mut guests = lock(&self.guests);
+            let id = -(guests.len() as i64) - 1;
+            let tags = tags.as_ref();
+            guests.push(Listed {
+                artists: tags.map(|t| t.artist_names.join(", ")).unwrap_or_default(),
+                album: tags.and_then(|t| t.album_title.clone()).unwrap_or_default(),
+                track: Track {
+                    id,
+                    path: path.clone(),
+                    title: tags
+                        .and_then(|t| t.title.clone())
+                        .unwrap_or_else(|| name.into_owned()),
+                    album_id: None,
+                    track_number: None,
+                    disc_number: 1,
+                    duration_ms: tags.and_then(|t| t.duration_ms).map(|ms| ms as i64),
+                    year: tags.and_then(|t| t.year),
+                    cover_art_id: None,
+                    start_offset_ms: 0,
+                    liked: false,
+                    bitrate: tags.and_then(|t| t.bitrate),
+                    is_cue: false,
+                    available: true,
+                },
+            });
+            ids.push(id);
+        }
+        Ok(ids)
     }
 
     /// The album or artist page a track belongs to.
     pub fn related(&self, track: i64, artist: bool) -> Result<Option<Row>> {
         if artist {
+            let grouping = self.settings.with(|s| s.artists_grouping);
             for (credited, _) in self.repo.track_artists_with_ids(track)? {
                 let Some(id) = self
                     .repo
-                    .listed_artist_for_credit(track, credited, GROUPING)?
+                    .listed_artist_for_credit(track, credited, grouping)?
                 else {
                     continue;
                 };
@@ -462,10 +894,131 @@ impl Library {
         let Some(album) = self.repo.track(track)?.and_then(|track| track.album_id) else {
             return Ok(None);
         };
-        Ok(self
-            .album_rows(None)?
-            .into_iter()
-            .find(|row| row.id == album))
+        let albums = self.repo.albums()?;
+        Ok(albums.iter().find(|row| row.id == album).map(album_row))
+    }
+
+    /// The header of a page.
+    pub fn summary(&self, view: &View) -> Result<Summary> {
+        let settings = self.settings.get();
+        let tracks = match view {
+            View::Album(id) => shown(self.repo.tracks_for_album(*id)?, false),
+            View::Artist(id) => shown(
+                self.repo.tracks_by_artist(*id, settings.artists_grouping)?,
+                false,
+            ),
+            View::Genre(key) => shown(
+                self.repo
+                    .tracks_by_genre(key, settings.genres_sort, false, None)?,
+                false,
+            ),
+            View::Playlist(id) => shown(
+                self.repo.tracks_for_playlist(*id)?,
+                settings.playlists_show_unavailable,
+            ),
+            View::Liked => shown(
+                self.repo.liked_tracks()?,
+                settings.playlists_show_unavailable,
+            ),
+            _ => Vec::new(),
+        };
+        let total = playlist_summary::total_ms(tracks.iter().map(|track| track.duration_ms));
+        let mut summary = Summary {
+            tracks: tracks.len(),
+            detail: format!(
+                "{} · {}",
+                strings().n_tracks(tracks.len() as i64),
+                playlist_summary::fmt_total(total)
+            ),
+            covers: playlist_summary::distinct_ids(
+                tracks.iter().map(|track| track.cover_art_id),
+                MOSAIC,
+            ),
+            ..Summary::default()
+        };
+        match view {
+            View::Album(id) => {
+                let albums = self.repo.albums()?;
+                if let Some(album) = albums.iter().find(|album| album.id == *id) {
+                    let row = album_row(album);
+                    summary.title = row.title;
+                    summary.covers = row.covers;
+                    summary.subtitle = row.detail;
+                    let genres = self.repo.album_genres(*id)?.join(", ");
+                    for part in [row.trail, genres] {
+                        if !part.is_empty() {
+                            summary.detail = format!("{} · {part}", summary.detail);
+                        }
+                    }
+                }
+            }
+            View::Artist(id) => {
+                summary.title = self.repo.artist_name(*id)?.unwrap_or_default();
+            }
+            View::Playlist(id) => {
+                let playlists = self.repo.playlists()?;
+                if let Some(playlist) = playlists.iter().find(|playlist| playlist.id == *id) {
+                    let row = playlist_row(playlist, &HashMap::new());
+                    summary.title = row.title;
+                    summary.flags = row.flags;
+                    if playlist.cover_art_id.is_some() {
+                        summary.covers = row.covers;
+                    }
+                }
+            }
+            View::Liked => summary.title = strings().tab_liked.to_string(),
+            View::Genre(key) => {
+                let genre = self
+                    .rows(&View::Genres)?
+                    .into_iter()
+                    .find(|row| row.key == *key);
+                summary.title = genre.map(|row| row.title).unwrap_or_default();
+            }
+            _ => {}
+        }
+        if matches!(view, View::Playlist(_) | View::Liked | View::Genre(_)) {
+            let ids: Vec<i64> = tracks.iter().map(|track| track.id).collect();
+            let artists = self.repo.track_artists_map(&ids)?;
+            let names = ids
+                .iter()
+                .filter_map(|id| artists.get(id)?.first())
+                .map(String::as_str);
+            summary.subtitle = playlist_summary::top_names(names, 3).join(", ");
+        }
+        Ok(summary)
+    }
+
+    /// The loudness kept for a track, or a quick guess that is then kept.
+    fn loudness(&self, id: i64, file: &TrackFile) -> Option<ReplayGain> {
+        let stored = self.repo.loudness_values(LOUDNESS_VERSION).ok()?;
+        if let Some(row) = stored.iter().find(|row| row.item_id == id) {
+            let (lufs, peak) = (row.lufs, row.peak);
+            return Some(loudness::Measurement { lufs, peak }.replay_gain());
+        }
+        if has_extension(&file.path, &SLOW_TO_SAMPLE) {
+            return None;
+        }
+        let span = loudness::Span {
+            start: Duration::from_millis(file.start_ms),
+            length: file.duration_ms.map(Duration::from_millis),
+        };
+        let measured = std::panic::catch_unwind(|| {
+            let mut decoder = audio_decoder::Decoder::open(&file.path).ok()?;
+            loudness::quick(&mut decoder, span, Some(Instant::now() + LOUDNESS_BUDGET))
+        });
+        let estimate = measured.ok().flatten()?;
+        let row = StoredLoudness {
+            item_id: id,
+            full: estimate.full,
+            lufs: estimate.measurement.lufs,
+            peak: estimate.measurement.peak,
+        };
+        if id > 0
+            && let Err(error) = self.repo.save_loudness(LOUDNESS_VERSION, &row)
+        {
+            log::warn!("cannot keep a loudness: {error}");
+        }
+        Some(estimate.measurement.replay_gain())
     }
 
     pub fn cover(&self, id: i64, large: bool) -> Option<Vec<u8>> {
@@ -490,6 +1043,92 @@ impl Library {
     }
 }
 
+/// Rows for the player, which knows tracks by id only.
+impl Tracks for Library {
+    fn file(&self, id: i64) -> Option<TrackFile> {
+        track_file(&self.find(id)?.track)
+    }
+
+    fn length_ms(&self, id: i64) -> u64 {
+        let length = self.find(id).and_then(|listed| listed.track.duration_ms);
+        length.and_then(|ms| u64::try_from(ms).ok()).unwrap_or(0)
+    }
+
+    fn continues(&self, current: i64, next: i64) -> bool {
+        match (self.find(current), self.find(next)) {
+            (Some(current), Some(next)) => {
+                app_core::crossfade::continues_album(&current.track, &next.track)
+            }
+            _ => false,
+        }
+    }
+
+    fn measured_gain(&self, id: i64, file: &TrackFile) -> Option<ReplayGain> {
+        self.loudness(id, file)
+    }
+}
+
+fn shown(mut tracks: Vec<Track>, unavailable: bool) -> Vec<Track> {
+    tracks.retain(|track| track.available || unavailable);
+    tracks
+}
+
+fn mosaic(covers: Option<&Vec<i64>>) -> Vec<i64> {
+    covers.map_or(Vec::new(), |ids| ids.iter().take(MOSAIC).copied().collect())
+}
+
+fn year_of(album: &AlbumSummary) -> String {
+    let year = album.year.filter(|year| *year > 0);
+    year.map(|year| year.to_string()).unwrap_or_default()
+}
+
+fn album_row(album: &AlbumSummary) -> Row {
+    let title = if album.id == NO_METADATA_ALBUM_ID || album.title.is_empty() {
+        strings().no_metadata.to_string()
+    } else {
+        album.title.clone()
+    };
+    let mut row = Row::new(Kind::Album, album.id, title);
+    row.covers.extend(album.cover_art_id);
+    row.detail = album.artist_name.clone();
+    row.trail = year_of(album);
+    row
+}
+
+fn playlist_row(playlist: &PlaylistSummary, covers: &HashMap<i64, Vec<i64>>) -> Row {
+    let mut row = Row::new(Kind::Playlist, playlist.id, playlist.name.as_str());
+    row.detail = strings().n_tracks(playlist.track_count);
+    row.covers = match playlist.cover_art_id {
+        Some(cover) => vec![cover],
+        None => mosaic(covers.get(&playlist.id)),
+    };
+    let styled = playlist.theme_override.is_some() || playlist.spectrum_override.is_some();
+    let marks = [
+        (playlist.pinned, rows::PINNED),
+        (playlist.file_path.is_some(), rows::FROM_FILE),
+        (styled, rows::STYLED),
+    ];
+    row.flags
+        .extend(marks.iter().filter(|(on, _)| *on).map(|(_, flag)| flag));
+    row
+}
+
+fn pick(query: &str, rows: Vec<Row>, name: impl Fn(&Row) -> String) -> Vec<Row> {
+    let rows: Vec<Row> = rows
+        .into_iter()
+        .filter(|row| row.kind != Kind::Header)
+        .collect();
+    let order = matching(
+        query,
+        rows.iter().enumerate().map(|(at, row)| (at, name(row))),
+    );
+    order
+        .into_iter()
+        .take(SEARCH_LIMIT)
+        .map(|at| rows[at].clone())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -505,8 +1144,10 @@ mod tests {
             let root = scratch_dir(name);
             let database = root.join("db").join("library.db");
             let _ = std::fs::remove_file(&database);
+            let _ = std::fs::remove_file(root.join("settings.json"));
+            let settings = Arc::new(Store::open(&root, "{}"));
             Self {
-                library: Library::open(&database).unwrap(),
+                library: Library::open(&database, settings).unwrap(),
                 root,
             }
         }
@@ -531,7 +1172,7 @@ mod tests {
         }
     }
 
-    const BY_TITLE: View = View::Tracks(AllTracksSort::Title);
+    const BY_TITLE: View = View::Tracks;
 
     #[test]
     fn a_scan_follows_the_files_and_skips_unchanged_ones() {
@@ -569,11 +1210,10 @@ mod tests {
         let files = vec![setup.file("Morning Song.wav"), setup.file("Evening.wav")];
         setup.library.scan(&setup.root(), files.clone());
         let id = setup.library.rows(&BY_TITLE).unwrap()[0].id;
-        let file = setup.library.track_file(id).unwrap();
+        let file = setup.library.file(id).unwrap();
         assert!(files.iter().any(|f| Path::new(&f.path) == file.path));
-        let found = setup.titles(&View::Search("SONG morn".into()));
-        assert_eq!(found[0], "Tracks");
-        assert_eq!(found.len(), 2);
+        let found = setup.titles(&View::Search("SONG mrning".into()));
+        assert_eq!(found[found.len() - 2], "All tracks");
         assert!(setup.titles(&View::Search("  ".into())).is_empty());
         assert!(setup.titles(&View::Search("nothing".into())).is_empty());
     }

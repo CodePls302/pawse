@@ -93,7 +93,7 @@ android {
     lint {
         warningsAsErrors = true
         checkReleaseBuilds = false
-        // English only for now, and versions are bumped deliberately.
+        // The texts come from the i18n crate, and versions are bumped deliberately.
         disable += listOf("HardcodedText", "SetTextI18n", "GradleDependency", "AndroidGradlePluginVersion", "OldTargetApi")
         // No view here is inflated from XML, and lint cannot read the ABI list above.
         disable += listOf("ViewConstructor", "ChromeOsAbiSupport")
