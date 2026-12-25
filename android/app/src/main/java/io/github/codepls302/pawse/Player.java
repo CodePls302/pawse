@@ -5,11 +5,8 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
-import android.media.AudioFormat;
 import android.media.AudioManager;
-import android.media.AudioTrack;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -17,6 +14,7 @@ import android.os.PowerManager;
 import android.os.Process;
 import android.os.SystemClock;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.nio.ByteBuffer;
@@ -43,12 +41,12 @@ import java.util.function.Supplier;
  * so nothing here needs a lock.
  */
 final class Player {
-    private static final int FRAME = 2 * Float.BYTES;
+    private static final int FRAME = Output.FRAME;
     private static final int CHUNK_FRAMES = 8192;
-    private static final int BUFFER_MS = 2000;
-    private static final int BUFFER_MS_ON_SCREEN = 500;
-    private static final int MAX_BUFFER_BYTES = 3 << 20;
     private static final int RELEASE_AFTER_MS = 30_000;
+    private static final int WAKE_MS = 10 * 60_000;
+    /** A device that cannot play this many tracks in a row is not asked for another. */
+    private static final int MAX_FAILURES = 3;
 
     /** How much {@link Native#now} has to say. */
     static final int STATE = 11;
@@ -74,6 +72,7 @@ final class Player {
     final Context context;
     final Settings settings;
     final Online online;
+    final Outputs outputs;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Handler worker;
     private final AudioManager audio;
@@ -83,13 +82,10 @@ final class Player {
     // Touched by the worker only, except where volatile.
     private final ByteBuffer chunk =
             ByteBuffer.allocateDirect(CHUNK_FRAMES * FRAME).order(ByteOrder.nativeOrder());
-    private volatile AudioTrack output;
-    private int rate;
+    private volatile Output output;
     private long written;
     private int ending = NOT_ENDING;
     private long endsAt;
-    private volatile long wraps;
-    private int lastHead;
     private volatile boolean playing;
     private int waiting = NOT_WAITING;
     /** Meant to play, but silent until more has arrived. */
@@ -102,6 +98,15 @@ final class Player {
     private volatile Row current;
     private long currentSlot = -1;
     private float volume = 1;
+
+    /** Something in the network plays instead of the phone. */
+    private volatile boolean casting;
+    /** It fetches the tracks itself: there is no output, and its head counts milliseconds. */
+    private volatile boolean remote;
+    /** It has been given the current track. */
+    private volatile boolean presenting;
+    private int failures;
+
     /** The slot whose listen is being counted, for the history. */
     private long heardSlot = -1;
 
@@ -115,6 +120,8 @@ final class Player {
     // Main thread only.
     private boolean resumeOnFocus;
     private boolean listening;
+    /** What {@code cast.state} says. */
+    private JSONObject device = new JSONObject();
     private final AudioFocusRequest focus;
     private final BroadcastReceiver unplugged = new BroadcastReceiver() {
         @Override
@@ -125,6 +132,7 @@ final class Player {
 
     private final Runnable fill = this::fill;
     private final Runnable release = this::release;
+    private final Runnable stayAwake = this::stayAwake;
 
     private Player(Context context) {
         this.context = context;
@@ -132,12 +140,13 @@ final class Player {
         online = new Online(context, this);
         slow.allowCoreThreadTimeOut(true);
         audio = context.getSystemService(AudioManager.class);
+        outputs = new Outputs(audio, settings.kept);
         wakeLock = context.getSystemService(PowerManager.class)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pawse:playback");
         wakeLock.setReferenceCounted(false);
         chunk.limit(0);
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(attributes())
+                .setAudioAttributes(Output.Phone.attributes())
                 .setOnAudioFocusChangeListener(this::onFocus, main)
                 .build();
         HandlerThread thread = new HandlerThread("playback", Process.THREAD_PRIORITY_AUDIO);
@@ -151,13 +160,6 @@ final class Player {
             changed();
         });
         reader.execute(this::awaitOpen);
-    }
-
-    private static AudioAttributes attributes() {
-        return new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                .build();
     }
 
     boolean isOpen() {
@@ -178,6 +180,48 @@ final class Player {
     /** Whether it would play if the network were faster. */
     boolean isBuffering() {
         return playing && buffering;
+    }
+
+    /** Whether something in the network plays instead of the phone. */
+    boolean isCasting() {
+        return casting;
+    }
+
+    /** The devices there are, which one plays and how loud: {@code cast.state}. */
+    JSONObject device() {
+        return device;
+    }
+
+    String deviceName() {
+        return Words.tr("cast.playing_on_t").replace("{}", Json.text(device, "name"));
+    }
+
+    void deviceChanged() {
+        load(() -> Json.object(Native.call("cast.state", "{}")), now -> {
+            device = now;
+            for (Runnable watcher : new ArrayList<>(watchers)) watcher.run();
+        });
+    }
+
+    void deviceVolume(float volume) {
+        Json.put(device, "volume", volume);
+        reader.execute(() -> Native.call("cast.volume", Json.of("volume", volume).toString()));
+    }
+
+    /** The phone's own, from 0 to 1: what a speaker should be no louder than. */
+    float phoneVolume() {
+        return audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                / (float) audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+    }
+
+    /** One of {@link Outputs#all}, or empty for whatever Android takes. */
+    void playOn(String phoneOutput) {
+        outputs.want(phoneOutput);
+        worker.post(() -> {
+            if (output instanceof Output.Phone phone) phone.prefer(outputs.preferred());
+            comeBack(playing);
+        });
+        for (Runnable watcher : new ArrayList<>(watchers)) watcher.run();
     }
 
     /** The audible track, its length in milliseconds in {@code trail}; null without one. */
@@ -273,24 +317,33 @@ final class Player {
     void play() {
         resumeOnFocus = false;
         if (current == null) return;
-        if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return;
+        // What a speaker plays is in nobody's way on the phone.
+        if (!casting && audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return;
         try {
             PlaybackService.start(context);
         } catch (IllegalStateException backgrounded) {
             return; // Android does not let the app start playing now.
         }
-        if (!listening) {
+        if (!listening && !casting) {
             context.registerReceiver(unplugged, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
             listening = true;
         }
         worker.post(() -> {
             worker.removeCallbacks(release);
-            if (output == null && waiting == NOT_WAITING && !restart(position())) return;
-            wakeLock.acquire(10 * 60_000L);
+            // What this starts paused goes on a few lines below.
+            boolean fresh = remote && !presenting;
+            if (fresh) playing = true;
+            if ((remote ? fresh : output == null && waiting == NOT_WAITING) && !restart(position())) return;
             playing = true;
+            if (output instanceof Output.Phone phone) phone.prefer(outputs.preferred());
+            stayAwake();
             online.watch(true);
-            buffering = waiting == STARTING;
-            sound();
+            if (remote) {
+                if (!fresh) Native.castOrder(Native.PLAY);
+            } else {
+                buffering = waiting == STARTING;
+                sound();
+            }
             listen();
             tickTimer();
             changed();
@@ -304,18 +357,26 @@ final class Player {
     }
 
     private void halt() {
-        if (listening) {
-            context.unregisterReceiver(unplugged);
-            listening = false;
-        }
+        unlisten();
         worker.post(() -> {
             if (!playing) return;
-            // The mixer fades a track it is told to pause, so this does not click.
-            if (output != null) output.pause();
-            stopped();
-            Native.save(position());
-            worker.postDelayed(release, RELEASE_AFTER_MS);
+            if (remote) Native.castOrder(Native.PAUSE);
+            else if (output != null) output.pause();
+            rest();
         });
+    }
+
+    private void unlisten() {
+        if (!listening) return;
+        context.unregisterReceiver(unplugged);
+        listening = false;
+    }
+
+    private void rest() {
+        stopped();
+        Native.save(position());
+        worker.removeCallbacks(release);
+        worker.postDelayed(release, RELEASE_AFTER_MS);
     }
 
     /** Jump to a place in the queue. */
@@ -340,7 +401,11 @@ final class Player {
     void seek(long ms) {
         pendingMs = ms;
         worker.post(() -> {
-            if (output == null && waiting == NOT_WAITING) {
+            if (remote && presenting && Native.castSeek(ms)) {
+                pendingMs = -1;
+                Native.save(ms);
+                changed();
+            } else if (output == null && waiting == NOT_WAITING && !presenting) {
                 Native.unload(ms);
                 pendingMs = -1;
                 changed();
@@ -388,18 +453,17 @@ final class Player {
         if (list != 0) worker.post(() -> Native.close(list));
     }
 
-    /** With the app in sight the buffer is kept short, so an equalizer move is heard soon. */
     void setOnScreen(boolean visible) {
         onScreen = visible;
         worker.post(() -> {
             online.watch(onScreen || playing);
-            if (output != null) output.setBufferSizeInFrames(target());
+            if (output != null) output.setOnScreen(visible);
         });
     }
 
     /** The playback head, or -1 while nothing sounds. For the spectrum. */
     long audible() {
-        return playing && !buffering ? head() : -1;
+        return playing && !buffering && !remote ? head() : -1;
     }
 
     private void onFocus(int change) {
@@ -420,20 +484,8 @@ final class Player {
     // The worker.
 
     private long head() {
-        AudioTrack track = output;
-        if (track == null) return 0;
-        try {
-            return wraps + (track.getPlaybackHeadPosition() & 0xffffffffL);
-        } catch (IllegalStateException released) {
-            return 0; // By the worker, while the main thread was asking.
-        }
-    }
-
-    /** The head is a 32-bit count, which a long day of hi-res music overflows. */
-    private void watchForWrap() {
-        int head = output.getPlaybackHeadPosition();
-        if (Integer.compareUnsigned(head, lastHead) < 0) wraps += 1L << 32;
-        lastHead = head;
+        Output now = output;
+        return now != null ? now.head() : presenting ? Native.castHead() : 0;
     }
 
     private long position() {
@@ -442,21 +494,14 @@ final class Player {
         return state[1];
     }
 
-    private int target() {
-        long frames = (long) rate * (onScreen ? BUFFER_MS_ON_SCREEN : BUFFER_MS) / 1000;
-        return (int) Math.min(frames, output.getBufferCapacityInFrames());
-    }
-
     /**
      * Load the queue's current track at {@code ms}, keeping the playing or paused state.
      * Returns whether there is something to play, now or once it has arrived.
      */
     private boolean restart(long ms) {
         worker.removeCallbacks(fill);
-        if (output != null) {
-            output.pause();
-            output.flush();
-        }
+        if (remote) return present(ms);
+        if (output != null) output.flush();
         resetClock();
         waiting = NOT_WAITING;
         int next = Native.start(ms);
@@ -482,6 +527,21 @@ final class Player {
             worker.removeCallbacks(release);
             worker.postDelayed(release, RELEASE_AFTER_MS);
         }
+        listen();
+        Native.save(ms);
+        changed();
+        return true;
+    }
+
+    /** Like {@link #restart}, on a device that fetches the track itself. */
+    private boolean present(long ms) {
+        presenting = Native.castLoad(ms, playing);
+        pendingMs = -1;
+        if (!presenting) {
+            finish(false);
+            return false;
+        }
+        buffering = playing;
         listen();
         Native.save(ms);
         changed();
@@ -541,35 +601,21 @@ final class Player {
 
     private void resetClock() {
         written = 0;
-        wraps = 0;
-        lastHead = 0;
         ending = NOT_ENDING;
         buffering = false;
         dryAt = -1;
         chunk.position(0).limit(0);
     }
 
-    private void open(int wanted) {
-        if (output != null && rate == wanted) return;
+    private void open(int rate) {
+        if (output != null && output.rate() == rate) return;
         closeOutput();
-        rate = wanted;
-        int bytes = (int) Math.min((long) rate * FRAME * BUFFER_MS / 1000, MAX_BUFFER_BYTES);
-        output = new AudioTrack.Builder()
-                .setAudioAttributes(attributes())
-                .setAudioFormat(new AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                        .setSampleRate(rate)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
-                        .build())
-                .setBufferSizeInBytes(bytes)
-                .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_POWER_SAVING)
-                .build();
-        output.setBufferSizeInFrames(target());
+        output = casting ? new Output.Speaker(rate) : new Output.Phone(rate, onScreen, outputs.preferred());
         output.setVolume(volume);
     }
 
     private void closeOutput() {
-        AudioTrack last = output;
+        Output last = output;
         output = null;
         if (last != null) last.release();
     }
@@ -577,7 +623,6 @@ final class Player {
     private void fill() {
         worker.removeCallbacks(fill);
         if (!playing || output == null || waiting == STARTING) return;
-        watchForWrap();
         long head = head();
         if (Native.advance(head)) {
             listen();
@@ -593,7 +638,6 @@ final class Player {
                 giveUp(position());
                 return;
             }
-            output.pause();
             output.flush();
             resetClock();
             int next = Native.switchOutput();
@@ -611,7 +655,7 @@ final class Player {
         while (true) {
             if (!chunk.hasRemaining()) refill();
             if (waiting == DRY) break;
-            int bytes = output.write(chunk, chunk.remaining(), AudioTrack.WRITE_NON_BLOCKING);
+            int bytes = output.write(chunk);
             if (bytes < 0) {
                 // The output died, e.g. with the device it was routed to. Build another.
                 long at = position();
@@ -622,8 +666,9 @@ final class Player {
             written += bytes / FRAME;
             if (chunk.hasRemaining()) break;
         }
-        wakeLock.acquire(10 * 60_000L);
-        long wait = (written - head) * 500 / rate;
+        wakeLock.acquire(WAKE_MS);
+        int rate = output.rate();
+        long wait = output.refillAfter(written - head);
         if (waiting == DRY && written == before) {
             // A head that stands still has not enough in front of it to start.
             if (head >= written || head == dryAt) {
@@ -647,7 +692,7 @@ final class Player {
         worker.postDelayed(fill, Math.max(wait, 5));
         long[] state = new long[STATE];
         Native.now(head, state);
-        online.streaming(state[10] != 0);
+        online.streaming(casting || state[10] != 0);
     }
 
     // The listening history is kept by the native side, which only has to know what is heard.
@@ -730,6 +775,7 @@ final class Player {
     private void stopped() {
         worker.removeCallbacks(fill);
         worker.removeCallbacks(tickTimer);
+        worker.removeCallbacks(stayAwake);
         playing = false;
         buffering = false;
         Native.hearing(false);
@@ -745,6 +791,8 @@ final class Player {
         waiting = NOT_WAITING;
         if (rewind) Native.finished();
         closeOutput();
+        if (presenting) Native.castOrder(Native.FLUSH);
+        presenting = false;
         Native.unload(0);
         resetClock();
         stopped();
@@ -756,11 +804,148 @@ final class Player {
 
     /** Paused for a while: give the output, the file and the decoder back. */
     private void release() {
+        // A renderer has nothing of ours to give back.
         if (playing || output == null && waiting == NOT_WAITING) return;
         long at = position();
         waiting = NOT_WAITING;
         closeOutput();
         resetClock();
         Native.unload(at);
+    }
+
+    // Playing on something else in the network. The native side connects to it, and tells what
+    // happens there; whatever that means for playback is decided here.
+
+    /** The phone only has to stay awake to answer the device: nothing here fills a buffer. */
+    private void stayAwake() {
+        worker.removeCallbacks(stayAwake);
+        wakeLock.acquire(WAKE_MS);
+        if (!remote) return;
+        online.streaming(true);
+        worker.postDelayed(stayAwake, WAKE_MS / 2);
+    }
+
+    /** From any thread. */
+    void castHappened() {
+        worker.post(() -> {
+            JSONArray news = (JSONArray) Json.read(Native.call("cast.news", "{}"));
+            for (int i = 0; i < news.length(); i++) hear(news.optJSONObject(i));
+        });
+    }
+
+    private void hear(JSONObject news) {
+        String text = Json.text(news, "text"), what = news.optString("news");
+        switch (what) {
+            case "connected" -> moveOver();
+            case "lost" -> {
+                comeBack(false);
+                online.say(text);
+            }
+            case "button" -> main.post(() -> {
+                switch (news.optString("button")) {
+                    case "play" -> play();
+                    case "pause" -> pause();
+                    case "toggle" -> toggle();
+                    case "next" -> skip(true);
+                    default -> skip(false);
+                }
+            });
+            case "volume" -> online.changed("volume");
+            default -> {
+                if (remote && presenting) hearRenderer(what, text, news.optBoolean("on"));
+            }
+        }
+    }
+
+    private void hearRenderer(String what, String text, boolean on) {
+        switch (what) {
+            case "playing" -> {
+                failures = 0;
+                buffering = false;
+                // Somebody pressed play on the device.
+                if (!playing) main.post(this::play);
+            }
+            case "paused" -> {
+                // It says so as well when it was us, or while it loads.
+                if (playing && !buffering) rest();
+            }
+            case "buffering" -> buffering = on && playing;
+            case "ended" -> {
+                if (Native.followOn()) restart(0);
+                else finish(true);
+                return;
+            }
+            case "failed" -> {
+                error = text;
+                if (++failures < MAX_FAILURES && Native.followOn()) {
+                    restart(0);
+                    return;
+                }
+                failures = 0;
+                presenting = false;
+                Native.unload(0);
+                rest();
+            }
+            default -> { }
+        }
+        listen();
+        changed();
+    }
+
+    private void moveOver() {
+        long at = position();
+        closeOutput();
+        if (!Native.call("cast.take", "{}").equals("true")) {
+            if (!casting) restart(at);
+            return;
+        }
+        worker.removeCallbacks(fill);
+        worker.removeCallbacks(release);
+        waiting = NOT_WAITING;
+        resetClock();
+        presenting = false;
+        remote = Json.object(Native.call("cast.state", "{}")).optBoolean("renders");
+        casting = true;
+        failures = 0;
+        Native.unload(at);
+        main.post(() -> {
+            audio.abandonAudioFocusRequest(focus);
+            unlisten();
+        });
+        if (playing) {
+            stayAwake();
+            restart(at);
+        } else {
+            changed();
+        }
+    }
+
+    void comeHome() {
+        worker.post(() -> comeBack(playing));
+    }
+
+    /** To the phone, which plays on if that was the listener's wish. */
+    private void comeBack(boolean goOn) {
+        if (!casting) {
+            Native.call("cast.leave", "{}"); // It may still be connecting.
+            return;
+        }
+        long at = position();
+        closeOutput();
+        Native.call("cast.leave", "{}");
+        casting = remote = presenting = false;
+        waiting = NOT_WAITING;
+        resetClock();
+        Native.unload(at);
+        stopped();
+        Native.save(at);
+        if (goOn) main.post(this::play);
+    }
+
+    /** Nobody listens, and nobody looks: the device can have its peace. */
+    void letGo() {
+        worker.post(() -> {
+            if (casting && !playing && !onScreen) comeBack(false);
+        });
     }
 }

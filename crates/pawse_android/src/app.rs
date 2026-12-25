@@ -14,6 +14,7 @@ use music_library::LibraryRepository;
 use online::remote_media::{CacheStore, RemoteMedia};
 use serde_json::{Value, json};
 
+use crate::casting::Casting;
 use crate::events;
 use crate::jobs::Jobs;
 use crate::library::Library;
@@ -29,6 +30,7 @@ pub struct App {
     pub library: Arc<Library>,
     pub player: Arc<Player>,
     pub network: Arc<Network>,
+    pub casting: Arc<Casting>,
     /// Long jobs: filling the cache, moving an album, looking for covers.
     pub jobs: Jobs,
     pub desk: Desk,
@@ -129,10 +131,16 @@ impl App {
             connection,
             private,
         );
+        let casting = Casting::new(
+            Arc::clone(&library),
+            Arc::clone(&player),
+            Arc::clone(&settings),
+        );
         let app = Self {
             library,
             player,
             network,
+            casting,
             jobs: Jobs::default(),
             desk: Desk::default(),
             settings,
@@ -169,6 +177,8 @@ impl App {
                 self.jobs.stop("artists");
                 events::changed("artist");
             }
+            "cast_device_volume" => self.casting.apply_volume_mode(),
+            "cast_enabled" if !self.settings.with(|s| s.cast_enabled) => self.casting.close(),
             "lyrics_from_internet" => self.network.apply_lyrics(),
             _ => {}
         }

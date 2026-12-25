@@ -215,6 +215,7 @@ public final class MainActivity extends Activity {
         super.onStop();
         visible = false;
         shown = null;
+        if (!pages.isEmpty()) top().hidden();
         player.unwatch(playerChanged);
         player.setOnScreen(false);
         getContentResolver().unregisterContentObserver(observer);

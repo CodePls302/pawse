@@ -2,6 +2,7 @@
 
 mod accounts;
 mod app;
+mod casting;
 mod commands;
 mod events;
 mod jni;
@@ -14,6 +15,7 @@ mod player;
 mod prefs;
 mod queue;
 mod relay;
+mod resample;
 mod rows;
 mod scrobble_commands;
 #[cfg(test)]

@@ -38,6 +38,9 @@ abstract class Page {
     /** On screen, for the first time or again. */
     void shown() {}
 
+    /** Off screen, also because the app is. */
+    void hidden() {}
+
     void closed() {}
 
     /** One of the settings has another value. */

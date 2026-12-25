@@ -120,9 +120,21 @@ final class Online {
                 MainActivity.show(app -> app.libraryChanged());
             });
             case "files" -> index(new File(Json.text(event, "folder")));
-            case "say" -> main.post(() -> MainActivity.show(app -> app.say(text)));
-            default -> main.post(() -> MainActivity.show(app -> app.changed(what)));
+            case "cast" -> player.castHappened();
+            case "say" -> say(text);
+            default -> changed(what);
         }
+    }
+
+    void say(String text) {
+        main.post(() -> MainActivity.show(app -> app.say(text)));
+    }
+
+    void changed(String what) {
+        main.post(() -> {
+            if (what.equals("cast") || what.equals("volume")) player.deviceChanged();
+            MainActivity.show(app -> app.changed(what));
+        });
     }
 
     /** Tell Android of files it has not seen; its index then has the library updated. */

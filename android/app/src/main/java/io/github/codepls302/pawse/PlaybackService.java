@@ -14,12 +14,15 @@ import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.drawable.Icon;
 import android.media.MediaMetadata;
+import android.media.VolumeProvider;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+
+import org.json.JSONObject;
 
 /**
  * Keeps the process alive while music plays, and is the player's face to the system: media
@@ -33,6 +36,7 @@ public final class PlaybackService extends Service {
     private static final int NOTIFICATION = 1;
     private static final long KEEP_AFTER_PAUSE_MS = 10 * 60_000L;
 
+    private static final int VOLUME_STEPS = 25;
     private static final String PREVIOUS = "previous", TOGGLE = "toggle", NEXT = "next", QUIT = "quit";
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -40,6 +44,8 @@ public final class PlaybackService extends Service {
     private final Runnable watcher = this::update;
     private final long[] state = new long[Player.STATE];
     private Player player;
+    /** Null while the phone itself plays. */
+    private VolumeProvider volume;
     private MediaSession session;
     private Row shown;
     private Bitmap cover;
@@ -130,12 +136,14 @@ public final class PlaybackService extends Service {
     public void onDestroy() {
         main.removeCallbacks(quit);
         player.unwatch(watcher);
+        player.letGo();
         session.release();
     }
 
     @SuppressLint("NotificationPermission") // Media session notifications need none.
     private void update() {
         boolean playing = player.isPlaying();
+        showVolume();
         player.now(state);
         Row row = player.current();
         if (row != shown) {
@@ -181,6 +189,35 @@ public final class PlaybackService extends Service {
             if (!playing) main.postDelayed(quit, KEEP_AFTER_PAUSE_MS);
         }
         wasPlaying = playing;
+    }
+
+    /** The volume keys belong to the device that plays. */
+    private void showVolume() {
+        JSONObject device = player.device();
+        boolean away = player.isCasting(), adjustable = away && !device.isNull("volume");
+        int now = adjustable ? (int) Math.round(device.optDouble("volume") * VOLUME_STEPS) : 0;
+        if (away && volume != null && (volume.getVolumeControl() != VolumeProvider.VOLUME_CONTROL_FIXED) == adjustable) {
+            if (volume.getCurrentVolume() != now) volume.setCurrentVolume(now);
+        } else if (away) {
+            int control = adjustable ? VolumeProvider.VOLUME_CONTROL_ABSOLUTE : VolumeProvider.VOLUME_CONTROL_FIXED;
+            volume = new VolumeProvider(control, VOLUME_STEPS, now) {
+                @Override
+                public void onSetVolumeTo(int step) {
+                    int to = Math.max(0, Math.min(VOLUME_STEPS, step));
+                    setCurrentVolume(to);
+                    player.deviceVolume((float) to / VOLUME_STEPS);
+                }
+
+                @Override
+                public void onAdjustVolume(int direction) {
+                    onSetVolumeTo(getCurrentVolume() + direction);
+                }
+            };
+            session.setPlaybackToRemote(volume);
+        } else if (volume != null) {
+            volume = null;
+            session.setPlaybackToLocal(Output.Phone.attributes());
+        }
     }
 
     private void describe() {

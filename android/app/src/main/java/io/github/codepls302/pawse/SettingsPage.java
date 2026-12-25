@@ -222,6 +222,13 @@ final class SettingsPage extends Page {
         form.action(tr("tools.tools_timer"), null, () -> app.open(ToolsPage.timer(app)));
         form.toggle("volume_normalization", tr("normalization.setting"), tr("android.normalization_desc"));
         form.toggle("queue_deduplication", tr("queue_deduplication"), tr("queue_deduplication_desc"));
+        form.section(tr("cast.streaming"));
+        form.toggle(tr("cast.cast_enabled"), tr("phone.cast_devices_desc"), settings.on("cast_enabled"), on -> {
+            if (!on && app.player.isCasting()) app.player.comeHome();
+            settings.set("cast_enabled", on);
+            app.player.deviceChanged();
+        });
+        form.toggle("cast_device_volume", tr("cast.device_volume"), tr("phone.cast_volume_desc"));
         form.section(tr("crossfade.title"));
         form.note(tr("android.crossfade_about"));
         form.slider(tr("crossfade.length"), tr("crossfade.length_desc"), 0, 12, 0.5f,

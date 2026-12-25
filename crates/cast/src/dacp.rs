@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
-use std::net::TcpStream;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::net::{Ipv4Addr, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use airplay::RemoteCommand;
@@ -20,16 +21,55 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 struct Server {
     routes: Routes,
-    _daemon: Option<ServiceDaemon>,
+    port: u16,
+    stopping: Arc<AtomicBool>,
+    daemon: Option<ServiceDaemon>,
 }
 
-fn server() -> Option<&'static Server> {
-    static SERVER: OnceLock<Option<Server>> = OnceLock::new();
-    SERVER.get_or_init(start).as_ref()
+enum Slot {
+    New,
+    Failed,
+    Running(Server),
+}
+
+static SERVER: Mutex<Slot> = Mutex::new(Slot::New);
+
+fn routes() -> Option<Routes> {
+    let mut slot = lock(&SERVER);
+    if let Slot::New = *slot {
+        *slot = start().map_or(Slot::Failed, Slot::Running);
+    }
+    match &*slot {
+        Slot::Running(server) => Some(server.routes.clone()),
+        Slot::New | Slot::Failed => None,
+    }
 }
 
 pub(crate) fn warm_up() {
-    server();
+    routes();
+}
+
+/// Stop the server unless a speaker uses it; the next discovery or speaker starts it again.
+/// For a phone, where a daemon nobody needs still costs battery.
+pub fn rest() {
+    let mut slot = lock(&SERVER);
+    let idle = matches!(&*slot, Slot::Running(server) if lock(&server.routes).is_empty());
+    if !idle {
+        return;
+    }
+    let Slot::Running(server) = std::mem::replace(&mut *slot, Slot::New) else {
+        return;
+    };
+    drop(slot);
+    server.stopping.store(true, Ordering::Release);
+    // Wakes the thread that waits for a connection.
+    let _ = TcpStream::connect_timeout(
+        &(Ipv4Addr::LOCALHOST, server.port).into(),
+        Duration::from_secs(1),
+    );
+    if let Some(daemon) = server.daemon {
+        let _ = daemon.shutdown();
+    }
 }
 
 fn start() -> Option<Server> {
@@ -39,11 +79,16 @@ fn start() -> Option<Server> {
     let port = listener.local_addr().ok()?.port();
     let routes = Routes::default();
     let serving = routes.clone();
+    let stopping = Arc::new(AtomicBool::new(false));
+    let stopped = stopping.clone();
     std::thread::Builder::new()
         .name("cast-dacp".into())
         .spawn(move || {
             let mut logged = HashSet::new();
             for stream in listener.incoming() {
+                if stopped.load(Ordering::Acquire) {
+                    return;
+                }
                 match stream {
                     Ok(stream) => handle(stream, &serving, &mut logged),
                     Err(e) => {
@@ -68,7 +113,9 @@ fn start() -> Option<Server> {
     );
     Some(Server {
         routes,
-        _daemon: daemon,
+        port,
+        stopping,
+        daemon,
     })
 }
 
@@ -112,7 +159,7 @@ impl Drop for Route {
 }
 
 pub(crate) fn route(active_remote: u32, commands: flume::Sender<RemoteCommand>) -> Option<Route> {
-    let routes = server()?.routes.clone();
+    let routes = routes()?;
     let key = active_remote.to_string();
     lock(&routes).insert(key.clone(), commands);
     Some(Route { routes, key })

@@ -41,6 +41,7 @@ final class NowPlayingPage extends Page {
     private final LinearLayout layout, controls, names, times, transport;
     private final long[] state = new long[Player.STATE];
     private final Runnable tick = this::tick;
+    private ImageView cast;
     private Row shown;
     private boolean dragging, liked, coverView;
 
@@ -279,6 +280,9 @@ final class NowPlayingPage extends Page {
 
     @Override
     void actions(LinearLayout bar) {
+        bar.addView(cast = ui.icon(R.drawable.cast, tr("phone.cast_title"), Theme.MUTED,
+                v -> app.open(new PlayOnPage(app))));
+        showDevice();
         bar.addView(ui.icon(R.drawable.lyrics, tr("lyrics"), Theme.MUTED, v -> app.open(new LyricsPage(app))));
         bar.addView(ui.icon(R.drawable.spectrum, tr("spectrum.title"), Theme.MUTED, v -> app.menus.spectrum()));
         bar.addView(ui.icon(R.drawable.queue, tr("queue"), Theme.MUTED,
@@ -312,7 +316,12 @@ final class NowPlayingPage extends Page {
         play.setImageResource(player.isPlaying() ? R.drawable.pause : R.drawable.play);
         play.setContentDescription(tr(player.isPlaying() ? "pause" : "play"));
         showModes();
+        showDevice();
         tick();
+    }
+
+    private void showDevice() {
+        if (cast != null) Ui.colored(cast, player.isCasting() ? Theme.ACCENT : Theme.MUTED);
     }
 
     private void showModes() {
@@ -388,6 +397,8 @@ final class NowPlayingPage extends Page {
             elapsed.setText(time(state[1]));
         }
         String line = player.isBuffering() ? tr("android.buffering") : player.format();
+        // Which speaker it is matters more than the numbers of the file.
+        if (player.isCasting() && !player.isBuffering()) line = player.deviceName();
         if (line != null && !line.contentEquals(third.getText())) third.setText(line);
         if (player.isPlaying() && !player.isBuffering() && app.visible()) view.postDelayed(tick, 1005 - state[1] % 1000);
     }

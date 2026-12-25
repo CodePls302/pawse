@@ -139,6 +139,7 @@ fn run(app: &'static App, name: &str, args: &Args) -> Answer {
             Ok(Value::Null)
         }
         "ai" => ai(app, action, args),
+        "cast" => cast(app, action, args),
         "covers" => save_cover(app, args),
         "eq" => equalizer(app, action, args),
         "timer" => timer(app, action, args),
@@ -1129,6 +1130,24 @@ fn equalizer(app: &App, action: &str, args: &Args) -> Answer {
     }
 }
 
+fn cast(app: &App, action: &str, args: &Args) -> Answer {
+    let casting = &app.casting;
+    let number = |name: &str| args.get(name).and_then(Value::as_f64).unwrap_or(1.) as f32;
+    match action {
+        "state" => return Ok(casting.describe()),
+        "search" => casting.search(),
+        "end_search" => casting.end_search(),
+        "connect" => casting.connect(args.text("device")?, number("volume"))?,
+        "volume" => casting.set_volume(number("volume")),
+        // From here on for the playback thread.
+        "news" => return Ok(casting.news()),
+        "take" => return Ok(json!(casting.take())),
+        "leave" => casting.leave(),
+        _ => return Err(format!("no such command: cast.{action}")),
+    }
+    Ok(Value::Null)
+}
+
 fn timer(app: &App, action: &str, args: &Args) -> Answer {
     let settings = app.settings.with(|settings| settings.sleep_timer);
     let now = args.moment()?;
@@ -1560,6 +1579,10 @@ pub mod tests {
         };
         let tables = [
             "android",
+            "bit_perfect",
+            "cast",
+            "phone",
+            "similar",
             "crossfade",
             "equalizer",
             "import",

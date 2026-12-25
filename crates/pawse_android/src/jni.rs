@@ -22,6 +22,7 @@ use jni::{Env, EnvUnowned, jni_mangle, jni_sig, jni_str};
 use music_library::LibraryRepository;
 
 use crate::app::{App, lock, speak};
+use crate::casting::Order;
 use crate::commands;
 use crate::events;
 use crate::library::{MediaFile, Scanned, View};
@@ -599,6 +600,96 @@ fn start_code(started: Started) -> jint {
     }
 }
 
+/// Fill what there is room for on a speaker from a direct buffer of stereo `float` frames,
+/// `bytes` of them from `offset` on. Returns the bytes it took.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn cast_write<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    buffer: JByteBuffer<'local>,
+    offset: jint,
+    bytes: jint,
+) -> jint {
+    with(env, |env, app| {
+        let Some(speaker) = app.casting.speaker() else {
+            return Ok(0);
+        };
+        let address = env.get_direct_buffer_address(&buffer)?.cast::<f32>();
+        let all = env.get_direct_buffer_capacity(&buffer)? / size_of::<f32>();
+        if !address.is_aligned() {
+            return Err(Error::ParseFailed("misaligned audio buffer".into()));
+        }
+        // SAFETY: as in `render`: the address is non-null, aligned and valid for the buffer's
+        // capacity during this call, and only the playback thread, which is in here, uses it.
+        let samples = unsafe { std::slice::from_raw_parts(address, all) };
+        let first = usize::try_from(offset).unwrap_or(0) / size_of::<f32>();
+        let last = first + usize::try_from(bytes).unwrap_or(0) / size_of::<f32>();
+        let samples = samples.get(first..last).unwrap_or_default();
+        Ok((speaker.write(samples) * 2 * size_of::<f32>()) as jint)
+    })
+}
+
+/// The playback head of the device that is played on: frames on a speaker, milliseconds on
+/// a renderer.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn cast_head<'local>(env: EnvUnowned<'local>, _class: JClass<'local>) -> jlong {
+    with(env, |_, app| Ok(app.casting.head() as jlong))
+}
+
+/// 0 play, 1 pause, 2 drop everything, 3 rest.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn cast_order<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    order: jint,
+) {
+    with(env, |_, app| {
+        app.casting.order(Order::from_code(order));
+        Ok(())
+    });
+}
+
+/// Have a renderer play the current track from `at_ms`. `false` for an empty queue.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn cast_load<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    at_ms: jlong,
+    playing: jboolean,
+) -> jboolean {
+    with(env, |_, app| Ok(app.casting.load(head(at_ms), playing)))
+}
+
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn cast_seek<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    ms: jlong,
+) -> jboolean {
+    with(env, |_, app| Ok(app.casting.seek(head(ms))))
+}
+
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn cast_fade<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    factor: jfloat,
+) {
+    with(env, |_, app| {
+        app.casting.fade(factor);
+        Ok(())
+    });
+}
+
+/// Move the queue to what follows. `false` at its end, or if playback is to stop there.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn follow_on<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+) -> jboolean {
+    with(env, |_, app| Ok(app.player.follow_on()))
+}
+
 /// Load the current track. Returns the sample rate to run the output at, 0 for nothing,
 /// [`WAITING`] for the `audio` event that says when to call [`arrive`], or [`BROKEN`].
 #[jni_mangle("io.github.codepls302.pawse.Native")]
@@ -607,7 +698,11 @@ pub extern "system" fn start<'local>(
     _class: JClass<'local>,
     at_ms: jlong,
 ) -> jint {
-    with(env, |_, app| Ok(start_code(app.player.start(head(at_ms)))))
+    with(env, |_, app| {
+        let started = app.player.start(head(at_ms));
+        app.casting.announce();
+        Ok(start_code(started))
+    })
 }
 
 /// Like [`start`], for the track that one waited for.
@@ -681,7 +776,13 @@ pub extern "system" fn advance<'local>(
     _class: JClass<'local>,
     at: jlong,
 ) -> jboolean {
-    with(env, |_, app| Ok(app.player.advance(head(at))))
+    with(env, |_, app| {
+        let moved = app.player.advance(head(at));
+        if moved {
+            app.casting.announce();
+        }
+        Ok(moved)
+    })
 }
 
 /// Milliseconds until the audible track changes, or -1 if that is not decoded yet.

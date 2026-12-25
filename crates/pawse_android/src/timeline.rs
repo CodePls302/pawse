@@ -61,6 +61,13 @@ impl Timeline {
         self.audible(head).map(|mark| mark.format)
     }
 
+    /// The only stretch there is turned out to be this.
+    pub fn describe(&mut self, format: SourceFormat) {
+        if let Some(mark) = self.marks.front_mut() {
+            mark.format = format;
+        }
+    }
+
     /// The slots written to the output, starting with the audible one.
     pub fn uids(&self) -> Vec<u32> {
         self.marks.iter().map(|mark| mark.uid).collect()

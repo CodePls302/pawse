@@ -106,6 +106,10 @@ pub struct Preferences {
     /// Also on a network that is paid for by the megabyte. The desktop knows no such thing.
     pub torrents_metered: bool,
 
+    /// Whether to look for devices to play on when the listener asks where to play.
+    pub cast_enabled: bool,
+    pub cast_device_volume: bool,
+
     #[serde(flatten)]
     pub other: Map<String, Value>,
 }
@@ -190,6 +194,8 @@ impl Default for Preferences {
             torrents_enabled: false,
             torrent_upload: TorrentUpload::default(),
             torrents_metered: false,
+            cast_enabled: true,
+            cast_device_volume: true,
             other: Map::new(),
         }
     }
