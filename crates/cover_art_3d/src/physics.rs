@@ -3,7 +3,7 @@
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-use crate::settings_store::CoverArt3DStyle;
+use app_core::settings::CoverArt3DStyle;
 
 const MAX_PITCH: f32 = FRAC_PI_2 - 0.14;
 const DRAG_RAD_PER_PX: f32 = 0.0105;

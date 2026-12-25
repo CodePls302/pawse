@@ -10,7 +10,7 @@ use super::geometry::{
 };
 use super::math::{Vec3, vec3};
 use super::scene::Mat;
-use crate::settings_store::CoverArt3DStyle;
+use app_core::settings::CoverArt3DStyle;
 
 /// Segments of every large circular silhouette.
 const DISC_SEGMENTS: usize = 160;

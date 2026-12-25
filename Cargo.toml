@@ -38,6 +38,7 @@ members = [
     "crates/lyrics",
     "crates/tag_writer",
     "crates/dsd",
+    "crates/cover_art_3d",
     "crates/cover_search",
     "crates/artist_info",
     "crates/cast",

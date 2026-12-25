@@ -12,6 +12,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ::cover_art_3d::beat::BeatEnvelope;
+use ::cover_art_3d::physics::Art3DPhysics;
+use ::cover_art_3d::scene::{RenderScene, target_size};
+use ::cover_art_3d::{Art3DRenderer, CoverTexture, Warmup};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Context, DispatchPhase, Entity, Hsla, ImageId, InteractiveElement,
@@ -27,12 +31,6 @@ use crate::frame_grid;
 use crate::settings_store::{CoverArt3DStyle, SettingsStore, notify_save_error};
 use crate::spectrum_view::SpectrumView;
 use crate::theme_colors::Colors;
-
-use super::beat::BeatEnvelope;
-use super::physics::Art3DPhysics;
-use super::renderer::{Art3DRenderer, Warmup};
-use super::scene::{RenderScene, target_size};
-use super::texture::CoverTexture;
 
 const FRAME_PERIOD_ACTIVE: Duration = frame_grid::FAST; // 60 fps
 const FRAME_PERIOD_REDUCED: Duration = frame_grid::SLOWEST; // 15 fps
@@ -59,6 +57,13 @@ fn cover_texture(image: &RenderImage) -> Option<CoverTexture> {
     let size = image.size(0);
     let side = |v: i32| u32::try_from(v).unwrap_or(0);
     CoverTexture::from_bgra(image.as_bytes(0)?, side(size.width.0), side(size.height.0))
+}
+
+/// Callers must free previous frames with [`drop_atlas_tile`].
+fn frame_image(pixels: Vec<u8>, size: u32) -> Option<Arc<RenderImage>> {
+    // `RenderImage` carries BGRA in an RGBA container.
+    let buffer = image::RgbaImage::from_raw(size, size, pixels)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
 fn srgb(color: Hsla) -> [f32; 3] {
@@ -398,7 +403,8 @@ impl CoverArt3DView {
                 accent,
                 is_dark,
             };
-            let next = self.renderer.render_image(&scene, &self.cover_tex, size)?;
+            let pixels = self.renderer.render_pixels(&scene, &self.cover_tex, size);
+            let next = frame_image(pixels, size)?;
             if let Some(old) = self.rendered_frame.replace(next) {
                 drop_atlas_tile(old, cx);
             }

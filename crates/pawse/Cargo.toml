@@ -25,6 +25,7 @@ gpui_platform.workspace = true
 gpui-component.workspace = true
 audio_common = { path = "../audio_common" }
 audio_decoder = { path = "../audio_decoder" }
+cover_art_3d = { path = "../cover_art_3d" }
 similar_tracks = { path = "../similar_tracks" }
 audio_engine = { path = "../audio_engine" }
 cast = { path = "../cast" }
@@ -75,9 +76,6 @@ nucleo-matcher = "0.3"
 rand = "0.9"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp", "webp"] }
-wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "wgsl", "metal", "dx12", "vulkan"] }
-bytemuck = "1"
-pollster = "0.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSUserDefaults"] }

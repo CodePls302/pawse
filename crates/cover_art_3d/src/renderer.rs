@@ -4,15 +4,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui::RenderImage;
-
 use super::geometry::Mesh;
 use super::gpu::GpuRenderer;
 use super::mesh;
 use super::scene::{RenderScene, View};
 use super::software;
 use super::texture::CoverTexture;
-use crate::settings_store::CoverArt3DStyle;
+use app_core::settings::CoverArt3DStyle;
 
 /// The CPU renderer gives up resolution while things move and gets it back once
 /// the object rests.
@@ -101,19 +99,6 @@ impl Art3DRenderer {
             }
         }
         software::render(scene, &view, &mesh, cover, size)
-    }
-
-    /// Callers must free previous frames with `cover_art_cache::drop_atlas_tile`.
-    pub fn render_image(
-        &mut self,
-        scene: &RenderScene,
-        cover: &CoverTexture,
-        size: u32,
-    ) -> Option<Arc<RenderImage>> {
-        let pixels = self.render_pixels(scene, cover, size);
-        // `RenderImage` carries BGRA in an RGBA container.
-        let buffer = image::RgbaImage::from_raw(size, size, pixels)?;
-        Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
     }
 }
 
@@ -261,7 +246,7 @@ mod tests {
     }
 
     /// Contact sheets for eyeballing, plus frame times:
-    /// `PAWSE_ART3D_SNAPSHOTS=dir cargo test -p pawse art3d_snapshots -- --ignored --nocapture`
+    /// `PAWSE_ART3D_SNAPSHOTS=dir cargo test -p cover_art_3d art3d_snapshots -- --ignored --nocapture`
     #[test]
     #[ignore = "writes PNGs for visual inspection"]
     fn art3d_snapshots() {

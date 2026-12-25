@@ -1,0 +1,26 @@
+[package]
+name = "cover_art_3d"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "3D song art without a UI toolkit: models, materials, physics, beat and the shader, for the desktop and the Android app"
+
+[features]
+default = ["offscreen"]
+# Rendering into pixels, on the GPU through wgpu or on the CPU: how the desktop
+# draws. The Android app feeds the same models and shader to OpenGL ES instead.
+offscreen = ["dep:bytemuck", "dep:pollster", "dep:wgpu"]
+
+[dependencies]
+app_core = { path = "../app_core" }
+log = { workspace = true }
+bytemuck = { version = "1", optional = true }
+pollster = { version = "0.4", optional = true }
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "wgsl", "metal", "dx12", "vulkan"], optional = true }
+
+[dev-dependencies]
+spectrum = { path = "../spectrum", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[lints]
+workspace = true

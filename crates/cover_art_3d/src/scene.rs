@@ -2,7 +2,7 @@
 //! materials and the beat-reactive backdrop.
 
 use super::math::{Rotation, Vec3, srgb_to_linear, vec3};
-use crate::settings_store::CoverArt3DStyle;
+use app_core::settings::CoverArt3DStyle;
 
 /// Render targets are square, sized in steps so window resizing does not
 /// reallocate on every pixel of movement. The step also keeps every row a
