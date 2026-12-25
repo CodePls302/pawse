@@ -95,5 +95,27 @@ codegen-units = 1
 strip = "symbols"
 panic = "unwind"
 
+# Runs YourMT3+. Its time goes into the kernels of `tract-linalg`, which stay as they are.
+[profile.android.package.tract-core]
+opt-level = "z"
+
+[profile.android.package.tract-data]
+opt-level = "z"
+
+[profile.android.package.tract-extra]
+opt-level = "z"
+
+[profile.android.package.tract-hir]
+opt-level = "z"
+
+[profile.android.package.tract-nnef]
+opt-level = "z"
+
+[profile.android.package.tract-onnx]
+opt-level = "z"
+
+[profile.android.package.tract-onnx-opl]
+opt-level = "z"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -185,8 +185,8 @@ Java, in `android/app/src/main/java/io/github/codepls302/pawse/`:
 
 `cover_art_3d` has models, physics and the shader. The desktop draws them with `wgpu`; here
 `build.rs` has `naga` translate the same WGSL to GLSL ES 3.0, and `ArtPainter` draws it.
-That adds 140 KB to the APK; `wgpu`'s renderer would have added its OpenGL or
-Vulkan half to 32-bit phones as well. Frames are drawn only while the object is visible and moves.
+That adds 140 KB to the APK. `wgpu` is only in the 64-bit libraries, for the analysis, and only with
+Vulkan, which not every phone has; it would have needed its OpenGL backend and to be in all three. Frames are drawn only while the object is visible and moves.
 
 ## The web remote
 
