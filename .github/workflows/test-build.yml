@@ -227,6 +227,16 @@ jobs:
           targets: ${{ matrix.target }}
           components: clippy
 
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+
+      - name: Build web remote
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: test-build-android-${{ matrix.abi }}
