@@ -39,6 +39,7 @@ import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
@@ -67,6 +68,11 @@ public final class MainActivity extends Activity {
     private static boolean scanAgain;
     @SuppressLint("StaticFieldLeak") // Only between onStart and onStop.
     private static MainActivity shown;
+
+    /** For who has something to tell from outside, if the app is in sight. Main thread. */
+    static void show(Consumer<MainActivity> use) {
+        if (shown != null) use.accept(shown);
+    }
 
     Ui ui;
     Player player;
@@ -97,7 +103,7 @@ public final class MainActivity extends Activity {
     private Row playing;
     private final long[] state = new long[Player.STATE];
     private boolean visible, asked, bare;
-    private String looked = "", look = "";
+    private String looked = "", look = "", working = "";
     private Object back;
     private final List<Dialog> dialogs = new ArrayList<>();
 
@@ -179,10 +185,12 @@ public final class MainActivity extends Activity {
         player.watch(playerChanged);
         player.setOnScreen(true);
         playerChanged();
+        call("servers.catch_up", Json.of(), done -> { });
+        jobs();
         if (Scanner.allowed(this)) {
             watchLibrary();
             for (Page page : pages) if (page instanceof SettingsPage) page.reload();
-        } else if (!asked && player.settings.on("onboarding_complete")) {
+        } else if (!asked && player.settings.on("onboarding_complete") && !player.online.hasServers()) {
             askForAccess();
         }
     }
@@ -289,6 +297,23 @@ public final class MainActivity extends Activity {
         }
     }
 
+    void changed(String what) {
+        for (Page page : new ArrayList<>(pages)) page.changed(what);
+        if (what.equals("jobs")) jobs();
+    }
+
+    /** What the native side is busy with, which a tap on the line at the bottom stops. */
+    private void jobs() {
+        call("job.list", Json.of(), answer -> {
+            JSONArray first = ((JSONArray) answer).optJSONArray(0);
+            working = first == null ? "" : first.optString(1);
+            status.setOnClickListener(first == null ? null : v -> Sheet.ask(this, working, null, tr("scrobble_auth_cancel"),
+                    () -> call("job.stop", Json.of("job", first.optString(0)), done -> { })));
+            status.setClickable(first != null);
+            progress();
+        });
+    }
+
     // Access and scanning.
 
     void askForAccess() {
@@ -349,8 +374,9 @@ public final class MainActivity extends Activity {
     private void progress() {
         main.removeCallbacks(progress);
         int read = scanning && player.isOpen() ? Native.scanProgress() : 0;
-        status.setVisibility(read > 0 ? View.VISIBLE : View.GONE);
-        if (read > 0) status.setText(tr("library_updating") + " " + read);
+        String text = read > 0 ? tr("library_updating") + " " + read : working;
+        status.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+        status.setText(text);
         if (scanning) main.postDelayed(progress, 250);
     }
 
@@ -411,7 +437,9 @@ public final class MainActivity extends Activity {
     }
 
     void home() {
-        boolean welcome = !Scanner.allowed(this) || !player.settings.on("onboarding_complete");
+        // Somebody whose music is all on a server has no need to let the app see files.
+        boolean welcome = !player.settings.on("onboarding_complete")
+                || !Scanner.allowed(this) && !player.online.hasServers();
         Page page = welcome ? new WelcomePage(this) : first(this, tab());
         for (Page old : pages) old.closed();
         pages.clear();
@@ -682,7 +710,7 @@ public final class MainActivity extends Activity {
         main.removeCallbacks(miniTick);
         if (playing == null || mini.getVisibility() != View.VISIBLE || !player.now(state)) return;
         miniProgress.setScaleX(Math.min(1, state[1] / Math.max(1f, Float.parseFloat(playing.trail))));
-        if (visible && player.isPlaying()) main.postDelayed(miniTick, 1000);
+        if (visible && player.isPlaying() && !player.isBuffering()) main.postDelayed(miniTick, 1000);
     }
 
     private void playerChanged() {
@@ -692,7 +720,6 @@ public final class MainActivity extends Activity {
             playing = row;
             if (row != null) {
                 miniTitle.setText(row.title);
-                miniArtist.setText(row.detail);
             }
             if (!sameCover) {
                 showCover(null);
@@ -701,6 +728,7 @@ public final class MainActivity extends Activity {
                 }
             }
         }
+        if (row != null) miniArtist.setText(player.isBuffering() ? tr("android.buffering") : row.detail);
         miniPlay.setImageResource(player.isPlaying() ? R.drawable.pause : R.drawable.play);
         miniPlay.setContentDescription(tr(player.isPlaying() ? "pause" : "play"));
         String error = player.takeError();

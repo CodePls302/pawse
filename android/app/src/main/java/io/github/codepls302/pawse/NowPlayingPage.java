@@ -387,9 +387,9 @@ final class NowPlayingPage extends Page {
             seek.setProgress((int) state[1]);
             elapsed.setText(time(state[1]));
         }
-        String line = player.format();
+        String line = player.isBuffering() ? tr("android.buffering") : player.format();
         if (line != null && !line.contentEquals(third.getText())) third.setText(line);
-        if (player.isPlaying() && app.visible()) view.postDelayed(tick, 1005 - state[1] % 1000);
+        if (player.isPlaying() && !player.isBuffering() && app.visible()) view.postDelayed(tick, 1005 - state[1] % 1000);
     }
 
     static String time(long ms) {

@@ -16,6 +16,10 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 
+import org.json.JSONObject;
+
+import java.util.List;
+
 /** Any list of the library, and the queue. */
 final class ListPage extends Page {
     static final int QUEUE = 100;
@@ -32,6 +36,8 @@ final class ListPage extends Page {
     private final LinearLayout header;
     private final TextView empty;
     private TextView about;
+    /** Of an artist, from the internet. */
+    private List<String> facts = List.of();
     private final long[] state = new long[Player.STATE];
     private String query = "", filter = "";
     private volatile int newest;
@@ -88,6 +94,7 @@ final class ListPage extends Page {
         }
         player.now(state);
         reload();
+        if (kind == Native.ARTIST) askAbout(true);
     }
 
     long handle() {
@@ -129,10 +136,7 @@ final class ListPage extends Page {
         if (row.kind == Row.GROUP) {
             app.menus.fold(row);
         } else if (kind == Native.COVERLESS) {
-            app.pickCover(file -> app.call("covers", Json.of("album", row.id, "file", file), saved -> {
-                app.say(tr("tags_saved"));
-                app.libraryChanged();
-            }));
+            app.menus.missingCover(row);
         } else if (row.kind != Row.TRACK) {
             app.open(new ListPage(app, row));
         } else if (kind == QUEUE) {
@@ -203,6 +207,11 @@ final class ListPage extends Page {
             text.addView(line);
         }
         if (any) text.addView(buttons, ui.below(14));
+        if (!facts.isEmpty()) {
+            TextView lines = ui.prose(String.join("\n", facts), 14, Theme.MUTED);
+            lines.setPadding(ui.px(16), 0, ui.px(16), ui.px(16));
+            header.addView(lines);
+        }
         long[] covers = Row.covers(summary[3]);
         if (covers.length > 0) {
             Mosaic cover = new Mosaic(app, covers);
@@ -211,6 +220,29 @@ final class ListPage extends Page {
             row.addView(cover, square);
         }
         row.addView(text, ui.rest());
+    }
+
+    /** What is known of the artist; looked up once if that is nothing. */
+    private void askAbout(boolean find) {
+        app.call("artist.info", Json.of("artist", id, "find", find), answer -> {
+            List<String> lines = Json.texts(((JSONObject) answer).optJSONArray("lines"));
+            if (closed || lines.equals(facts)) return;
+            facts = lines;
+            if (summary != null) fillHeader();
+        });
+    }
+
+    @Override
+    void changed(String what) {
+        if (!what.equals("artist")) return;
+        if (kind == Native.ARTIST) askAbout(false);
+        // A photo that has come is a cover the list did not have.
+        if (kind == Native.ARTISTS || kind == Native.ARTIST) reload();
+    }
+
+    /** Photos are fetched while somebody looks at the artists. */
+    private void index(boolean on) {
+        if (kind == Native.ARTISTS) app.call("artist.index", Json.of("on", on), done -> { });
     }
 
     private void openArtist() {
@@ -323,6 +355,7 @@ final class ListPage extends Page {
         // A list that was off screen ignores taps until it is laid out again, and does not
         // ask for that by itself.
         list.requestLayout();
+        index(true);
     }
 
     @Override
@@ -342,6 +375,7 @@ final class ListPage extends Page {
     @Override
     void closed() {
         closed = true;
+        index(false);
         adapter.close();
     }
 

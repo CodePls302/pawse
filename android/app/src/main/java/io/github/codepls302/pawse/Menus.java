@@ -2,7 +2,10 @@ package io.github.codepls302.pawse;
 
 import static io.github.codepls302.pawse.Words.tr;
 
+import android.os.Environment;
+
 import org.json.JSONArray;
+import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -81,9 +84,18 @@ final class Menus {
             collection(sheet, row);
         }
         if (row.kind == Row.TRACK) track(sheet, row, row.is(Row.LIKE), page.kind);
-        if (row.kind == Row.PLAYLIST) playlist(sheet, row);
-        if (row.kind == Row.ALBUM) album(sheet, row.id);
-        sheet.show();
+        String kind = switch (row.kind) {
+            case Row.ALBUM -> "album";
+            case Row.ARTIST -> "artist";
+            case Row.PLAYLIST -> "playlist";
+            default -> "";
+        };
+        online(kind, row.id, server -> {
+            if (row.kind == Row.PLAYLIST) playlist(sheet, row);
+            if (row.kind == Row.ALBUM) album(sheet, row.id, server);
+            keep(sheet, kind, row.id, server);
+            sheet.show();
+        });
     }
 
     private void collection(Sheet sheet, Row row) {
@@ -115,8 +127,63 @@ final class Menus {
         return ids;
     }
 
-    private void album(Sheet sheet, long album) {
+    private void album(Sheet sheet, long album, JSONObject server) {
+        if (server.optBoolean("remote")) {
+            sheet.item(R.drawable.folder, tr("album_to_local"), () -> move(album));
+            return;
+        }
         sheet.item(R.drawable.edit, tr("edit_album_tags"), () -> app.open(new TagsPage(app, album, true)));
+        sheet.item(R.drawable.image, tr("tools.covers_find"), () -> FindPage.cover(app, album, null));
+    }
+
+    // What lives on a server.
+
+    /** How much of a list does, and is not on the phone yet. */
+    private void online(String kind, long id, Consumer<JSONObject> use) {
+        if (kind.isEmpty() || !player.online.hasServers()) use.accept(new JSONObject());
+        else app.call("cache.state", Json.of("kind", kind, "id", id), state -> use.accept((JSONObject) state));
+    }
+
+    private void keep(Sheet sheet, String kind, long id, JSONObject server) {
+        if (server.optBoolean("missing") && server.isNull("running")) {
+            sheet.item(R.drawable.down, tr("cache_fill"), () -> fill(kind, id, false));
+        }
+    }
+
+    private void fill(String kind, long id, boolean part) {
+        app.callSlowly("cache.fill", Json.of("kind", kind, "id", id, "part", part), answer -> {
+            String big = Json.text((JSONObject) answer, "too_big");
+            if (big.isEmpty()) return;
+            if (((JSONObject) answer).optInt("fits") == 0) app.say(big);
+            else Sheet.ask(app, tr("cache_fill_too_big_title"), big, tr("cache_fill_part"), () -> fill(kind, id, true));
+        }, null);
+    }
+
+    private void move(long album) {
+        app.call("album.state", Json.of("album", album), answer -> {
+            Sheet sheet = new Sheet(app, tr("album_to_local_pick_title"));
+            List<String> folders = Json.texts(((JSONObject) answer).optJSONArray("folders"));
+            if (folders.isEmpty()) {
+                folders = List.of(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC).getPath());
+            }
+            Consumer<String> to = folder -> app.call("album.move", Json.of("album", album, "folder", folder), done -> { });
+            for (String folder : folders) sheet.item(R.drawable.folder, folder, () -> to.accept(folder));
+            sheet.item(R.drawable.plus, tr("import.choose_folder"), () -> app.files().pickFolder(to));
+            sheet.show();
+        });
+    }
+
+    /** The cover of an album that has none. */
+    void missingCover(Row album) {
+        Runnable choose = () -> app.pickCover(file -> app.call("covers",
+                Json.of("album", album.id, "file", file), saved -> {
+                    app.say(tr("tags_saved"));
+                    app.libraryChanged();
+                }));
+        new Sheet(app, album.title, album.detail)
+                .item(R.drawable.search, tr("tools.covers_find"), () -> FindPage.cover(app, album.id, null))
+                .item(R.drawable.image, tr("playlist.choose_image"), choose)
+                .show();
     }
 
     /** The menu of a whole page. */
@@ -129,17 +196,22 @@ final class Menus {
                 sheet.item(R.drawable.playlist_add, tr("add_to_playlist"),
                         () -> player.load(() -> tracks(page.handle()), this::addToPlaylist));
             }
-            album(sheet, page.id);
+            online("album", page.id, server -> {
+                album(sheet, page.id, server);
+                keep(sheet, "album", page.id, server);
+                sheet.show();
+            });
         } else {
             player.load(() -> Row.parse(rowOf(page.id)), row -> {
                 if (row == null) return;
                 collection(sheet, row);
-                playlist(sheet, row);
-                sheet.show();
+                online("playlist", page.id, server -> {
+                    playlist(sheet, row);
+                    keep(sheet, "playlist", page.id, server);
+                    sheet.show();
+                });
             });
-            return;
         }
-        sheet.show();
     }
 
     private static String rowOf(long playlist) {
@@ -178,7 +250,7 @@ final class Menus {
             sheet.item(R.drawable.artists, tr("track.go_to_artist"), () -> openRelated(id, true));
         }
         sheet.item(R.drawable.info, tr("track.details"), () -> app.open(new DetailsPage(app, id)));
-        if (id > 0 && !track.is(Row.CUE) && !track.is(Row.GONE)) {
+        if (id > 0 && !track.is(Row.CUE) && !track.is(Row.GONE) && !track.is(Row.REMOTE)) {
             sheet.item(R.drawable.edit, tr("edit_tags"), () -> app.open(new TagsPage(app, id, false)));
         }
     }
@@ -207,6 +279,10 @@ final class Menus {
         sheet.item(R.drawable.spectrum, tr("playlist.theme_and_spectrum"), () -> app.open(new LookPage(app, row)));
         sheet.item(R.drawable.merge, tr("playlist.merge_with"), () -> chooseMerge(row));
         sheet.item(R.drawable.share, tr("android.export"), () -> app.exportPlaylist(id));
+        if (!file && player.online.hasServers()) {
+            sheet.item(R.drawable.repeat, tr("playlist.refresh"),
+                    () -> app.call("sync.refresh", Json.of("playlist", id), done -> { }));
+        }
         if (!file) {
             sheet.danger(R.drawable.trash, tr("delete"), () -> Sheet.ask(app, tr("playlist.delete_playlist_title"),
                     tr("playlist.delete_playlist_message_t", row.title), tr("delete"), () -> {
@@ -367,6 +443,17 @@ final class Menus {
 
     void viewOptions(int kind) {
         Sheet sheet = new Sheet(app, tr("view.view_options"));
+        if (kind == Native.LIKED && player.online.hasServers()) {
+            online("liked", 0, server -> {
+                keep(sheet, "liked", 0, server);
+                viewOptions(sheet, kind);
+            });
+        } else {
+            viewOptions(sheet, kind);
+        }
+    }
+
+    private void viewOptions(Sheet sheet, int kind) {
         switch (kind) {
             case Native.ALBUMS -> {
                 layout(sheet, "albums_layout");

@@ -47,6 +47,9 @@ chrono = { version = "0.4", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# The torrent client traces every step. Nobody reads that on a phone, and it is 150 KB.
+tracing = { version = "0.1", default-features = false, features = ["release_max_level_off"] }
+
 # Both HTTP clients check certificates against the phone's own as well, which takes a call into
 # each version of the checker first. The versions are those of `ureq` and `reqwest`.
 [target.'cfg(target_os = "android")'.dependencies]

@@ -92,6 +92,15 @@ impl Jobs {
         lock(&self.running).get(name).map(|job| job.of())
     }
 
+    /// Those whose name begins with one of `kinds`, with how far they are.
+    pub fn of_kinds(&self, kinds: &[&str]) -> Vec<(String, (u64, u64))> {
+        let running = lock(&self.running);
+        let wanted = running
+            .iter()
+            .filter(|(name, _)| kinds.iter().any(|kind| name.starts_with(kind)));
+        wanted.map(|(name, job)| (name.clone(), job.of())).collect()
+    }
+
     pub fn failure(&self, name: &str) -> Option<String> {
         lock(&self.failures).get(name).cloned()
     }

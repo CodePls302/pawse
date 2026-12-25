@@ -40,6 +40,12 @@ final class WelcomePage extends Page {
         wide.topMargin = ui.px(16);
         form.buttons(allowed ? ui.button(tr("onboarding_finish"), true, v -> finish())
                 : ui.button(tr("android.allow_access"), true, v -> ask()));
+        if (!allowed) {
+            form.buttons(ui.button(tr("android.connect_server"), false, v -> {
+                finish();
+                app.open(new ServersPage(app));
+            }));
+        }
         view = form.view;
     }
 

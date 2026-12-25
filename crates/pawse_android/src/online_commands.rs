@@ -78,6 +78,23 @@ pub fn run(app: &'static App, group: &str, action: &str, args: &Args) -> Option<
         "cover" => covers(app, action, args),
         "artist" => artist(app, action, args),
         "headphones" => pick_headphones(app, action, args),
+        // What goes on whatever page is open, in words.
+        "job" if action == "list" => {
+            let s = strings();
+            let text = |name: &str, done: u64, all: u64| {
+                let (done, all) = (s.size(done), s.size(all));
+                if name.starts_with("move:") {
+                    s.album_to_local_progress(&done, &all)
+                } else {
+                    s.cache_fill_progress(&done, &all)
+                }
+            };
+            let running = app.jobs.of_kinds(&["fill:", "move:"]);
+            Ok(running
+                .iter()
+                .map(|(name, (done, all))| json!([name, text(name, *done, *all)]))
+                .collect())
+        }
         "job" => {
             let name = args.text("job").unwrap_or_default();
             if action == "stop" {

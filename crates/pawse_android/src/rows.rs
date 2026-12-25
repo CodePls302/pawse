@@ -62,6 +62,8 @@ pub const STYLED: char = 's';
 pub const CHOSEN: char = 'x';
 /// Tags come from a cue sheet and cannot be edited.
 pub const CUE: char = 'q';
+/// Lives on a server.
+pub const REMOTE: char = 'r';
 
 impl Row {
     pub fn new(kind: Kind, id: i64, title: impl Into<String>) -> Self {

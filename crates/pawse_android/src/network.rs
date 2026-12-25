@@ -655,7 +655,7 @@ impl Network {
             .set_rewriter(scrobbling::rewriter(&settings.rewrite));
     }
 
-    /// `track` is what is heard from now on.
+    /// `track` is next, and is listened to while [`Self::hearing`].
     pub fn heard(&self, track: i64) {
         let mut listener = lock(self.listener());
         let Some(listed) = self.library.find(track) else {
@@ -671,7 +671,7 @@ impl Network {
             meta.artist = listed.artists;
             meta.album = Some(listed.album).filter(|album| !album.is_empty());
         }
-        listener.loaded(Some(meta), length, true);
+        listener.loaded(Some(meta), length, false);
     }
 
     pub fn hearing(&self, on: bool) {

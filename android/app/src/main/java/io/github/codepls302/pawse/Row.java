@@ -5,7 +5,7 @@ final class Row {
     static final char TRACK = 't', ALBUM = 'a', ARTIST = 'r', PLAYLIST = 'p', GENRE = 'g', GROUP = 'f', HEADER = 'h';
 
     /** Flags. */
-    static final char GONE = 'u', PINNED = 'p', FROM_FILE = 'f', FOLDED = 'c', LIKE = 'l', STYLED = 's', CHOSEN = 'x', CUE = 'q';
+    static final char GONE = 'u', PINNED = 'p', FROM_FILE = 'f', FOLDED = 'c', LIKE = 'l', STYLED = 's', CHOSEN = 'x', CUE = 'q', REMOTE = 'r';
 
     private static final long[] NONE = {};
 

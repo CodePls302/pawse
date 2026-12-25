@@ -37,6 +37,8 @@ final class SettingsPage extends Page {
         group(R.drawable.lyrics, "lyrics", SettingsPage::lyrics);
         group(R.drawable.equalizer, "android.playback", SettingsPage::playback);
         group(R.drawable.folder, "settings_library", SettingsPage::library);
+        open(R.drawable.swap, "import.servers_title", ServersPage::new);
+        open(R.drawable.share, "server_scrobbling_link", ScrobblePage::new);
         group(R.drawable.queue, "settings_top_bar", SettingsPage::sections);
         group(R.drawable.info, "menu_help", SettingsPage::about);
     }
@@ -50,6 +52,10 @@ final class SettingsPage extends Page {
     }
 
     private void group(int icon, String name, Function<MainActivity, SettingsPage> page) {
+        open(icon, name, page);
+    }
+
+    private void open(int icon, String name, Function<MainActivity, ? extends Page> page) {
         ImageView image = Ui.colored(new ImageView(app), Theme.MUTED);
         image.setImageResource(icon);
         LinearLayout row = ui.row();
@@ -193,6 +199,9 @@ final class SettingsPage extends Page {
     static SettingsPage lyrics(MainActivity app) {
         SettingsPage page = new SettingsPage(app, "lyrics");
         Form form = page.form;
+        form.toggle("lyrics_from_internet", tr("lyrics_from_internet"), tr("lyrics_from_internet_desc"));
+        form.toggle("lyrics_prefer_web", tr("lyrics_prefer_web"), tr("lyrics_prefer_web_desc"));
+        form.section(tr("settings_appearance"));
         form.slider("lyrics_font_size", tr("font_size"), null, 12, 32, 1, WHOLE);
         form.toggle("lyrics_bold", tr("lyrics_bold"), null);
         form.toggle("lyrics_italic", tr("lyrics_italic"), null);
@@ -242,6 +251,7 @@ final class SettingsPage extends Page {
     private void fillLibrary() {
         form.column.removeAllViews();
         form.section(tr("local_folders"));
+        if (!Scanner.allowed(app)) form.action(tr("android.allow_access"), tr("android.access_why"), app::askForAccess);
         List<String> folders = Json.texts(settings.array("music_folders"));
         form.note(tr(folders.isEmpty() ? "android.all_folders" : "android.only_folders"));
         for (String folder : folders) {
@@ -265,6 +275,7 @@ final class SettingsPage extends Page {
                         Uri.fromParts("package", app.getPackageName(), null)));
             });
         }
+        form.toggle("artist_info_from_internet", tr("artist_card.setting"), tr("artist_card.setting_desc"));
         form.section(tr("import.files_title"));
         form.toggle(tr("import.folder_show"), null, settings.on("folder_playlists"), on -> {
             settings.set("folder_playlists", on);
@@ -296,8 +307,8 @@ final class SettingsPage extends Page {
     private static SettingsPage about(MainActivity app) {
         SettingsPage page = new SettingsPage(app, "menu_help");
         page.form.action(tr("version"), page.version(), null);
-        page.form.action(tr("repository"), REPOSITORY, () -> page.browse(REPOSITORY));
-        page.form.action(tr("feedback"), REPOSITORY + "/issues", () -> page.browse(REPOSITORY + "/issues"));
+        page.form.action(tr("repository"), REPOSITORY, () -> browse(app, REPOSITORY));
+        page.form.action(tr("feedback"), REPOSITORY + "/issues", () -> browse(app, REPOSITORY + "/issues"));
         page.form.section(tr("android.keyboard"));
         String[][] keys = {
             {"Space", tr("play") + " / " + tr("pause")}, {"←  →", tr("android.position") + " ± 5 s"},
@@ -308,7 +319,7 @@ final class SettingsPage extends Page {
         return page;
     }
 
-    private void browse(String address) {
+    static void browse(MainActivity app, String address) {
         try {
             app.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(address)));
         } catch (android.content.ActivityNotFoundException e) {

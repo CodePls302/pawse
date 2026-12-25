@@ -163,6 +163,7 @@ impl Look {
             (track.available, rows::GONE, false),
             (track.liked, rows::LIKED, true),
             (track.is_cue, rows::CUE, true),
+            (track.is_remote(), rows::REMOTE, true),
         ];
         row.flags.extend(
             marks

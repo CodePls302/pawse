@@ -56,6 +56,7 @@ final class EqualizerPage extends Page {
                     chosen = -1;
                     changed(true);
                 }));
+        form.action(tr("equalizer.headphones"), "AutoEq", () -> app.open(FindPage.headphones(app, this::take)));
         profile = form.action(tr("android.profiles"), "", this::profiles);
         form.action(tr("equalizer.import"), "Equalizer APO", () -> app.files().readText("*/*", read ->
                 app.call("eq.import", Json.of("name", read[0], "text", read[1]), answer ->

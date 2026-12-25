@@ -51,9 +51,12 @@ final class Player {
     private static final int RELEASE_AFTER_MS = 30_000;
 
     /** How much {@link Native#now} has to say. */
-    static final int STATE = 10;
+    static final int STATE = 11;
 
-    private static final int NOT_ENDING = 0, SWITCHING = 1, FINISHING = 2;
+    /** What happens once everything written has been heard. */
+    private static final int NOT_ENDING = 0, SWITCHING = 1, FINISHING = 2, BREAKING = 3;
+    /** Waiting for the network: before a track has begun, or in the middle of one. */
+    private static final int NOT_WAITING = 0, STARTING = 1, DRY = 2;
 
     @SuppressLint("StaticFieldLeak") // It holds the application context.
     private static Player instance;
@@ -63,8 +66,14 @@ final class Player {
         return instance;
     }
 
+    /** The native side has news; it can only come from a player that opened it. */
+    static void happened(JSONObject event) {
+        instance.online.happened(event);
+    }
+
     final Context context;
     final Settings settings;
+    final Online online;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Handler worker;
     private final AudioManager audio;
@@ -82,14 +91,19 @@ final class Player {
     private volatile long wraps;
     private int lastHead;
     private volatile boolean playing;
+    private int waiting = NOT_WAITING;
+    /** Meant to play, but silent until more has arrived. */
+    private volatile boolean buffering;
+    /** Where the head was when nothing more had arrived. */
+    private long dryAt = -1;
     private volatile boolean onScreen;
     private volatile long pendingMs = -1;
     private volatile String error;
     private volatile Row current;
     private long currentSlot = -1;
     private float volume = 1;
-    // What is being listened to, for the history: the slot, since when, and for how long.
-    private long heard, heardSlot = -1, heardStarted, heardMs, heardSince;
+    /** The slot whose listen is being counted, for the history. */
+    private long heardSlot = -1;
 
     /** Reads the library for the views, so that neither they nor playback wait for it. */
     private final ExecutorService reader = Executors.newSingleThreadExecutor();
@@ -115,6 +129,7 @@ final class Player {
     private Player(Context context) {
         this.context = context;
         settings = new Settings(context, reader);
+        online = new Online(context, this);
         slow.allowCoreThreadTimeOut(true);
         audio = context.getSystemService(AudioManager.class);
         wakeLock = context.getSystemService(PowerManager.class)
@@ -130,8 +145,9 @@ final class Player {
         worker = new Handler(thread.getLooper());
         // First in line, so nothing can reach the native side before it is open.
         worker.post(() -> {
-            Native.open();
+            Native.open(context.getNoBackupFilesDir().getPath(), context.getCacheDir().getPath());
             opened.countDown();
+            online.open(slow);
             changed();
         });
         reader.execute(this::awaitOpen);
@@ -157,6 +173,11 @@ final class Player {
 
     boolean isPlaying() {
         return playing;
+    }
+
+    /** Whether it would play if the network were faster. */
+    boolean isBuffering() {
+        return playing && buffering;
     }
 
     /** The audible track, its length in milliseconds in {@code trail}; null without one. */
@@ -264,13 +285,14 @@ final class Player {
         }
         worker.post(() -> {
             worker.removeCallbacks(release);
-            if (output == null && !restart(resumePosition())) return;
+            if (output == null && waiting == NOT_WAITING && !restart(position())) return;
             wakeLock.acquire(10 * 60_000L);
             playing = true;
-            listen(true);
+            online.watch(true);
+            buffering = waiting == STARTING;
+            sound();
+            listen();
             tickTimer();
-            fill();
-            if (output != null) output.play();
             changed();
         });
     }
@@ -289,7 +311,7 @@ final class Player {
         worker.post(() -> {
             if (!playing) return;
             // The mixer fades a track it is told to pause, so this does not click.
-            output.pause();
+            if (output != null) output.pause();
             stopped();
             Native.save(position());
             worker.postDelayed(release, RELEASE_AFTER_MS);
@@ -318,7 +340,7 @@ final class Player {
     void seek(long ms) {
         pendingMs = ms;
         worker.post(() -> {
-            if (output == null) {
+            if (output == null && waiting == NOT_WAITING) {
                 Native.unload(ms);
                 pendingMs = -1;
                 changed();
@@ -370,13 +392,14 @@ final class Player {
     void setOnScreen(boolean visible) {
         onScreen = visible;
         worker.post(() -> {
+            online.watch(onScreen || playing);
             if (output != null) output.setBufferSizeInFrames(target());
         });
     }
 
     /** The playback head, or -1 while nothing sounds. For the spectrum. */
     long audible() {
-        return playing ? head() : -1;
+        return playing && !buffering ? head() : -1;
     }
 
     private void onFocus(int change) {
@@ -419,16 +442,15 @@ final class Player {
         return state[1];
     }
 
-    private long resumePosition() {
-        return output == null ? position() : 0;
-    }
-
     private int target() {
         long frames = (long) rate * (onScreen ? BUFFER_MS_ON_SCREEN : BUFFER_MS) / 1000;
         return (int) Math.min(frames, output.getBufferCapacityInFrames());
     }
 
-    /** Load the queue's current track at {@code ms}, keeping the playing or paused state. */
+    /**
+     * Load the queue's current track at {@code ms}, keeping the playing or paused state.
+     * Returns whether there is something to play, now or once it has arrived.
+     */
     private boolean restart(long ms) {
         worker.removeCallbacks(fill);
         if (output != null) {
@@ -436,6 +458,7 @@ final class Player {
             output.flush();
         }
         resetClock();
+        waiting = NOT_WAITING;
         int next = Native.start(ms);
         pendingMs = -1;
         report();
@@ -443,21 +466,77 @@ final class Player {
             finish(false);
             return false;
         }
-        open(next);
+        if (next == Native.BROKEN) {
+            giveUp(ms);
+            return false;
+        }
+        if (next == Native.WAITING) {
+            waiting = STARTING;
+            buffering = playing;
+        } else {
+            open(next);
+        }
         if (playing) {
-            fill();
-            if (output != null) output.play();
+            sound();
         } else {
             worker.removeCallbacks(release);
             worker.postDelayed(release, RELEASE_AFTER_MS);
         }
-        if (slot() != heardSlot) {
-            forgetHeard();
-            listen(playing);
-        }
+        listen();
         Native.save(ms);
         changed();
         return true;
+    }
+
+    /** What was waited for may be there. From any thread. */
+    void arrived() {
+        worker.post(() -> {
+            if (waiting == STARTING) {
+                int next = Native.arrive();
+                report();
+                if (next == Native.WAITING) return;
+                waiting = NOT_WAITING;
+                if (next <= 0) {
+                    if (next == 0) finish(false);
+                    else giveUp(position());
+                    return;
+                }
+                open(next);
+                if (playing) sound();
+                listen();
+                changed();
+            } else if (waiting == DRY && playing) {
+                fill();
+            }
+        });
+    }
+
+    private void sound() {
+        if (output == null || waiting == STARTING) return;
+        fill();
+        if (output != null && !buffering) output.play();
+    }
+
+    /** Everything that had arrived is played. {@link #arrived} goes on. */
+    private void hold() {
+        worker.removeCallbacks(fill);
+        output.pause();
+        buffering = true;
+        listen();
+        changed();
+    }
+
+    /** The server stayed away: stop here, and try again when asked to play. */
+    private void giveUp(long ms) {
+        closeOutput();
+        Native.giveUp(ms);
+        waiting = NOT_WAITING;
+        resetClock();
+        stopped();
+        Native.save(ms);
+        main.post(() -> {
+            if (!playing) pause();
+        });
     }
 
     private void resetClock() {
@@ -465,6 +544,8 @@ final class Player {
         wraps = 0;
         lastHead = 0;
         ending = NOT_ENDING;
+        buffering = false;
+        dryAt = -1;
         chunk.position(0).limit(0);
     }
 
@@ -495,12 +576,11 @@ final class Player {
 
     private void fill() {
         worker.removeCallbacks(fill);
-        if (!playing || output == null) return;
+        if (!playing || output == null || waiting == STARTING) return;
         watchForWrap();
         long head = head();
         if (Native.advance(head)) {
-            forgetHeard();
-            listen(true);
+            listen();
             Native.save(0);
             changed();
         }
@@ -509,16 +589,28 @@ final class Player {
                 finish(true);
                 return;
             }
+            if (ending == BREAKING) {
+                giveUp(position());
+                return;
+            }
             output.pause();
             output.flush();
             resetClock();
-            open(Native.switchOutput());
+            int next = Native.switchOutput();
+            if (next <= 0) {
+                finish(true);
+                return;
+            }
+            open(next);
             output.play();
             changed();
             head = 0;
         }
+        long before = written;
+        waiting = NOT_WAITING;
         while (true) {
             if (!chunk.hasRemaining()) refill();
+            if (waiting == DRY) break;
             int bytes = output.write(chunk, chunk.remaining(), AudioTrack.WRITE_NON_BLOCKING);
             if (bytes < 0) {
                 // The output died, e.g. with the device it was routed to. Build another.
@@ -532,39 +624,47 @@ final class Player {
         }
         wakeLock.acquire(10 * 60_000L);
         long wait = (written - head) * 500 / rate;
+        if (waiting == DRY && written == before) {
+            // A head that stands still has not enough in front of it to start.
+            if (head >= written || head == dryAt) {
+                hold();
+                return;
+            }
+            dryAt = head;
+            wait = (written - head) * 1000 / rate + 1;
+        } else {
+            dryAt = -1;
+            if (buffering) {
+                buffering = false;
+                output.play();
+                listen();
+                changed();
+            }
+        }
         long change = Native.nextChange(head);
         if (change >= 0) wait = Math.min(wait, change + 1);
         if (ending != NOT_ENDING) wait = Math.min(wait, (endsAt - head) * 1000 / rate + 1);
         worker.postDelayed(fill, Math.max(wait, 5));
+        long[] state = new long[STATE];
+        Native.now(head, state);
+        online.streaming(state[10] != 0);
     }
 
-    // The listening history. Pausing does not end a listen, only another track does.
+    // The listening history is kept by the native side, which only has to know what is heard.
 
-    private long slot() {
+    private void listen() {
         long[] state = new long[STATE];
-        return Native.now(head(), state) ? state[7] : -1;
-    }
-
-    /** Count the time so far, and go on counting or not. */
-    private void listen(boolean on) {
-        long now = SystemClock.uptimeMillis();
-        if (heardSince != 0) heardMs += now - heardSince;
-        heardSince = on ? now : 0;
-        if (!on || heardSlot != -1) return;
-        long[] state = new long[STATE];
-        if (!Native.now(head(), state)) return;
-        heard = state[0];
-        heardSlot = state[7];
-        heardStarted = System.currentTimeMillis() / 1000;
-        heardMs = 0;
+        long slot = Native.now(head(), state) ? state[7] : -1;
+        if (slot != heardSlot) {
+            heardSlot = slot;
+            Native.heard(slot == -1 ? 0 : state[0]);
+        }
+        Native.hearing(playing && !buffering);
     }
 
     private void forgetHeard() {
-        listen(false);
-        if (heardSlot != -1 && heardMs >= 1000) {
-            Native.call("history", Json.of("track", heard, "seconds", heardMs / 1000, "started", heardStarted).toString());
-        }
         heardSlot = -1;
+        Native.heard(0);
     }
 
     // The sleep timer. The native side decides; this comes back when it says so.
@@ -607,7 +707,12 @@ final class Player {
                 chunk.limit(frames * FRAME);
                 return;
             }
-            ending = frames < 0 ? SWITCHING : FINISHING;
+            if (frames == Native.WAITING) {
+                waiting = DRY;
+                chunk.limit(0);
+                return;
+            }
+            ending = frames == 0 ? FINISHING : frames == Native.BROKEN ? BREAKING : SWITCHING;
             endsAt = written;
         }
         // Silence pushes the last of the music out while the head keeps counting.
@@ -625,16 +730,19 @@ final class Player {
     private void stopped() {
         worker.removeCallbacks(fill);
         worker.removeCallbacks(tickTimer);
-        listen(false);
         playing = false;
+        buffering = false;
+        Native.hearing(false);
         wakeLock.release();
+        online.streaming(false);
+        online.watch(onScreen);
         changed();
     }
 
     /** The queue is over: rewind to its start and wait there. */
     private void finish(boolean rewind) {
-        listen(false);
         forgetHeard();
+        waiting = NOT_WAITING;
         if (rewind) Native.finished();
         closeOutput();
         Native.unload(0);
@@ -648,8 +756,9 @@ final class Player {
 
     /** Paused for a while: give the output, the file and the decoder back. */
     private void release() {
-        if (playing || output == null) return;
+        if (playing || output == null && waiting == NOT_WAITING) return;
         long at = position();
+        waiting = NOT_WAITING;
         closeOutput();
         resetClock();
         Native.unload(at);
