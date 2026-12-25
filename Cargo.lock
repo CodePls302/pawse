@@ -6440,6 +6440,42 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "online"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "app_core",
+ "artist_info",
+ "audio_common",
+ "audio_decoder",
+ "autoeq",
+ "dirs 6.0.0",
+ "dlna",
+ "equalizer",
+ "flume",
+ "i18n",
+ "image",
+ "jellyfin",
+ "log",
+ "lyrics",
+ "media_stream",
+ "music_indexer",
+ "music_library",
+ "net_runtime",
+ "rstest",
+ "scrobble",
+ "secret_store",
+ "serde",
+ "serde_json",
+ "server_http",
+ "spotify",
+ "subsonic",
+ "tempfile",
+ "torrent",
+ "youtube_music",
+]
+
+[[package]]
 name = "oo7"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6638,6 +6674,7 @@ dependencies = [
  "notify",
  "nucleo-matcher",
  "objc2-foundation 0.3.2",
+ "online",
  "pawse_remote",
  "playlist_file",
  "pollster",
@@ -6677,14 +6714,19 @@ version = "1.0.0"
 dependencies = [
  "anyhow",
  "app_core",
+ "artist_info",
  "audio_common",
  "audio_decoder",
+ "autoeq",
  "chrono",
+ "cover_search",
+ "dlna",
  "dsd",
  "equalizer",
  "flume",
  "i18n",
  "image",
+ "jni 0.21.1",
  "jni 0.22.4",
  "log",
  "look",
@@ -6692,14 +6734,23 @@ dependencies = [
  "lyrics",
  "music_indexer",
  "music_library",
+ "net_runtime",
  "nucleo-matcher",
+ "online",
  "playlist_file",
  "rstest",
+ "rustls-platform-verifier 0.6.2",
+ "rustls-platform-verifier 0.7.0",
+ "scrobble",
+ "secret_store",
  "serde",
  "serde_json",
  "spectrum",
+ "spotify",
  "tag_writer",
+ "torrent",
  "track_analysis",
+ "youtube_music",
 ]
 
 [[package]]

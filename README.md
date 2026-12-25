@@ -119,7 +119,7 @@ flatpak run io.github.popovpsk.pawse
 
 ### Android
 
-A native app for the music on the phone itself, Android 8.0 and up, about 8 MB. It shares the desktop's decoder, library, equalizer, themes and spectrum, so formats, tags and gapless playback behave the same.
+A native app for the music on the phone and on your servers, Android 8.0 and up, about 17 MB. It shares the desktop's decoder, library, server clients, equalizer, themes and spectrum, so formats, tags and gapless playback behave the same.
 
 <img alt="Pawse on Android: albums, the player, synced lyrics, the equalizer" src=".docs/screenshots/android.jpg" width="840">
 
@@ -127,10 +127,12 @@ A native app for the music on the phone itself, Android 8.0 and up, about 8 MB. 
 - Gapless playback, crossfade, volume normalization, a parametric equalizer, sleep timer, and a queue you can reorder.
 - Synced and karaoke lyrics from tags and `.lrc` files, every spectrum style, all themes and all 20 languages.
 - Plays in the background with notification, lock-screen and headset controls, and rests when paused.
-- Asks for access to audio files and nothing else, and has no internet permission. Android does not count **APE and DSD files, cue sheets, folder covers and `.lrc` files** as audio; Settings → Library → *Read all files* adds them.
-- Not there yet: servers and streaming services, casting, web lyrics, scrobbling, radio. [What works and what is missing](.docs/android-parity.md), feature by feature.
+- Plays from Jellyfin, Subsonic and Navidrome, DLNA servers and torrents, and brings in Spotify and YouTube Music libraries. A network cache keeps what you heard for offline listening; playback goes on through dead spots and from Wi-Fi to mobile data.
+- Web lyrics, covers, artist photos and headphone profiles; scrobbling to Last.fm, Libre.fm, ListenBrainz and your own servers.
+- Asks for access to audio files and nothing else. It goes online for the servers and services you connect and, unless you switch them off, for lyrics and artist photos. Passwords and tokens are sealed with the phone's keystore. Android does not count **APE and DSD files, cue sheets, folder covers and `.lrc` files** as audio; Settings → Library → *Read all files* adds them.
+- Not there yet: casting, the web remote, radio by sound, chords and MIDI, 3D covers, bit-perfect USB output, updates from within the app. [What works and what is missing](.docs/android-parity.md), feature by feature.
 
-There are no releases yet. Take the APK from the latest [test build](https://github.com/CodePls302/pawse/actions/workflows/test-build.yml) (`pawse-android-arm64-v8a` for any current phone; needs a GitHub login) or [build it](.docs/building.md#android). Test builds are signed with a throwaway key, so uninstall the previous one before installing the next.
+There are no releases yet. Take the APK from the latest [test build](https://github.com/CodePls302/pawse/actions/workflows/test-build.yml) (`pawse-android-arm64-v8a` for any current phone; needs a GitHub login) or [build it](.docs/building.md#android). Test builds update each other and keep your library and settings.
 
 ## Building from source
 

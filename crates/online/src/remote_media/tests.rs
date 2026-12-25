@@ -1,6 +1,8 @@
 use std::io::Read;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use audio_common::AudioSource;
+
 use super::*;
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -167,13 +169,8 @@ fn a_streamed_track_decodes_through_the_engine_source() {
     )]));
     let locator = remote::locator(5, "song-2", "wav");
     let pending = media.open_stream(Path::new(&locator)).unwrap();
-    let control = pending.control.clone();
-    let source = audio_engine::StreamingSource::open(
-        pending.stream,
-        Some(pending.extension),
-        Box::new(move || control.abort()),
-    )
-    .unwrap();
+    let source =
+        audio_decoder::Decoder::open_stream(pending.stream, Some(&pending.extension)).unwrap();
     assert_eq!(source.params().sample_rate, 44_100);
     assert!(
         source
@@ -196,13 +193,8 @@ fn a_youtube_music_track_opens_through_the_server_path() {
     assert!(RemoteMedia::can_stream(Path::new(&locator)));
     let started = std::time::Instant::now();
     let pending = media.open_stream(Path::new(&locator)).unwrap();
-    let control = pending.control.clone();
-    let source = audio_engine::StreamingSource::open(
-        pending.stream,
-        Some(pending.extension),
-        Box::new(move || control.abort()),
-    )
-    .unwrap();
+    let source =
+        audio_decoder::Decoder::open_stream(pending.stream, Some(&pending.extension)).unwrap();
     println!("first audio after {:?}", started.elapsed());
     assert_eq!(source.params().sample_rate, 44_100);
     let duration = source.duration().unwrap().as_secs_f64();

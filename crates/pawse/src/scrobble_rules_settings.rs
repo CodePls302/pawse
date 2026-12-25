@@ -26,6 +26,7 @@ use crate::localization::{LangChanged, tr};
 use crate::services::Services;
 use crate::settings_store::{SettingsStore, notify_save_error};
 use crate::theme_colors::Colors;
+use online::scrobbling::library_samples;
 
 const MAX_EXAMPLES: usize = 3;
 const DRAFT_DEBOUNCE: Duration = Duration::from_millis(250);
@@ -354,47 +355,6 @@ impl ScrobbleRules {
         }
         cx.notify();
     }
-}
-
-pub(crate) fn library_samples(
-    repo: &dyn music_library::LibraryRepository,
-    first_only: bool,
-) -> Vec<Sample> {
-    let tracks = repo.all_tracks().unwrap_or_else(|e| {
-        log::warn!("scrobble rules: could not read tracks for the preview: {e}");
-        Vec::new()
-    });
-    let albums: std::collections::HashMap<i64, (String, String)> = repo
-        .albums()
-        .unwrap_or_else(|e| {
-            log::warn!("scrobble rules: could not read albums for the preview: {e}");
-            Vec::new()
-        })
-        .into_iter()
-        .map(|a| (a.id, (a.title, a.artist_name)))
-        .collect();
-    let ids: Vec<i64> = tracks.iter().map(|t| t.id).collect();
-    let artists = repo.track_artists_map(&ids).unwrap_or_else(|e| {
-        log::warn!("scrobble rules: could not read artists for the preview: {e}");
-        Default::default()
-    });
-    tracks
-        .into_iter()
-        .map(|track| {
-            let album = track.album_id.and_then(|id| albums.get(&id));
-            Sample {
-                artist: artists
-                    .get(&track.id)
-                    .and_then(|names| scrobble::primary_artist(names, first_only))
-                    .unwrap_or_default(),
-                title: track.title,
-                album: album.map(|(title, _)| title.clone()),
-                album_artist: album
-                    .map(|(_, artist)| artist.clone())
-                    .filter(|a| !a.is_empty()),
-            }
-        })
-        .collect()
 }
 
 fn example_line(before: &str, after: &str) -> ExampleLine {

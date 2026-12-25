@@ -194,6 +194,6 @@ mod tests {
         assert_eq!(song.artist_aliases, vec!["Pharrell Williams"]);
         assert_eq!(song.suffix.as_deref(), Some("m4a"));
         assert_eq!(song.duration_ms, Some(370_000));
-        assert!(audio_engine::can_stream(song.suffix.as_deref().unwrap()));
+        assert!(audio_decoder::can_stream(song.suffix.as_deref().unwrap()));
     }
 }

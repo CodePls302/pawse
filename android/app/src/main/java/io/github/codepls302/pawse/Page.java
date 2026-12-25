@@ -26,6 +26,9 @@ abstract class Page {
     /** The library changed. */
     void reload() {}
 
+    /** The native side did something nobody here waited for; {@code events.rs} has the names. */
+    void changed(String what) {}
+
     /** The window has another size. */
     void resized() {}
 

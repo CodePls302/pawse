@@ -12,6 +12,7 @@ named! {
         pub spotify_copy_redirect: SharedString,
         pub spotify_fill_client_id: SharedString,
         pub youtube_desc: SharedString,
+        pub youtube_desc_phone: SharedString,
         pub youtube_import_from: SharedString,
         pub youtube_cookie: SharedString,
         pub youtube_connect: SharedString,
@@ -51,6 +52,12 @@ static EN: StreamingStrings = StreamingStrings {
          them in Pawse. Sign in at music.youtube.com in your browser, then import the \
          sign-in from that browser, or paste a Cookie header copied from it. Only YouTube \
          cookies are kept, sealed like your other passwords.",
+    ),
+    youtube_desc_phone: SharedString::new_static(
+        "Brings your liked songs, library songs and playlists into the library and plays \
+         them in Pawse. Android keeps other apps away from a browser's sign-in, so copy the \
+         Cookie header of a signed-in music.youtube.com request, for example from a computer's \
+         browser, and paste it here. Only YouTube cookies are kept, sealed on this phone.",
     ),
     youtube_import_from: SharedString::new_static("Choose an account from"),
     youtube_cookie: SharedString::new_static("…or paste a Cookie header"),

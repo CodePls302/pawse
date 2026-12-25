@@ -6,8 +6,8 @@ the crate sees `librqbit`, `tokio` or pieces. It knows nothing about audio, the 
 media cache.
 
 Not here: turning a torrent into library tracks (index plan, `<hash>.view`, statuses, error
-mapping, the read timeout) — `pawse/src/servers/doc.md`; the cache a finished file lands in —
-`pawse/src/remote_media/doc.md`.
+mapping, the read timeout) — `online/src/servers/doc.md`; the cache a finished file lands in —
+`online/src/remote_media/doc.md`.
 
 ## Files
 
@@ -27,6 +27,8 @@ mapping, the read timeout) — `pawse/src/servers/doc.md`; the cache a finished 
   or on its worker threads; a thread of its blocking pool is fine.
 - When the last `Engine`, `Probe` and `Body` are dropped, the session is cancelled: the runtime is
   shared and would otherwise keep its peers, listeners and DHT running.
+- `Engine::stop` leaves every swarm at once, reads included, and the next use joins again. Android
+  calls it when a metered network must not carry torrents.
 - `resolve` lists a `.torrent` file or magnet and stores `<info_hash>.torrent` in `state_dir`;
   a torrent is known once resolved, and `meta` reads it back without the network. `forget`
   unloads it by force and deletes its work data and every `state_dir` entry starting with the hash.

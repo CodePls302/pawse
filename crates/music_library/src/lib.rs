@@ -348,8 +348,10 @@ mod tests {
         };
         lib.save_artist_info("Nobody", &nobody).unwrap();
         assert!(lib.artists_without_info().unwrap().is_empty());
+        assert_eq!(lib.artists_with_photo().unwrap(), [artist_id].into());
 
         scan(&lib, vec![]);
+        assert!(lib.artists_with_photo().unwrap().is_empty());
         assert_eq!(lib.artist_info("Artist").unwrap(), Some(row));
         assert_eq!(lib.artist_info("Nobody").unwrap(), Some(nobody));
         assert_eq!(lib.artist_info("Unknown").unwrap(), None);
@@ -3472,6 +3474,81 @@ mod tests {
             .find(|s| s.kind == "subsonic")
             .unwrap()
             .id
+    }
+
+    #[test]
+    fn a_new_listing_reaches_the_catalogue_as_a_rescan_would_put_it_there() {
+        let settle = |lib: &SqliteLibrary| {
+            lib.regroup_albums().unwrap();
+            lib.resolve_album_covers().unwrap();
+            lib.resolve_album_years().unwrap();
+            lib.resolve_album_artists().unwrap();
+            lib.delete_orphaned_albums_and_artists().unwrap();
+        };
+        let shape = |lib: &SqliteLibrary| {
+            let mut tracks: Vec<_> = lib
+                .all_tracks()
+                .unwrap()
+                .into_iter()
+                .map(|t| {
+                    let artists = lib.track_artists(t.id).unwrap();
+                    (t.id, t.path, t.title, t.album_id, artists)
+                })
+                .collect();
+            tracks.sort();
+            let mut albums: Vec<_> = lib
+                .albums()
+                .unwrap()
+                .into_iter()
+                .map(|a| (a.id, a.title, a.artist_name, a.year))
+                .collect();
+            albums.sort();
+            (tracks, albums)
+        };
+        let local = || {
+            vec![
+                scan_track("/music/a.flac", "A"),
+                scan_track("/music/b.flac", "B"),
+            ]
+        };
+        let song = |key: &str, title: &str, album: &str, artist: &str| RemoteSong {
+            album: Some(album.into()),
+            artist: Some(artist.into()),
+            ..remote_song(key, title)
+        };
+        let (lib, _path) = create_test_db();
+        lib.reconcile_local_sources(&folders(&["/music"])).unwrap();
+        scan(&lib, local());
+        let source = server(&lib);
+        let listings = [
+            vec![
+                song("a", "A", "Album", "Artist"),
+                song("c", "C", "Album", "Artist"),
+                song("d", "D", "Elsewhere", "Somebody"),
+            ],
+            vec![
+                song("c", "C, renamed", "Album", "Artist"),
+                song("e", "E", "Third", "New"),
+            ],
+        ];
+        for listing in listings {
+            lib.apply_remote_listing(source, &listing, &[]).unwrap();
+            lib.project_remote().unwrap();
+            settle(&lib);
+            let quick = shape(&lib);
+            scan(&lib, local());
+            settle(&lib);
+            assert_eq!(quick, shape(&lib));
+            assert!(quick.0.iter().any(|t| t.1 == "/music/a.flac"));
+        }
+        let titles: Vec<String> = shape(&lib).0.into_iter().map(|t| t.2).collect();
+        assert_eq!(titles.len(), 4);
+        assert!(titles.contains(&"C, renamed".to_string()));
+
+        lib.reconcile_remote_sources("subsonic", &[]).unwrap();
+        lib.project_remote().unwrap();
+        settle(&lib);
+        assert_eq!(shape(&lib).0.len(), 2);
     }
 
     #[test]

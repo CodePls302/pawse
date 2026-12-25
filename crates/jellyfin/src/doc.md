@@ -3,7 +3,7 @@
 A blocking client for the Jellyfin API. It knows nothing about the library database.
 
 Not here: `Item` → `RemoteSong`, `Error` → `RemoteError` and the lyrics conversion
-(`pawse/src/servers/doc.md`); agent, status classification, ranges, lenient JSON and `redact`
+(`online/src/servers/doc.md`); agent, status classification, ranges, lenient JSON and `redact`
 (`server_http/src/doc.md`).
 
 ## Files

@@ -11,17 +11,24 @@ use ui_components::settings::{SettingField, SettingGroup, SettingItem};
 
 use crate::library_sources::LibrarySources;
 use crate::localization::tr;
+use crate::remote_media::RemoteMedia;
 use crate::services::Services;
 use crate::settings_store::{
     NETWORK_CACHE_CHOICES_GB, SettingsStore, UNLIMITED_CACHE_GB, notify_save_error,
 };
 use crate::theme_colors::Colors;
 
+pub fn limit_cache(media: &RemoteMedia, cx: &App) {
+    if media.set_cache_limit(cx.global::<SettingsStore>().network_cache_bytes()) {
+        let media = media.clone();
+        cx.background_executor()
+            .spawn(async move { media.trim_cache() })
+            .detach();
+    }
+}
+
 pub fn apply_cache_limit(cx: &App) {
-    let bytes = cx.global::<SettingsStore>().network_cache_bytes();
-    cx.global::<Services>()
-        .remote_media
-        .set_cache_limit(bytes, cx.background_executor());
+    limit_cache(&cx.global::<Services>().remote_media, cx);
 }
 
 fn set_limit(gb: u32, cx: &mut App) {

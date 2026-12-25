@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use gpui::{
     App, AppContext, Entity, IntoElement, ParentElement, SharedString, Styled, Window, div,
     prelude::FluentBuilder, px,
@@ -17,46 +15,15 @@ use ui_components::settings::{SettingField, SettingGroup, SettingItem};
 
 use crate::library_sources::{ConnectState, LibrarySources, describe_error};
 use crate::localization::tr;
-use crate::remote_settings::{added, server_list, set_connecting, torrent_remote};
+use crate::remote_settings::{added, server_list, set_connecting};
 use crate::servers::ServerKind;
 use crate::services::Services;
-use crate::settings_store::{SettingsStore, TorrentSource, TorrentUpload, notify_save_error};
+use crate::settings_store::{SettingsStore, TorrentUpload, notify_save_error, torrent_remote};
 use crate::theme_colors::Colors;
-
-const RESOLVE_TIMEOUT: Duration = Duration::from_secs(120);
-const IDLE_UNLOAD: Duration = Duration::from_secs(15 * 60);
-const WORK_LIMIT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+use online::connect::parse_magnet;
 
 pub fn torrent_host(store: &SettingsStore) -> std::sync::Arc<crate::servers::torrent::TorrentHost> {
-    let base = dirs::cache_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("pawse");
-    let state = dirs::data_dir()
-        .unwrap_or_else(|| base.clone())
-        .join("pawse")
-        .join("torrents");
-    let config = torrent::Config {
-        work_dir: base.join("torrent"),
-        state_dir: state,
-        upload: store.torrent_upload().engine(),
-        idle_unload: IDLE_UNLOAD,
-        work_limit_bytes: WORK_LIMIT_BYTES,
-        network: torrent::Network::Public,
-    };
-    crate::servers::torrent::TorrentHost::new(config)
-}
-
-pub fn parse_input(text: &str) -> Option<torrent::Input> {
-    let text = text.trim();
-    let is_magnet = text
-        .get(..8)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("magnet:?"));
-    if is_magnet && text.len() > 8 {
-        return Some(torrent::Input::Magnet(text.to_string()));
-    }
-    let bare = text.len() == 40 && text.bytes().all(|b| b.is_ascii_hexdigit())
-        || text.len() == 32 && text.bytes().all(|b| b.is_ascii_alphanumeric());
-    bare.then(|| torrent::Input::Magnet(format!("magnet:?xt=urn:btih:{text}")))
+    online::connect::torrent_host(store.torrent_upload())
 }
 
 fn set_state(sources: &Entity<LibrarySources>, state: ConnectState, cx: &mut App) {
@@ -92,27 +59,16 @@ fn add(
     let handle = window.window_handle();
     let host = cx.global::<Services>().torrents.clone();
     cx.spawn(async move |cx| {
-        let resolved = net_runtime::unblock(move || {
-            let _state = host.state_lock();
-            host.engine()
-                .ok_or_else(|| torrent::Error::Other("torrents are unavailable".into()))?
-                .resolve(input, RESOLVE_TIMEOUT)
-        })
-        .await;
+        let resolved = net_runtime::unblock(move || online::connect::torrent(&host, input)).await;
         cx.update(|cx| {
-            let meta = match resolved {
-                Ok(meta) => meta,
+            let source = match resolved {
+                Ok(source) => source,
                 Err(e) => {
-                    let error = describe_error(&crate::servers::torrent::error(e));
-                    fail(&sources, error, cx);
+                    fail(&sources, describe_error(&e), cx);
                     return;
                 }
             };
             set_state(&sources, ConnectState::default(), cx);
-            let source = TorrentSource {
-                info_hash: meta.info_hash,
-                name: meta.name,
-            };
             if let Err(e) = cx
                 .global_mut::<SettingsStore>()
                 .add_torrent_source(source.clone())
@@ -137,7 +93,7 @@ fn add_magnet(
     window: &mut Window,
     cx: &mut App,
 ) {
-    match parse_input(&magnet.read(cx).value()) {
+    match parse_magnet(&magnet.read(cx).value()) {
         Some(input) => add(sources, input, Some(magnet), window, cx),
         None => fail(&sources, tr().torrent_invalid.clone(), cx),
     }
@@ -321,29 +277,4 @@ pub fn torrent_group(
 
 pub fn magnet_input(window: &mut Window, cx: &mut App) -> Entity<InputState> {
     cx.new(|cx| InputState::new(window, cx).placeholder(tr().torrent_magnet.clone()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn magnets_and_bare_hashes_are_accepted_and_anything_else_is_not() {
-        assert_eq!(
-            parse_input("  magnet:?xt=urn:btih:ABC&dn=x "),
-            Some(torrent::Input::Magnet(
-                "magnet:?xt=urn:btih:ABC&dn=x".into()
-            ))
-        );
-        let hex = "c00e22aab66c00c9cc85a0c98ee202b78b39dbcc";
-        assert_eq!(
-            parse_input(hex),
-            Some(torrent::Input::Magnet(format!("magnet:?xt=urn:btih:{hex}")))
-        );
-        assert_eq!(parse_input("https://example.com/a.torrent"), None);
-        assert_eq!(parse_input(""), None);
-        assert_eq!(parse_input("magnet:?"), None);
-        assert_eq!(parse_input("日本語の曲名"), None);
-        assert_eq!(parse_input("mag日本"), None);
-    }
 }

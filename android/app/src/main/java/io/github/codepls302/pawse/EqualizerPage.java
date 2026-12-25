@@ -11,6 +11,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
 
 import org.json.JSONArray;
@@ -35,6 +36,7 @@ final class EqualizerPage extends Page {
     private final List<JSONObject> bands;
     private TextView chosenNumbers;
     private int chosen = -1;
+    private final Switch enabled;
     private int asked;
 
     EqualizerPage(MainActivity app) {
@@ -44,7 +46,7 @@ final class EqualizerPage extends Page {
         bands = Json.objects(settings.object("equalizer").optJSONArray("bands"));
         form = new Form(app);
         view = form.view;
-        form.toggle(tr("equalizer.enable"), null, settings.object("equalizer").optBoolean("enabled"),
+        enabled = form.toggle(tr("equalizer.enable"), null, settings.object("equalizer").optBoolean("enabled"),
                 on -> settings.set("equalizer", "enabled", on));
         curve = form.custom(new Curve());
         curve.getLayoutParams().height = ui.px(230);
@@ -56,6 +58,7 @@ final class EqualizerPage extends Page {
                     chosen = -1;
                     changed(true);
                 }));
+        form.action(tr("equalizer.headphones"), "AutoEq", () -> app.open(FindPage.headphones(app, this::take)));
         profile = form.action(tr("android.profiles"), "", this::profiles);
         form.action(tr("equalizer.import"), "Equalizer APO", () -> app.files().readText("*/*", read ->
                 app.call("eq.import", Json.of("name", read[0], "text", read[1]), answer ->
@@ -78,6 +81,7 @@ final class EqualizerPage extends Page {
         chosen = -1;
         settings.set("equalizer", "profile", name);
         settings.set("equalizer", "enabled", true);
+        enabled.setChecked(true);
         changed(true);
         showProfile();
     }

@@ -5,6 +5,10 @@
 //! jump, then [`Player::render`] whenever the output buffer has room, and passes the
 //! output's playback head to everything that asks about "now". Nothing here runs by
 //! itself, so a paused player costs nothing.
+//!
+//! A track from a server may not be there yet. Then [`Player::start`] and
+//! [`Player::render`] say so, `wake` is called once it is, and [`Player::arrive`] or the
+//! next [`Player::render`] goes on.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -19,12 +23,19 @@ use loudness::{GainStage, Switch};
 use spectrum::Analyzer;
 
 use crate::queue::{Entry, Queue, random_seed};
-use crate::stream::{SourceFormat, Stream, TrackFile};
+use crate::relay::{Failure, Poll, Relay, RemoteTrack};
+use crate::stream::{Next, SourceFormat, Stream, TrackFile};
 use crate::timeline::{Mark, Timeline};
+
+/// Where a track is to be had.
+pub enum Source {
+    File(TrackFile),
+    Remote(RemoteTrack),
+}
 
 /// What the player has to know about the tracks it is given by id.
 pub trait Tracks: Send + Sync {
-    fn file(&self, track: i64) -> Option<TrackFile>;
+    fn source(&self, track: i64) -> Option<Source>;
 
     fn length_ms(&self, track: i64) -> u64;
 
@@ -38,11 +49,17 @@ pub trait Tracks: Send + Sync {
     fn measured_gain(&self, _track: i64, _file: &TrackFile) -> Option<ReplayGain> {
         None
     }
+
+    /// Called every few seconds of music: time to fetch `next` if `current` is all there.
+    fn look_ahead(&self, _current: i64, _next: i64) {}
 }
 
 /// Going "back" this far into a track restarts it instead.
 const RESTART_AFTER_MS: u64 = 3_000;
 const TAP_SECONDS: usize = 3;
+/// How much of a track may be left when one from a server is opened to follow it.
+const OPEN_EARLY: Duration = Duration::from_secs(20);
+const LOOK_AHEAD_EVERY_SECONDS: u64 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rendered {
@@ -53,18 +70,82 @@ pub enum Rendered {
     Switch,
     /// The queue is over.
     End,
+    /// Nothing is there yet; `wake` tells when to go on.
+    Waiting,
+    /// The server stayed away. Play out what is buffered and call [`Player::give_up`].
+    Broken,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Started {
+    /// Run the output at this rate.
+    Rate(u32),
+    /// `wake` tells when to ask [`Player::arrive`].
+    Waiting,
+    /// The server cannot be reached.
+    Broken,
+    Nothing,
+}
+
+enum Audio {
+    Local(Box<Stream>),
+    Remote(Relay),
+}
+
+impl Audio {
+    fn next(&mut self, out: &mut Vec<f32>) -> Next {
+        match self {
+            Self::Remote(relay) => relay.next(out),
+            Self::Local(stream) => match stream.next(out) {
+                Ok(true) => Next::Block,
+                Ok(false) => Next::End,
+                Err(message) => Next::Broken(Failure {
+                    message,
+                    network: false,
+                }),
+            },
+        }
+    }
+
+    fn remaining(&self) -> Option<u64> {
+        match self {
+            Self::Local(stream) => stream.remaining(),
+            Self::Remote(relay) => relay.remaining(),
+        }
+    }
 }
 
 struct Playing {
     uid: u32,
     track: i64,
-    stream: Stream,
+    audio: Audio,
+    rate: u32,
+    format: SourceFormat,
     gain: Option<ReplayGain>,
+}
+
+/// A track on its way from a server.
+struct Coming {
+    uid: u32,
+    track: i64,
+    relay: Relay,
+}
+
+enum Opened {
+    Ready(Box<Playing>),
+    Coming(Coming),
+    Failed(Failure),
+}
+
+/// The current track, while it is not there yet.
+struct Arriving {
+    coming: Coming,
+    at_ms: u64,
 }
 
 /// The track fading out under the one that follows it.
 struct Outgoing {
-    stream: Stream,
+    audio: Audio,
     gain: GainStage,
     block: Vec<f32>,
     pending: Vec<f32>,
@@ -75,7 +156,7 @@ struct Outgoing {
 impl Outgoing {
     fn mix_under(&mut self, incoming: &mut [f32]) {
         while !self.over && self.pending.len() < incoming.len() {
-            if !self.stream.next(&mut self.block).unwrap_or(false) {
+            if self.audio.next(&mut self.block) != Next::Block {
                 self.over = true;
                 break;
             }
@@ -91,10 +172,26 @@ impl Outgoing {
     }
 }
 
+enum Decoded {
+    Block,
+    Over,
+    Wait,
+    Broken,
+}
+
 struct Engine {
     playing: Option<Playing>,
     /// Opened, but waiting for the output to be rebuilt.
     staged: Option<Playing>,
+    arriving: Option<Arriving>,
+    /// Opened ahead to follow the current track.
+    upcoming: Option<Coming>,
+    /// The slot whose server stayed away when its turn had come.
+    lost: Option<u32>,
+    /// Tracks that may still be stepped over before giving up on the queue.
+    tries: usize,
+    /// The frame at which to think of the next track again.
+    look_at: u64,
     outgoing: Option<Outgoing>,
     /// The slot that was looked at for a crossfade and gets none.
     unmixed: Option<u32>,
@@ -173,6 +270,7 @@ pub struct Player {
     /// Where to start when nothing is loaded: a restored session, or a seek while idle.
     resume_ms: Mutex<u64>,
     error: Mutex<Option<String>>,
+    wake: Arc<dyn Fn() + Send + Sync>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -180,7 +278,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Player {
-    pub fn new(tracks: Arc<dyn Tracks>) -> Self {
+    /// `wake` is called from another thread when a track that was waited for is there.
+    pub fn new(tracks: Arc<dyn Tracks>, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let equalizer = Arc::new(Control::new(None));
         let normalize = Arc::new(Switch::new(false));
         Self {
@@ -190,6 +289,11 @@ impl Player {
             engine: Mutex::new(Engine {
                 playing: None,
                 staged: None,
+                arriving: None,
+                upcoming: None,
+                lost: None,
+                tries: 0,
+                look_at: 0,
                 outgoing: None,
                 unmixed: None,
                 last_uid: None,
@@ -208,6 +312,7 @@ impl Player {
             last_track: AtomicBool::new(false),
             resume_ms: Mutex::new(0),
             error: Mutex::default(),
+            wake,
         }
     }
 
@@ -260,64 +365,153 @@ impl Player {
         lock(&self.error).take()
     }
 
-    fn open(&self, entry: Entry, at_ms: u64) -> Option<Playing> {
-        let opened = self
-            .tracks
-            .file(entry.track)
-            .ok_or_else(|| "this track is no longer in the library".to_string())
-            .and_then(|file| Ok((Stream::open(&file, at_ms)?, file)));
-        match opened {
-            Ok((stream, file)) => {
+    fn blame(&self, message: String) {
+        log::warn!("cannot play: {message}");
+        *lock(&self.error) = Some(message);
+    }
+
+    /// `previous` is what played before a jump, which may be the same download.
+    fn open(&self, entry: Entry, at_ms: u64, previous: Option<Relay>) -> Opened {
+        let file = match self.tracks.source(entry.track) {
+            None => {
+                return Opened::Failed(Failure {
+                    message: "this track is no longer in the library".into(),
+                    network: false,
+                });
+            }
+            Some(Source::Remote(track)) => {
+                let wake = Arc::clone(&self.wake);
+                return Opened::Coming(Coming {
+                    uid: entry.uid,
+                    track: entry.track,
+                    relay: Relay::open(track, at_ms, previous, wake),
+                });
+            }
+            Some(Source::File(file)) => file,
+        };
+        match Stream::open(&file, at_ms) {
+            Ok(stream) => {
                 // A cue sheet's file has the tags of the whole album image.
                 let tagged = stream.replay_gain().filter(|_| !file.is_slice());
                 let gain = tagged.or_else(|| {
                     let measure = self.normalize.is_on();
                     measure.then(|| self.tracks.measured_gain(entry.track, &file))?
                 });
-                Some(Playing {
+                Opened::Ready(Box::new(Playing {
                     uid: entry.uid,
                     track: entry.track,
-                    stream,
+                    rate: stream.rate(),
+                    format: stream.format(),
+                    audio: Audio::Local(Box::new(stream)),
                     gain,
-                })
+                }))
             }
-            Err(error) => {
-                log::warn!("cannot play: {error}");
-                *lock(&self.error) = Some(error);
-                None
-            }
+            Err(message) => Opened::Failed(Failure {
+                message,
+                network: false,
+            }),
         }
     }
 
-    /// Open the queue's current track `at_ms` into it, skipping over tracks that cannot
-    /// be played, and return the rate the output has to run at. `None` if nothing plays.
-    /// The output must have dropped whatever it had buffered.
-    pub fn start(&self, at_ms: u64) -> Option<u32> {
-        let mut engine = lock(&self.engine);
-        engine.playing = None;
+    /// What has become of a track that was opened.
+    fn settle(opened: Opened) -> Opened {
+        let Opened::Coming(coming) = opened else {
+            return opened;
+        };
+        match coming.relay.poll() {
+            Poll::Opening => Opened::Coming(coming),
+            Poll::Failed(failure) => Opened::Failed(failure),
+            Poll::Ready(opened) => Opened::Ready(Box::new(Playing {
+                uid: coming.uid,
+                track: coming.track,
+                audio: Audio::Remote(coming.relay),
+                rate: opened.rate,
+                format: opened.format,
+                gain: opened.gain,
+            })),
+        }
+    }
+
+    fn drop_all(engine: &mut Engine) -> Option<Playing> {
         engine.staged = None;
+        engine.arriving = None;
+        engine.upcoming = None;
+        engine.lost = None;
         engine.outgoing = None;
         engine.unmixed = None;
         engine.last_uid = None;
+        engine.playing.take()
+    }
+
+    /// Open the queue's current track `at_ms` into it, skipping over tracks that cannot
+    /// be played. The output must have dropped whatever it had buffered.
+    pub fn start(&self, at_ms: u64) -> Started {
+        let mut engine = lock(&self.engine);
+        let entry = self.queue().current();
+        let coming = engine.arriving.take().map(|arriving| arriving.coming);
+        let before = Self::drop_all(&mut engine)
+            .and_then(|playing| match playing.audio {
+                Audio::Remote(relay) => Some((playing.track, relay)),
+                Audio::Local(_) => None,
+            })
+            .or(coming.map(|coming| (coming.track, coming.relay)))
+            .filter(|(track, _)| entry.is_some_and(|entry| entry.track == *track))
+            .map(|(_, relay)| relay);
         lock(&self.timeline).reset(0);
-        *lock(&self.resume_ms) = 0;
-        let mut at_ms = at_ms;
         // Not inlined: a guard in the loop header would stay locked for the whole loop.
-        let tries = self.queue().entries().len();
-        for _ in 0..tries {
-            let entry = self.queue().current()?;
-            if let Some(playing) = self.open(entry, at_ms) {
-                let rate = playing.stream.rate();
-                self.reset_output(&mut engine, rate);
-                self.begin(&mut engine, playing, at_ms, false);
-                return Some(rate);
+        engine.tries = self.queue().entries().len();
+        self.load(&mut engine, at_ms, before)
+    }
+
+    /// Go on with [`start`](Self::start) once the track it waited for is there.
+    pub fn arrive(&self) -> Started {
+        let mut engine = lock(&self.engine);
+        match engine.arriving.take() {
+            Some(Arriving { coming, at_ms }) => {
+                self.take_up(&mut engine, Opened::Coming(coming), at_ms)
             }
-            at_ms = 0;
-            if !self.queue().skip_next() {
-                break;
+            None => Started::Nothing,
+        }
+    }
+
+    fn load(&self, engine: &mut Engine, at_ms: u64, previous: Option<Relay>) -> Started {
+        let entry = self.queue().current();
+        let Some(entry) = entry.filter(|_| engine.tries > 0) else {
+            *lock(&self.resume_ms) = 0;
+            return Started::Nothing;
+        };
+        engine.tries -= 1;
+        let opened = self.open(entry, at_ms, previous);
+        self.take_up(engine, opened, at_ms)
+    }
+
+    fn take_up(&self, engine: &mut Engine, opened: Opened, at_ms: u64) -> Started {
+        // Shown as the position until there is something to hear.
+        *lock(&self.resume_ms) = at_ms;
+        match Self::settle(opened) {
+            Opened::Ready(playing) => {
+                *lock(&self.resume_ms) = 0;
+                let rate = playing.rate;
+                self.reset_output(engine, rate);
+                self.begin(engine, *playing, at_ms, false);
+                Started::Rate(rate)
+            }
+            Opened::Coming(coming) => {
+                engine.arriving = Some(Arriving { coming, at_ms });
+                Started::Waiting
+            }
+            Opened::Failed(failure) => {
+                self.blame(failure.message);
+                if failure.network {
+                    return Started::Broken;
+                }
+                if !self.queue().skip_next() {
+                    *lock(&self.resume_ms) = 0;
+                    return Started::Nothing;
+                }
+                self.load(engine, 0, None)
             }
         }
-        None
     }
 
     /// Continue with the track [`Rendered::Switch`] announced, on a fresh output.
@@ -329,16 +523,57 @@ impl Player {
             let index = queue.find(staged.uid)?;
             queue.select(index);
         }
-        let rate = staged.stream.rate();
+        let rate = staged.rate;
         self.reset_output(&mut engine, rate);
         self.begin(&mut engine, staged, 0, false);
         Some(rate)
+    }
+
+    /// After [`Rendered::Broken`], with everything played out at `position_ms`: keep the
+    /// place for the next start. That is the next track if this one was over.
+    pub fn give_up(&self, position_ms: u64) {
+        let lost = lock(&self.engine).lost;
+        let at_next = lost.is_some_and(|uid| {
+            let mut queue = self.queue();
+            let index = queue.find(uid);
+            index.is_some_and(|index| queue.select(index))
+        });
+        self.unload(if at_next { 0 } else { position_ms });
+    }
+
+    /// The network came or changed: tracks that lost their server try again at once.
+    pub fn nudge(&self) {
+        let engine = lock(&self.engine);
+        let playing = engine
+            .playing
+            .as_ref()
+            .and_then(|playing| match &playing.audio {
+                Audio::Remote(relay) => Some(relay),
+                Audio::Local(_) => None,
+            });
+        let arriving = engine.arriving.as_ref().map(|a| &a.coming.relay);
+        let upcoming = engine.upcoming.as_ref().map(|coming| &coming.relay);
+        for relay in [playing, arriving, upcoming].into_iter().flatten() {
+            relay.nudge();
+        }
+    }
+
+    /// Whether what plays comes over the network right now.
+    pub fn is_streaming(&self) -> bool {
+        let engine = lock(&self.engine);
+        let playing = engine.playing.as_ref();
+        engine.arriving.is_some()
+            || playing.is_some_and(|playing| match &playing.audio {
+                Audio::Remote(relay) => relay.unfinished().is_some(),
+                Audio::Local(_) => false,
+            })
     }
 
     fn reset_output(&self, engine: &mut Engine, rate: u32) {
         engine.rate = rate;
         engine.written = 0;
         engine.offset = 0;
+        engine.look_at = 0;
         engine.pending = AudioSamples::F32(Vec::new());
         lock(&self.timeline).reset(rate);
         lock(&self.tap).reset(rate);
@@ -352,7 +587,7 @@ impl Player {
             frame: engine.written,
             uid: playing.uid,
             start_ms: at_ms,
-            format: playing.stream.format(),
+            format: playing.format,
         });
         engine.last_uid = Some(playing.uid);
         engine.playing = Some(playing);
@@ -375,15 +610,17 @@ impl Player {
                 continue;
             }
             engine.offset = 0;
-            if self.decode(engine) {
-                continue;
-            }
-            let ended = match self.follow(engine) {
-                Some(ended) => ended,
-                None => continue,
+            let stopped = match self.decode(engine) {
+                Decoded::Block => continue,
+                Decoded::Wait => Rendered::Waiting,
+                Decoded::Broken => Rendered::Broken,
+                Decoded::Over => match self.follow(engine) {
+                    Some(stopped) => stopped,
+                    None => continue,
+                },
             };
             if filled == 0 {
-                return ended;
+                return stopped;
             }
             break;
         }
@@ -393,25 +630,33 @@ impl Player {
         Rendered::Frames(filled / 2)
     }
 
-    /// Decode and process the next block into `pending`. `false` when the track is over.
-    fn decode(&self, engine: &mut Engine) -> bool {
+    /// Decode and process the next block into `pending`.
+    fn decode(&self, engine: &mut Engine) -> Decoded {
+        self.look_ahead(engine);
         self.begin_crossfade(engine);
         let AudioSamples::F32(block) = &mut engine.pending else {
-            return false;
+            return Decoded::Over;
         };
         let Some(playing) = &mut engine.playing else {
             block.clear();
-            return false;
+            return Decoded::Over;
         };
-        let more = playing.stream.next(block).unwrap_or_else(|error| {
-            log::warn!("playback stopped early: {error}");
-            *lock(&self.error) = Some(error);
-            block.clear();
-            false
-        });
-        if !more {
-            engine.playing = None;
-            return false;
+        match playing.audio.next(block) {
+            Next::Block => {}
+            Next::Wait => return Decoded::Wait,
+            Next::End => {
+                engine.playing = None;
+                return Decoded::Over;
+            }
+            Next::Broken(failure) => {
+                block.clear();
+                self.blame(failure.message);
+                if failure.network {
+                    return Decoded::Broken;
+                }
+                engine.playing = None;
+                return Decoded::Over;
+            }
         }
         engine.gain.process(&mut engine.pending, 2);
         if let Some(outgoing) = &mut engine.outgoing {
@@ -423,7 +668,51 @@ impl Player {
         if engine.equalizer.prepare(engine.rate, 2) {
             engine.equalizer.process(engine.pending.f32_mut());
         }
-        true
+        Decoded::Block
+    }
+
+    /// Have the next track ready in time if it comes from a server.
+    fn look_ahead(&self, engine: &mut Engine) {
+        if engine.written < engine.look_at {
+            return;
+        }
+        let Some(playing) = &engine.playing else {
+            return;
+        };
+        let rate = u64::from(engine.rate);
+        engine.look_at = engine.written + LOOK_AHEAD_EVERY_SECONDS * rate;
+        let next = {
+            let queue = self.queue();
+            self.after(&queue, playing.uid)
+        };
+        let Some(next) = next.filter(|next| next.uid != playing.uid) else {
+            return;
+        };
+        self.tracks.look_ahead(playing.track, next.track);
+        let early = OPEN_EARLY + lock(&self.crossfade).fade();
+        let near = playing
+            .audio
+            .remaining()
+            .is_some_and(|left| left < early.as_secs() * rate);
+        let open = engine.upcoming.as_ref().map(|coming| coming.uid);
+        if near && open != Some(next.uid) {
+            engine.upcoming = match self.tracks.source(next.track) {
+                Some(Source::Remote(track)) => Some(Coming {
+                    uid: next.uid,
+                    track: next.track,
+                    relay: Relay::open(track, 0, None, Arc::clone(&self.wake)),
+                }),
+                _ => None,
+            };
+        }
+    }
+
+    /// The track that follows, opened ahead or now.
+    fn open_next(&self, engine: &mut Engine, next: Entry) -> Opened {
+        match engine.upcoming.take().filter(|c| c.uid == next.uid) {
+            Some(coming) => Self::settle(Opened::Coming(coming)),
+            None => Self::settle(self.open(next, 0, None)),
+        }
     }
 
     /// Near the end of a track, start the next one under it. The one that comes in is the
@@ -437,7 +726,7 @@ impl Player {
         let Some(playing) = &engine.playing else {
             return;
         };
-        let Some(left) = playing.stream.remaining() else {
+        let Some(left) = playing.audio.remaining() else {
             return;
         };
         let left = Duration::from_secs_f64(left as f64 / f64::from(engine.rate));
@@ -463,6 +752,10 @@ impl Player {
         if fade.is_some_and(|fade| left > fade) {
             return;
         }
+        let coming = engine.upcoming.as_ref();
+        if coming.is_some_and(|c| c.uid == next.uid && matches!(c.relay.poll(), Poll::Opening)) {
+            return; // A shorter fade if it is there soon, none if not.
+        }
         engine.unmixed = Some(next.uid);
         if settings.keep_albums_gapless && self.tracks.continues(playing.track, next.track) {
             return;
@@ -474,14 +767,32 @@ impl Player {
             return;
         };
         // At another rate it was opened for nothing, but only once per track.
-        let incoming = self.open(next, 0);
-        let Some(incoming) = incoming.filter(|next| next.stream.rate() == engine.rate) else {
-            return;
+        let incoming = match self.open_next(engine, next) {
+            Opened::Ready(incoming) if incoming.rate == engine.rate => *incoming,
+            Opened::Coming(coming) => {
+                engine.unmixed = None;
+                engine.upcoming = Some(coming);
+                return;
+            }
+            Opened::Ready(incoming) => {
+                if let Audio::Remote(relay) = incoming.audio {
+                    engine.upcoming = Some(Coming {
+                        uid: incoming.uid,
+                        track: incoming.track,
+                        relay,
+                    });
+                }
+                return;
+            }
+            Opened::Failed(failure) => {
+                log::warn!("no crossfade: {}", failure.message);
+                return;
+            }
         };
         let fresh = GainStage::new(Arc::clone(&self.normalize));
         if let Some(playing) = engine.playing.take() {
             engine.outgoing = Some(Outgoing {
-                stream: playing.stream,
+                audio: playing.audio,
                 gain: std::mem::replace(&mut engine.gain, fresh),
                 block: Vec::new(),
                 pending: Vec::new(),
@@ -504,17 +815,28 @@ impl Player {
                 engine.last_uid.and_then(|uid| self.after(&queue, uid))
             };
             let Some(next) = next else { break };
-            match self.open(next, 0) {
-                Some(playing) if playing.stream.rate() == engine.rate => {
-                    self.begin(engine, playing, 0, true);
+            match self.open_next(engine, next) {
+                Opened::Ready(playing) if playing.rate == engine.rate => {
+                    self.begin(engine, *playing, 0, true);
                     return None;
                 }
-                Some(playing) => {
+                Opened::Ready(playing) => {
                     engine.last_uid = Some(playing.uid);
-                    engine.staged = Some(playing);
+                    engine.staged = Some(*playing);
                     return Some(Rendered::Switch);
                 }
-                None => engine.last_uid = Some(next.uid),
+                Opened::Coming(coming) => {
+                    engine.upcoming = Some(coming);
+                    return Some(Rendered::Waiting);
+                }
+                Opened::Failed(failure) => {
+                    self.blame(failure.message);
+                    if failure.network {
+                        engine.lost = Some(next.uid);
+                        return Some(Rendered::Broken);
+                    }
+                    engine.last_uid = Some(next.uid);
+                }
             }
         }
         Some(Rendered::End)
@@ -545,7 +867,10 @@ impl Player {
         }
         chain.extend(engine.staged.as_ref().map(|staged| staged.uid));
         let follows = |pair: &[u32]| self.after(&queue, pair[0]).map(|e| e.uid) == Some(pair[1]);
-        let over = engine.playing.is_none() && engine.staged.is_none();
+        let over = engine.playing.is_none()
+            && engine.staged.is_none()
+            && engine.upcoming.is_none()
+            && engine.lost.is_none();
         !chain.windows(2).all(follows)
             || (over
                 && chain
@@ -578,11 +903,10 @@ impl Player {
     /// Forget the decoder and its buffers; the position is kept for the next start.
     pub fn unload(&self, resume_ms: u64) {
         let mut engine = lock(&self.engine);
-        engine.playing = None;
-        engine.staged = None;
-        engine.outgoing = None;
-        engine.unmixed = None;
-        engine.last_uid = None;
+        let playing = Self::drop_all(&mut engine);
+        if let Some(Audio::Remote(relay)) = playing.map(|playing| playing.audio) {
+            relay.retire();
+        }
         engine.pending = AudioSamples::F32(Vec::new());
         engine.offset = 0;
         lock(&self.timeline).reset(0);
@@ -632,7 +956,8 @@ mod tests {
     const RATE: u32 = 48_000;
 
     fn player(files: &[(i64, PathBuf)], start: usize) -> Player {
-        let player = Player::new(Arc::new(Files(files.iter().cloned().collect())));
+        let files = Files(files.iter().cloned().collect());
+        let player = Player::new(Arc::new(files), Arc::new(|| {}));
         let source = Default::default();
         player.queue().replace(&[1, 2, 3], start, false, source);
         player
@@ -641,11 +966,13 @@ mod tests {
     struct Files(HashMap<i64, PathBuf>);
 
     impl Tracks for Files {
-        fn file(&self, id: i64) -> Option<TrackFile> {
-            self.0.get(&id).map(|path| TrackFile {
-                path: path.clone(),
-                start_ms: 0,
-                duration_ms: None,
+        fn source(&self, id: i64) -> Option<Source> {
+            self.0.get(&id).map(|path| {
+                Source::File(TrackFile {
+                    path: path.clone(),
+                    start_ms: 0,
+                    duration_ms: None,
+                })
             })
         }
 
@@ -695,7 +1022,7 @@ mod tests {
     #[test]
     fn an_album_plays_without_losing_or_adding_a_frame() {
         let player = player(&ramps("gapless", [RATE; 3]), 0);
-        assert_eq!(player.start(0), Some(RATE));
+        assert_eq!(player.start(0), Started::Rate(RATE));
         let (heard, end) = drain(&player);
         assert_eq!(end, Rendered::End);
         assert_eq!(heard, (0..15_000).collect::<Vec<i32>>());
@@ -744,7 +1071,7 @@ mod tests {
     fn a_queue_where_nothing_plays_gives_up() {
         let player = player(&[], 0);
         player.queue().set_repeat(RepeatMode::All);
-        assert_eq!(player.start(0), None);
+        assert_eq!(player.start(0), Started::Nothing);
         assert_eq!(player.render(&mut [0.0; 64]), Rendered::End);
     }
 

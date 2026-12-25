@@ -10,8 +10,11 @@ use app_core::playlist_look::EffectiveSpectrumSettings;
 use app_core::settings::*;
 use equalizer::{Band, Kind};
 use music_library::{AllTracksSort, ArtistGrouping, GenreSort};
+use online::accounts::{PlaylistSyncSettings, TorrentUpload};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+const NETWORK_CACHE_GB_DEFAULT: u32 = 8;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -91,6 +94,17 @@ pub struct Preferences {
     pub lyrics_wave: bool,
     pub lyrics_bold: bool,
     pub lyrics_italic: bool,
+    pub lyrics_from_internet: bool,
+    #[serde(alias = "lyrics_prefer_lrclib")]
+    pub lyrics_prefer_web: bool,
+
+    pub artist_info_from_internet: bool,
+    pub network_cache_gb: u32,
+    pub playlist_sync: PlaylistSyncSettings,
+    pub torrents_enabled: bool,
+    pub torrent_upload: TorrentUpload,
+    /// Also on a network that is paid for by the megabyte. The desktop knows no such thing.
+    pub torrents_metered: bool,
 
     #[serde(flatten)]
     pub other: Map<String, Value>,
@@ -168,6 +182,14 @@ impl Default for Preferences {
             lyrics_wave: true,
             lyrics_bold: true,
             lyrics_italic: false,
+            lyrics_from_internet: true,
+            lyrics_prefer_web: false,
+            artist_info_from_internet: true,
+            network_cache_gb: NETWORK_CACHE_GB_DEFAULT,
+            playlist_sync: PlaylistSyncSettings::default(),
+            torrents_enabled: false,
+            torrent_upload: TorrentUpload::default(),
+            torrents_metered: false,
             other: Map::new(),
         }
     }
@@ -252,6 +274,10 @@ impl Preferences {
             *band = band.clamped();
         }
         self
+    }
+
+    pub fn network_cache_bytes(&self) -> u64 {
+        u64::from(self.network_cache_gb.max(1)) << 30
     }
 
     pub fn spectrum(&self) -> EffectiveSpectrumSettings {

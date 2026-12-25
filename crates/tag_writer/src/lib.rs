@@ -87,6 +87,21 @@ pub fn write_metadata(path: &Path, edits: &TrackTagEdits) -> anyhow::Result<()> 
     Ok(())
 }
 
+/// Give a file a front cover and leave everything else in its tag alone.
+pub fn write_cover(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    if is_dsd_path(path) {
+        anyhow::bail!("editing tags on DSD (DSF/DFF) files is not supported yet");
+    }
+    let picture = read_cover(bytes)?;
+    let mut tagged = lofty::read_from_path(path)?;
+    let mut tag = editable_tag(&tagged);
+    clear_pictures(&mut tag);
+    tag.push_picture(picture);
+    tagged.insert_tag(tag);
+    tagged.save_to_path(path, WriteOptions::default())?;
+    Ok(())
+}
+
 /// Add the free-form rows.
 ///
 /// `Tag::push` refuses an [`ItemKey::Unknown`] outright — it returns `false` and

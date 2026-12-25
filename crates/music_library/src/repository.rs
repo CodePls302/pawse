@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::error::Result;
 use crate::models::{
@@ -72,6 +72,8 @@ pub trait LibraryRepository: Send + Sync {
     fn artists_without_info(&self) -> Result<Vec<(i64, String)>>;
     fn artists_pending_photo(&self) -> Result<Vec<(i64, String, ArtistInfoRow)>>;
     fn artist_titles(&self, artist_id: i64) -> Result<ArtistTitles>;
+    /// The listed artists whose photo is stored.
+    fn artists_with_photo(&self) -> Result<HashSet<i64>>;
     fn artist_info(&self, name: &str) -> Result<Option<ArtistInfoRow>>;
     fn save_artist_info(&self, name: &str, row: &ArtistInfoRow) -> Result<()>;
     fn album_genres_map(&self) -> Result<HashMap<i64, Vec<String>>>;
@@ -241,6 +243,9 @@ pub trait LibraryRepository: Send + Sync {
     fn remote_file_sizes(&self, source_id: i64, keys: &[String]) -> Result<HashMap<String, i64>>;
     fn playback_locators(&self, item_id: i64) -> Result<Vec<(String, i64)>>;
     fn invalidate_scan_fingerprint(&self) -> Result<()>;
+    /// Bring the catalogue in line with the server listings stored since the last scan, without
+    /// reading a local file. The caller settles the derived rows, as after a scan.
+    fn project_remote(&self) -> Result<()>;
     fn refresh_item_snapshots(&self) -> Result<()>;
 
     /// Open a batched scan-write session on a dedicated connection.

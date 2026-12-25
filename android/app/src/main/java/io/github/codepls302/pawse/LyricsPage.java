@@ -17,10 +17,11 @@ import java.util.List;
 final class LyricsPage extends Page {
     private final LyricsView words;
     private final TextView empty;
-    private ImageView follow, sources;
+    private ImageView follow, sources, more;
     private Row shown;
     private String source;
     private List<String> choices = List.of();
+    private boolean canSearch, canSave;
 
     LyricsPage(MainActivity app) {
         super(app);
@@ -41,6 +42,7 @@ final class LyricsPage extends Page {
         sources = ui.icon(R.drawable.swap, tr("track.source"), Theme.MUTED, v -> chooseSource());
         bar.addView(follow);
         bar.addView(sources);
+        bar.addView(more = ui.icon(R.drawable.more, tr("android.more"), Theme.MUTED, v -> more()));
         bar.addView(ui.icon(R.drawable.settings, tr("settings"), Theme.MUTED,
                 v -> app.open(SettingsPage.lyrics(app))));
         showIcons();
@@ -50,6 +52,35 @@ final class LyricsPage extends Page {
         if (follow == null) return;
         follow.setVisibility(words.following() ? View.GONE : View.VISIBLE);
         sources.setVisibility(choices.size() > 1 ? View.VISIBLE : View.GONE);
+        more.setVisibility(canSearch || canSave ? View.VISIBLE : View.GONE);
+    }
+
+    private void more() {
+        Sheet sheet = new Sheet(app, tr("lyrics"));
+        if (canSearch) {
+            sheet.item(R.drawable.search, tr("lyrics_search_web"), () -> {
+                source = "web";
+                load(false, false);
+            });
+        }
+        if (canSave) {
+            sheet.item(R.drawable.file, tr("lyrics_save"), () -> app.call("lyrics.save", Json.of("track", shown.id), answer -> {
+                JSONObject left = (JSONObject) answer;
+                if (left.has("text")) {
+                    app.files().writeText("application/octet-stream", left.optString("name"), left.optString("text"));
+                } else {
+                    app.say(tr("android.saved"));
+                }
+                load(false, false);
+            }));
+        }
+        sheet.show();
+    }
+
+    @Override
+    void changed(String what) {
+        // Asked again, it would never end when nobody has them.
+        if (what.equals("lyrics") || what.equals("lyrics_failed")) load(false, false);
     }
 
     private void chooseSource() {
@@ -58,11 +89,13 @@ final class LyricsPage extends Page {
             String name = switch (choice) {
                 case "lrc" -> tr("lyrics_source_lrc");
                 case "embedded" -> tr("lyrics_source_tags");
+                case "server" -> tr("lyrics_source_server");
+                case "web" -> tr("lyrics_source_web");
                 default -> choice;
             };
             sheet.pick(name, choice.equals(source), () -> {
                 source = choice;
-                load();
+                load(false, false);
             });
         }
         sheet.show();
@@ -82,21 +115,28 @@ final class LyricsPage extends Page {
                 source = null;
                 title = row.title;
                 if (app.isTop(this)) app.showBar();
-                load();
+                load(true, true);
             }
         }
         words.playerChanged();
     }
 
-    private void load() {
+    /** {@code fresh} asks the server again, {@code auto} the internet if the settings say so. */
+    private void load(boolean fresh, boolean auto) {
         Row row = shown;
-        app.call("lyrics", Json.of("track", row.id, "source", source), answer -> {
+        if (row == null) return;
+        app.call("lyrics", Json.of("track", row.id, "source", source, "fresh", fresh, "auto", auto), answer -> {
             if (shown != row) return;
             JSONObject lyrics = (JSONObject) answer;
             choices = Json.texts(lyrics.optJSONArray("sources"));
-            source = Json.text(lyrics, "source");
+            canSearch = lyrics.optBoolean("can_search");
+            canSave = lyrics.optBoolean("can_save");
+            boolean searching = lyrics.optBoolean("searching");
+            if (!searching || !choices.isEmpty()) source = Json.text(lyrics, "source");
             words.show(lyrics);
-            empty.setText(words.isEmpty() ? tr("lyrics_empty") + "\n\n" + tr("android.lyrics_hint") : "");
+            empty.setText(!words.isEmpty() ? "" : searching ? tr("lyrics_searching_web")
+                    : tr(lyrics.optBoolean("not_found") ? "lyrics_not_found" : "lyrics_empty") + "\n\n"
+                            + tr("android.lyrics_hint"));
             showIcons();
         });
     }

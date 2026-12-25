@@ -82,13 +82,17 @@ Android 8.0 or newer.
 
 ## Signing
 
-Without further setup the APK is signed with the debug key of the machine that built it.
-Android installs an update only if it carries the same signature, so **debug-signed builds
-from different machines cannot update each other**, and every CI run counts as another
-machine: uninstall the old one first, which also deletes its library, playlists and
-settings.
+The [test builds](https://github.com/CodePls302/pawse/actions/workflows/test-build.yml) of this
+repository are signed with one permanent key, from its secrets, so each installs over the one
+before and keeps library, playlists and settings. Builds from before 2026-12-24 had a key of
+their own each: uninstall such a one first.
 
-For builds that do update each other, make a key once and keep it private:
+Your own build is signed with the debug key of your machine unless you set up another. Android
+installs an update only if it carries the same signature, so **a debug-signed build cannot
+update a test build or one from another machine**: uninstall the old one first, which also
+deletes its library, playlists and settings.
+
+For builds of your own that update each other, make a key once and keep it private:
 
 ```sh
 keytool -genkeypair -keystore pawse.keystore -alias pawse -keyalg RSA -keysize 4096 -validity 10000
@@ -99,8 +103,14 @@ export PAWSE_ANDROID_KEY_PASSWORD=...        # only if it differs from the keyst
 ```
 
 The test build workflow does the same with repository secrets of those names, where
-`PAWSE_ANDROID_KEYSTORE_BASE64` holds the file as `base64 < pawse.keystore`. They are
-optional.
+`PAWSE_ANDROID_KEYSTORE_BASE64` holds the file as `base64 < pawse.keystore`. Without them, as
+in a fork, it falls back to a debug key made for that run, and no build updates another.
+
+## Last.fm
+
+As on the desktop, scrobbling to Last.fm needs an API key at compile time: `LASTFM_API_KEY` and
+`LASTFM_API_SECRET` in the environment or in `.env` at the root. Without them the app says that
+Last.fm is unavailable; Libre.fm, ListenBrainz and everything else work. Test builds go without.
 
 ## Google Play
 

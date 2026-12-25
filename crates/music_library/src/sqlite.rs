@@ -782,6 +782,14 @@ const UNWRITE_TRACK: [&str; 5] = [
     "DELETE FROM tracks WHERE id = ?1",
 ];
 
+const UNWRITE_REMOTE: [&str; 4] = [
+    "DELETE FROM track_artists WHERE track_id IN (SELECT id FROM tracks WHERE path LIKE ?1 || '%')",
+    "DELETE FROM track_album_artists \
+        WHERE track_id IN (SELECT id FROM tracks WHERE path LIKE ?1 || '%')",
+    "DELETE FROM track_genres WHERE track_id IN (SELECT id FROM tracks WHERE path LIKE ?1 || '%')",
+    "DELETE FROM tracks WHERE path LIKE ?1 || '%'",
+];
+
 const ABSORB_ITEM: [&str; 11] = [
     "UPDATE tracks SET id = ?1 WHERE id = ?2",
     "UPDATE track_artists SET track_id = ?1 WHERE track_id = ?2",
@@ -2233,6 +2241,16 @@ impl LibraryRepository for SqliteLibrary {
             tracks,
             read_at,
         })
+    }
+
+    fn artists_with_photo(&self) -> Result<HashSet<i64>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare_cached(
+            "SELECT a.id FROM artists a JOIN artist_info i ON i.name = a.name \
+             WHERE i.photo IS NOT NULL",
+        )?;
+        let ids = stmt.query_map([], |row| row.get(0))?;
+        Ok(ids.collect::<std::result::Result<_, _>>()?)
     }
 
     fn artist_info(&self, name: &str) -> Result<Option<ArtistInfoRow>> {
@@ -4256,6 +4274,10 @@ impl LibraryRepository for SqliteLibrary {
         Ok(())
     }
 
+    fn project_remote(&self) -> Result<()> {
+        ScanSession::open(&self.db_path)?.renew_remote()
+    }
+
     fn refresh_item_snapshots(&self) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(REFRESH_ITEM_SNAPSHOTS, [unix_now()])?;
@@ -5416,6 +5438,31 @@ impl ScanSession {
             self.write_track(track, item_id)?;
         }
         Ok(())
+    }
+
+    /// What `finish` does for servers, on a catalogue that keeps its local tracks.
+    fn renew_remote(mut self) -> Result<()> {
+        self.begin()?;
+        self.finishing = true;
+        for sql in UNWRITE_REMOTE {
+            self.conn.execute(sql, [crate::remote::SCHEME])?;
+        }
+        let stable = StableIds::load(&self.conn)?;
+        self.artist_cache = stable.artists.clone();
+        self.album_cache = stable.albums.clone();
+        self.claimed_albums = stable.albums.values().copied().collect();
+        self.stable_ids = Some(stable);
+        self.written = {
+            let mut stmt = self.conn.prepare("SELECT id, path FROM tracks")?;
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?
+                .map(|row| row.map(|(id, path)| (id, source_for_path(&self.roots, &path))))
+                .collect::<std::result::Result<_, _>>()?
+        };
+        self.revive_lost_items()?;
+        self.project_remote_tracks()?;
+        self.regroup_releases()?;
+        self.conn.execute(SWEEP_UNREFERENCED_ITEMS, [])?;
+        self.commit()
     }
 
     fn absorb_item(&mut self, live: i64, orphan: i64, tier: Tier) -> Result<()> {

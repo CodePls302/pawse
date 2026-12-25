@@ -1,5 +1,7 @@
 package io.github.codepls302.pawse;
 
+import android.content.Context;
+
 import java.nio.ByteBuffer;
 
 /**
@@ -16,6 +18,9 @@ final class Native {
 
     static final int REPEAT_ALL = 1, REPEAT_ONE = 2, STOP_AFTER_TRACK = 3;
 
+    /** From {@link #start}, {@link #arrive} and {@link #render}, for what comes over the network. */
+    static final int WAITING = -2, BROKEN = -3;
+
     static final int SPECTRUM = 0, LIVE_WAVE = 1, RESTING_WAVE = 2;
 
     static {
@@ -24,6 +29,12 @@ final class Native {
 
     private Native() {}
 
+    /** The one call the other way, from any thread: {@code events.rs}. */
+    @SuppressWarnings("unused")
+    static void event(String event) {
+        Player.happened(Json.object(event));
+    }
+
     // These work before the library is open, and on the main thread.
     static native String init(String directory, String locale, String oldSettings);
     static native String set(String key, String value);
@@ -31,7 +42,9 @@ final class Native {
     static native String text(String name);
     static native String nTracks(int count);
 
-    static native boolean open();
+    static native boolean open(String privateDirectory, String cacheDirectory);
+    static native boolean connect(Context context, byte[] key);
+    static native void network(int link);
     static native String call(String name, String arguments);
     static native void save(long positionMs);
 
@@ -54,6 +67,8 @@ final class Native {
     static native boolean skip(boolean forward, long positionMs);
 
     static native int start(long atMs);
+    static native int arrive();
+    static native void giveUp(long positionMs);
     static native int switchOutput();
     static native int render(ByteBuffer buffer);
     static native void finished();
@@ -61,6 +76,8 @@ final class Native {
     static native long nextChange(long at);
     static native boolean stale();
     static native void unload(long positionMs);
+    static native void heard(long track);
+    static native void hearing(boolean on);
 
     static native boolean now(long at, long[] state);
     static native String track(long id);

@@ -26,6 +26,7 @@ final class ToolsPage extends Page {
         tool(R.drawable.moon, tr("tools.tools_timer"), () -> app.open(timer(app)));
         tool(R.drawable.sparkles, tr("tools.tools_ai_prompt"), () -> app.open(prompt(app)));
         tool(R.drawable.image, tr("tools.tools_covers"), () -> app.open(new ListPage(app, Native.COVERLESS)));
+        tool(R.drawable.search, tr("tools.covers_find"), () -> app.open(FindPage.covers(app)));
     }
 
     private ToolsPage(MainActivity app, String title) {

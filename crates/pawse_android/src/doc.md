@@ -7,8 +7,8 @@ owns what only Android can give: the audio output, media session, permissions an
 It is a separate front end because GPUI has no Android backend. Everything below the UI is
 the desktop's: `music_library`, `music_indexer`, `audio_decoder`, `dsd`, `loudness`,
 `equalizer`, `spectrum`, `lyrics`, `tag_writer`, `track_analysis`, and the parts of the desktop
-app that need no window: `app_core` (rules and maths), `look` (themes, spectrum painting) and
-`i18n` (texts). A feature both apps have belongs there, not here. `audio_engine` is not used,
+app that need no window: `app_core` (rules and maths), `look` (themes, spectrum painting),
+`online` (servers, cache, sync, scrobbling) and `i18n` (texts). A feature both apps have belongs there, not here. `audio_engine` is not used,
 it depends on GPUI and on an output that pulls; this player is pulled from by one Java thread
 instead.
 
@@ -30,6 +30,11 @@ Rust:
   what, the crossfade, the spectrum tap. `queue.rs` — order, shuffle, repeat, what was queued
   by hand, saving. `timeline.rs` — which track and position the playback head is at.
   `stream.rs` — one file as stereo `f32`. `timer.rs` — the sleep timer.
+- `network.rs` — `Network`: servers, their sync, torrents, lyrics and scrobbling, and what the
+  phone says about its connection. `accounts.rs` — the sealed file of accounts. `relay.rs` — a
+  track that comes over the network. `jobs.rs` — work that is watched and stopped.
+  `events.rs` — what Java is told without asking. `online_commands.rs`,
+  `scrobble_commands.rs` — the commands for all of it.
 - `library.rs` — `Library`: scan, the lists, search, covers. `rows.rs` — a list row and its
   encoding.
 - `visual.rs` — everything that moves with the music. `mesh.rs` — `look`'s canvas as one
@@ -42,9 +47,12 @@ Java, in `android/app/src/main/java/io/github/codepls302/pawse/`:
   listening history. `PlaybackService` — foreground service, media session, notification.
 - `Scanner` — MediaStore to `Native.scan`. `Covers` — bitmap loading and cache. `Files` —
   pickers, import, export, what other apps open or share.
+- `Online` — the phone's network to `Native.network`, the Wi-Fi lock while a track is on its
+  way, and events back to the pages. `Keys` — the key that seals the accounts.
 - `MainActivity` — the window, page stack, tabs, mini player, keyboard. `Page` and its
   subclasses — one screen each: `ListPage` for every list, `NowPlayingPage`, `LyricsPage`,
-  `SettingsPage`, `ToolsPage`, … `Menus` — the menus of rows and pages, `Sheet` — one of them
+  `SettingsPage`, `ToolsPage`, `ServersPage`, `ScrobblePage`, `FindPage` (covers, headphones),
+  … `Menus` — the menus of rows and pages, `Sheet` — one of them
   on screen, `Form` — rows of settings.
 - `RowView`, `RowAdapter`, `LyricsView`, `SpectrumView`, `Backdrop` — drawn by hand. `Motion` —
   the one clock for all that moves, off when none of it is in sight. `Picture` — one buffer
@@ -85,6 +93,50 @@ Java, in `android/app/src/main/java/io/github/codepls302/pawse/`:
   the Java sources and fails on one that is not in `i18n`.
 - `Theme` darkens or lightens secondary text until it can be read, and `Backdrop` thickens its
   veil where a cover would swallow the text. The desktop does neither, its text lies on panels.
+
+## Online
+
+- **Where a track comes from.** Player and queue only know library ids. `Library::source`
+  turns one into a local file or a `RemoteTrack` with every server that has it; a cached file is a
+  local one. `Stream` plays both, and only the relay knows the difference.
+- **The relay.** One thread per open remote track downloads through `RemoteMedia` and decodes
+  3 s ahead, then sleeps. `render` never waits: with nothing ready it returns `Waiting`, Java
+  shows *buffering* and sleeps until the `audio` event. If a server goes away in the middle,
+  the next one that has the song goes on at the same place; with none left the relay tries
+  again until the network is back. A track the listener just chose gives up after 10 s and says why;
+  one that was playing, or was sought in, has 180 s and then pauses with the message.
+- **The network.** Java tells the kind of connection (`none`, metered, free), and only while a
+  page is open or music plays. A new connection wakes the relay, syncs the servers that were away and
+  sends the plays that waited. Nothing polls. Foreground service, wake lock and Wi-Fi lock are held only
+  while something plays.
+- **Servers that cannot be reached keep their tracks listed**, unlike on the desktop: a phone is
+  offline often, and saved tracks play anyway.
+- **Torrents** run when switched on, and on metered networks only if `torrents_metered` is on too.
+  Otherwise `Engine::stop` leaves the swarms and `Connection::torrents_held` gives the reason,
+  so a track says it at once instead of waiting for peers.
+- **Accounts** are the desktop's structures in `accounts.json`, in `noBackupFilesDir`, with
+  every secret sealed by `secret_store`. Its key is random, wrapped by a key in the Android
+  Keystore that never leaves it (`Keys`). `settings.json` holds no account. A new
+  secret belongs there, never in the settings (Spotify's tokens have a sealed file beside it); the clients strip addresses of their
+  queries (`server_http::redact`) before an error can be logged or shown.
+- **Certificates** are checked by Android (`rustls-platform-verifier`), which includes
+  authorities the listener installed (`res/xml/network.xml`). There is no way to skip the
+  check. Plain `http` works, as on the desktop, and the page says *Not encrypted*. Lyrics,
+  covers, artists and AutoEq have fixed public addresses and use the bundled roots. The verifier's
+  two Java classes are copied from the crate, because Gradle would only find them in Cargo's registry.
+- **Jobs** (`Jobs::run`: a cache fill, an album move, cover search, loved tracks, sign-ins) run on `net_runtime`'s blocking pool, one of a
+  name at a time, and stop at the next file. Java shows the running one in the line above
+  the player; a tap stops it.
+- **Events** are a hint to ask again, with no data worth keeping. One that arrives while the
+  app is out of sight sets `MainActivity.missed`, and coming back asks for everything.
+- **Moving an album.** Without *Read all files* Android lets the app create audio and
+  `.lrc` in `Music/`, but no pictures. Then the cover goes into the files themselves, and an album cut
+  by a cue sheet is refused before anything moves.
+- **Spotify and YouTube Music** use `youtube_music` without `yt-dlp`: what InnerTube does not
+  hand out does not play, and says so. Spotify's sign-in opens the browser and
+  listens on a loopback port. YouTube's cookie is pasted, as no Android app can
+  read a browser's.
+- **The CSV log** is written into the app's folder and exported through the save dialog.
 
 ## Size
 

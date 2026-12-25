@@ -1,8 +1,8 @@
 //! The JNI surface: `Native.java` declares the other half of every function here.
 //!
 //! The only module where unsafe code is allowed. It is needed for three things: exporting
-//! symbols, writing audio straight into the output's direct buffer, and calling the system
-//! log. Objects never cross as pointers. The app is one process-wide [`App`], lists go by
+//! symbols, writing audio straight into the output's direct buffer, and handing the system log
+//! and the certificate checkers what they want. Objects never cross as pointers. The app is one process-wide [`App`], lists go by
 //! handle, and everything else is copied. A panic is caught at this boundary by `with_env`
 //! (which is why the Android profile unwinds rather than aborts), logged, and turned into
 //! the type's default value.
@@ -14,16 +14,20 @@ use std::sync::{Arc, OnceLock};
 use app_core::queue::QueueSource;
 use app_core::settings::NowPlayingDetails;
 use jni::errors::{Error, LogErrorAndDefault};
-use jni::objects::{JByteArray, JByteBuffer, JClass, JFloatArray, JIntArray, JLongArray, JString};
+use jni::objects::{
+    JByteArray, JByteBuffer, JClass, JFloatArray, JIntArray, JLongArray, JObject, JString,
+};
 use jni::sys::{jboolean, jfloat, jint, jlong};
-use jni::{Env, EnvUnowned, jni_mangle};
+use jni::{Env, EnvUnowned, jni_mangle, jni_sig, jni_str};
 use music_library::LibraryRepository;
 
 use crate::app::{App, lock, speak};
 use crate::commands;
+use crate::events;
 use crate::library::{MediaFile, Scanned, View};
 use crate::mesh::{FACES, GLYPHS, RECORD};
-use crate::player::{Rendered, Tracks};
+use crate::network::Link;
+use crate::player::{Rendered, Started, Tracks};
 use crate::prefs::Store;
 use crate::queue::{Source, repeat_code, repeat_from_code};
 use crate::rows::{Kind, Row, SEPARATOR};
@@ -35,6 +39,11 @@ struct Start {
     locale: String,
     settings: Arc<Store>,
 }
+
+/// The next audio is still on its way.
+const WAITING: jint = -2;
+/// The server cannot be reached; `take_error` says why.
+const BROKEN: jint = -3;
 
 static START: OnceLock<Start> = OnceLock::new();
 static APP: OnceLock<App> = OnceLock::new();
@@ -187,13 +196,18 @@ pub extern "system" fn n_tracks<'local>(
 pub extern "system" fn open<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
+    private: JString<'local>,
+    cache: JString<'local>,
 ) -> jboolean {
-    env.with_env(|_| -> Result<jboolean, Error> {
+    env.with_env(|env| -> Result<jboolean, Error> {
         if APP.get().is_some() {
             return Ok(true);
         }
         let start = started()?;
-        match App::open(&start.directory, Arc::clone(&start.settings)) {
+        let private = PathBuf::from(private.try_to_string(env)?);
+        let cache = PathBuf::from(cache.try_to_string(env)?);
+        let settings = Arc::clone(&start.settings);
+        match App::open(&start.directory, &private, &cache, settings) {
             Ok(app) => Ok(APP.set(app).is_ok()),
             Err(error) => {
                 log::error!("cannot open the library: {error}");
@@ -202,6 +216,69 @@ pub extern "system" fn open<'local>(
         }
     })
     .resolve::<LogErrorAndDefault>()
+}
+
+/// Everything online starts here: `key` opens the accounts, `context` lets certificates be
+/// checked against the phone's own, and from now on `Native.event` is called. Returns
+/// whether there is any server.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn connect<'local>(
+    env: EnvUnowned<'local>,
+    class: JClass<'local>,
+    context: JObject<'local>,
+    key: JByteArray<'local>,
+) -> jboolean {
+    with(env, |env, app| {
+        #[cfg(target_os = "android")]
+        trust_the_phone(env, &context)?;
+        #[cfg(not(target_os = "android"))]
+        let _ = context;
+        let key = <[u8; secret_store::KEY_LEN]>::try_from(env.convert_byte_array(&key)?);
+        let key = key.map_err(|_| Error::ParseFailed("not a key".into()))?;
+        secret_store::init_with(key);
+        let (vm, class) = (env.get_java_vm()?, env.new_global_ref(class)?);
+        events::listen(move |event| {
+            let sent = vm.attach_current_thread(|env| -> Result<(), Error> {
+                let event = JString::from_str(env, event)?;
+                let method = jni_str!("event");
+                let signature = jni_sig!((JString) -> void);
+                env.call_static_method(&class, method, signature, &[(&event).into()])?;
+                Ok(())
+            });
+            if let Err(error) = sent {
+                log::warn!("an event was lost: {error}");
+            }
+        });
+        Ok(app.network.unlock())
+    })
+}
+
+/// Two versions of the checker come with the two HTTP clients, each with its own JNI crate.
+#[cfg(target_os = "android")]
+fn trust_the_phone(env: &mut Env, context: &JObject) -> Result<(), Error> {
+    let own = env.new_local_ref(context)?;
+    verifier_reqwest::android::init_with_env(env, own)?;
+    // SAFETY: both pointers are the live ones of this very call and thread. The older crate's
+    // types only borrow them: `JNIEnv` has no destructor and `JObject` frees nothing.
+    unsafe {
+        let old = verifier_ureq_jni::JNIEnv::from_raw(env.get_raw().cast());
+        let context = verifier_ureq_jni::objects::JObject::from_raw(context.as_raw().cast());
+        old.and_then(|mut old| verifier_ureq::android::init_with_env(&mut old, context))
+    }
+    .map_err(|error| Error::ParseFailed(error.to_string()))
+}
+
+/// 0 no network, 1 one that costs, 2 one that does not.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn network<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    link: jint,
+) {
+    with(env, |_, app| {
+        app.network.set_link(Link::from_code(link));
+        Ok(())
+    });
 }
 
 /// Run one of the commands of `commands.rs`.
@@ -513,16 +590,43 @@ pub extern "system" fn skip<'local>(
     })
 }
 
-/// Load the current track. Returns the sample rate to run the output at, 0 for nothing.
+fn start_code(started: Started) -> jint {
+    match started {
+        Started::Rate(rate) => rate as jint,
+        Started::Nothing => 0,
+        Started::Waiting => WAITING,
+        Started::Broken => BROKEN,
+    }
+}
+
+/// Load the current track. Returns the sample rate to run the output at, 0 for nothing,
+/// [`WAITING`] for the `audio` event that says when to call [`arrive`], or [`BROKEN`].
 #[jni_mangle("io.github.codepls302.pawse.Native")]
 pub extern "system" fn start<'local>(
     env: EnvUnowned<'local>,
     _class: JClass<'local>,
     at_ms: jlong,
 ) -> jint {
+    with(env, |_, app| Ok(start_code(app.player.start(head(at_ms)))))
+}
+
+/// Like [`start`], for the track that one waited for.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn arrive<'local>(env: EnvUnowned<'local>, _class: JClass<'local>) -> jint {
+    with(env, |_, app| Ok(start_code(app.player.arrive())))
+}
+
+/// The server stayed away: keep the place, with everything up to `position_ms` played.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn give_up<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    position_ms: jlong,
+) {
     with(env, |_, app| {
-        Ok(app.player.start(head(at_ms)).unwrap_or(0) as jint)
-    })
+        app.player.give_up(head(position_ms));
+        Ok(())
+    });
 }
 
 #[jni_mangle("io.github.codepls302.pawse.Native")]
@@ -534,7 +638,8 @@ pub extern "system" fn switch_output<'local>(
 }
 
 /// Fill a direct buffer in native byte order with stereo `float` frames. Returns the
-/// frames written, 0 at the end of the queue, -1 if the output needs another rate.
+/// frames written, 0 at the end of the queue, -1 if the output needs another rate,
+/// [`WAITING`] for the `audio` event, or [`BROKEN`].
 #[jni_mangle("io.github.codepls302.pawse.Native")]
 pub extern "system" fn render<'local>(
     env: EnvUnowned<'local>,
@@ -556,6 +661,8 @@ pub extern "system" fn render<'local>(
             Rendered::Frames(frames) => frames as jint,
             Rendered::End => 0,
             Rendered::Switch => -1,
+            Rendered::Waiting => WAITING,
+            Rendered::Broken => BROKEN,
         })
     })
 }
@@ -610,7 +717,7 @@ pub extern "system" fn unload<'local>(
 }
 
 /// `[track, position ms, queue index, queue length, shuffle, repeat, queue revision, slot,
-/// made by hand, playlist it came from]`
+/// made by hand, playlist it came from, coming over the network]`
 #[jni_mangle("io.github.codepls302.pawse.Native")]
 pub extern "system" fn now<'local>(
     env: EnvUnowned<'local>,
@@ -620,7 +727,7 @@ pub extern "system" fn now<'local>(
 ) -> jboolean {
     with(env, |env, app| {
         let now = app.player.now(head(at));
-        let mut state = [0; 10];
+        let mut state = [0; 11];
         let (shuffle, repeat, revision) = {
             let queue = app.player.queue();
             state[8] = jlong::from(queue.is_custom());
@@ -632,6 +739,7 @@ pub extern "system" fn now<'local>(
         state[4] = jlong::from(shuffle);
         state[5] = jlong::from(repeat_code(repeat));
         state[6] = jlong::from(revision);
+        state[10] = jlong::from(app.player.is_streaming());
         if let Some(now) = &now {
             state[0] = now.entry.track;
             state[1] = now.position_ms as jlong;
@@ -753,6 +861,37 @@ pub extern "system" fn like<'local>(
     with(env, |_, app| {
         stored(app.library.repo().set_liked(track, on));
         app.library.forget();
+        app.network.love(track, on);
+        Ok(())
+    });
+}
+
+/// This track is what is heard from now on, or nothing for 0.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn heard<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    track: jlong,
+) {
+    with(env, |_, app| {
+        if track == 0 {
+            app.network.heard_all();
+        } else {
+            app.network.heard(track);
+        }
+        Ok(())
+    });
+}
+
+/// Whether anything can be heard right now.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn hearing<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    on: jboolean,
+) {
+    with(env, |_, app| {
+        app.network.hearing(on);
         Ok(())
     });
 }

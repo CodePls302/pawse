@@ -17,65 +17,65 @@ use app_core::queue::QueueSource;
 use app_core::tag_edit::{AlbumTagEdits, TagEditFailure, apply_album_tags, apply_track_tags};
 use app_core::{eq_profiles, lyric_rows, playlist_summary};
 use i18n::{playlist_import_strings, strings, tools_strings, track_menu_strings};
-use music_library::models::NewPlay;
-use music_library::{LibraryRepository, StoredSpectrogram, Track, lyrics_source};
+use music_library::{LibraryRepository, SqliteLibrary, StoredSpectrogram, Track, lyrics_source};
 use serde_json::{Map, Value, json};
 use tag_writer::{CoverEdit, RawTag, TrackTagEdits};
 use track_analysis::probe;
 
 use crate::app::{App, Scene, lock};
+use crate::library::Library;
+use crate::online_commands;
+use crate::player::Player;
 use crate::queue::random_seed;
 use crate::rows::{self, Kind, Row};
 use crate::timer::Moment;
 
-type Answer = Result<Value, String>;
+pub type Answer = Result<Value, String>;
 
-/// A play shorter than this is clicking through, not listening.
-const HISTORY_MIN_SECS: u64 = 15;
 const NAME_MAX_CHARS: usize = 60;
 const RATE: f64 = 48_000.;
 
 /// Arguments by name, with a readable complaint when one is missing.
-struct Args<'a>(&'a Value);
+pub struct Args<'a>(&'a Value);
 
 impl<'a> Args<'a> {
-    fn get(&self, name: &str) -> Option<&'a Value> {
+    pub fn get(&self, name: &str) -> Option<&'a Value> {
         self.0.get(name).filter(|value| !value.is_null())
     }
 
-    fn id(&self, name: &str) -> Result<i64, String> {
+    pub fn id(&self, name: &str) -> Result<i64, String> {
         self.maybe_id(name)
             .ok_or_else(|| format!("{name} is missing"))
     }
 
-    fn maybe_id(&self, name: &str) -> Option<i64> {
+    pub fn maybe_id(&self, name: &str) -> Option<i64> {
         self.get(name).and_then(Value::as_i64)
     }
 
-    fn index(&self, name: &str) -> Result<usize, String> {
+    pub fn index(&self, name: &str) -> Result<usize, String> {
         usize::try_from(self.id(name)?).map_err(|e| e.to_string())
     }
 
-    fn text(&self, name: &str) -> Result<&'a str, String> {
+    pub fn text(&self, name: &str) -> Result<&'a str, String> {
         self.maybe_text(name)
             .ok_or_else(|| format!("{name} is missing"))
     }
 
-    fn maybe_text(&self, name: &str) -> Option<&'a str> {
+    pub fn maybe_text(&self, name: &str) -> Option<&'a str> {
         self.get(name).and_then(Value::as_str)
     }
 
-    fn on(&self, name: &str) -> bool {
+    pub fn on(&self, name: &str) -> bool {
         self.get(name).and_then(Value::as_bool).unwrap_or(false)
     }
 
-    fn texts(&self, name: &str) -> Vec<String> {
+    pub fn texts(&self, name: &str) -> Vec<String> {
         let list = self.get(name).and_then(Value::as_array);
         let texts = list.into_iter().flatten().filter_map(Value::as_str);
         texts.map(str::to_string).collect()
     }
 
-    fn ids(&self, name: &str) -> Vec<i64> {
+    pub fn ids(&self, name: &str) -> Vec<i64> {
         let list = self.get(name).and_then(Value::as_array);
         list.into_iter()
             .flatten()
@@ -83,18 +83,18 @@ impl<'a> Args<'a> {
             .collect()
     }
 
-    fn paths(&self, name: &str) -> Vec<PathBuf> {
+    pub fn paths(&self, name: &str) -> Vec<PathBuf> {
         self.texts(name).into_iter().map(PathBuf::from).collect()
     }
 
-    fn moment(&self) -> Result<Moment, String> {
+    pub fn moment(&self) -> Result<Moment, String> {
         let uptime = u64::try_from(self.id("uptime")?).unwrap_or(0);
         Ok(Moment::new(uptime, self.id("local")?))
     }
 }
 
 /// Run a command. A failure comes back as `{"error": …}`, meant for the listener.
-pub fn call(app: &App, name: &str, args: &str) -> String {
+pub fn call(app: &'static App, name: &str, args: &str) -> String {
     let answer = serde_json::from_str(args)
         .map_err(|e| e.to_string())
         .and_then(|args: Value| run(app, name, &Args(&args)));
@@ -106,11 +106,11 @@ pub fn call(app: &App, name: &str, args: &str) -> String {
         .to_string()
 }
 
-fn text_of(error: impl std::fmt::Display) -> String {
+pub fn text_of(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-fn run(app: &App, name: &str, args: &Args) -> Answer {
+fn run(app: &'static App, name: &str, args: &Args) -> Answer {
     let (group, action) = name.split_once('.').unwrap_or((name, ""));
     match group {
         "look" => Ok(app.look(&Scene {
@@ -126,6 +126,7 @@ fn run(app: &App, name: &str, args: &Args) -> Answer {
             .collect()),
         "details" => details(app, args.id("track")?),
         "graph" => graph(app, args.id("track")?),
+        "lyrics" if action == "save" => save_lyrics(app, args),
         "lyrics" => lyrics(app, args),
         "tags" => tags(app, action, args),
         "playlist" => playlist(app, action, args),
@@ -137,7 +138,6 @@ fn run(app: &App, name: &str, args: &Args) -> Answer {
                 .map_err(text_of)?;
             Ok(Value::Null)
         }
-        "history" => history(app, args),
         "ai" => ai(app, action, args),
         "covers" => save_cover(app, args),
         "eq" => equalizer(app, action, args),
@@ -146,7 +146,8 @@ fn run(app: &App, name: &str, args: &Args) -> Answer {
             let ids = app.library.welcome(&args.paths("files")).map_err(text_of)?;
             Ok(json!(ids))
         }
-        _ => Err(format!("no such command: {name}")),
+        _ => online_commands::run(app, group, action, args)
+            .unwrap_or_else(|| Err(format!("no such command: {name}"))),
     }
 }
 
@@ -182,6 +183,14 @@ fn local_track(app: &App, id: i64) -> Result<(Track, PathBuf), String> {
     Ok((track, path))
 }
 
+/// What there is of a track on this phone: its file, or what was kept of a server's.
+fn file_here(app: &App, track: &Track) -> Option<PathBuf> {
+    match track.local_file() {
+        Some(file) => Some(file.to_path_buf()),
+        None => app.network.media.cached(Path::new(&track.path)),
+    }
+}
+
 fn details(app: &App, id: i64) -> Answer {
     let listed = app
         .library
@@ -198,11 +207,16 @@ fn details(app: &App, id: i64) -> Answer {
         None => Default::default(),
     };
     let path = track.local_file().map(Path::to_path_buf);
-    let probe = path.as_deref().map(probe::probe).unwrap_or_default();
+    let here = file_here(app, track);
+    let probe = here.as_deref().map(probe::probe).unwrap_or_default();
     let number = |n: Option<i32>| n.filter(|n| *n > 0).map(|n| n.to_string());
-    let suffix = path
-        .as_ref()
-        .and_then(|path| Some(path.extension()?.to_string_lossy().to_ascii_uppercase()));
+    let suffix = Path::new(&track.path).extension();
+    let suffix = suffix.map(|suffix| suffix.to_string_lossy().to_ascii_uppercase());
+    let place = match (&path, track.remote()) {
+        (Some(path), _) => Some(path.to_string_lossy().into_owned()),
+        (None, Some(reference)) => app.network.name_of(reference.source_id),
+        (None, None) => None,
+    };
     let mut format = probe
         .codec
         .and_then(probe::codec_label)
@@ -232,11 +246,7 @@ fn details(app: &App, id: i64) -> Answer {
         (&t.bit_depth, depth.map(|bits| format!("{bits}-bit"))),
         (&t.bitrate, bitrate.map(|kbps| format!("{kbps} kbps"))),
         (&t.file_size, probe.size.map(|bytes| s.size(bytes))),
-        (
-            &t.location,
-            path.as_ref()
-                .map(|path| path.to_string_lossy().into_owned()),
-        ),
+        (&t.location, place),
     ];
     let rows: Vec<Value> = rows
         .into_iter()
@@ -257,7 +267,9 @@ fn details(app: &App, id: i64) -> Answer {
 /// The spectral graph: `cells` are strengths of `bands` per slice as hexadecimal digits.
 fn graph(app: &App, id: i64) -> Answer {
     use track_analysis::spectrogram::{FileFingerprint, SPECTROGRAM_VERSION, analyze_file};
-    let (track, path) = local_track(app, id)?;
+    let track = app.library.find(id).map(|listed| listed.track);
+    let track = track.ok_or_else(|| strings().unknown.to_string())?;
+    let path = file_here(app, &track).ok_or("not on this phone")?;
     let repo = app.library.repo();
     let file = FileFingerprint::of_path(&path).ok_or("the file is gone")?;
     let kept = repo
@@ -341,14 +353,44 @@ fn lyrics(app: &App, args: &Args) -> Answer {
             }),
         );
     }
-    let choices = lyrics_source::choices(&variants, false);
+    let (online, prefer_web) = app
+        .settings
+        .with(|s| (s.lyrics_from_internet && id > 0, s.lyrics_prefer_web));
+    if !online {
+        variants.retain(|variant| variant.source != lyrics_source::WEB);
+    }
+    let network = &app.network;
+    if listed.track.is_remote() {
+        let path = &listed.track.path;
+        variants.extend(network.server_lyrics(id, path, args.on("fresh")));
+    }
+    let web = variants
+        .iter()
+        .find(|variant| variant.source == lyrics_source::WEB)
+        .map(|variant| !variant.not_found);
+    let has_sidecar = variants.iter().any(|v| v.source == lyrics_source::LRC);
+    let choices = lyrics_source::choices(&variants, online && prefer_web);
     let wanted = args.maybe_text("source");
-    let Some(chosen) = choices
+    // The rules of the desktop: the internet is asked for what is missing, or first.
+    let on_its_own = args.on("auto")
+        && (prefer_web || (choices.is_empty() && !network.is_asking(id)))
+        && network.connection.is_up();
+    if online && web.is_none() && (on_its_own || wanted == Some(lyrics_source::WEB)) {
+        network.search_lyrics(id);
+    }
+    let searching = network.is_asking(id) || network.is_searching(id);
+    let chosen = choices
         .iter()
         .find(|variant| Some(variant.source.as_str()) == wanted)
-        .or(choices.first())
-    else {
-        return Ok(json!({ "sources": [], "rows": [] }));
+        .or(choices.first());
+    let Some(chosen) = chosen else {
+        return Ok(json!({
+            "sources": [],
+            "rows": [],
+            "searching": searching,
+            "can_search": online && web.is_none(),
+            "not_found": web == Some(false),
+        }));
     };
     let parsed = lyrics::parse_lrc(&chosen.text);
     let length = listed
@@ -389,7 +431,35 @@ fn lyrics(app: &App, args: &Args) -> Answer {
         "source": chosen.source,
         "synced": parsed.synced,
         "rows": shown,
+        "searching": searching,
+        "can_search": online && web.is_none(),
+        "can_save": chosen.source == lyrics_source::WEB
+            && !listed.track.is_cue
+            && !has_sidecar
+            && listed.track.local_file().is_some(),
     }))
+}
+
+/// Put what the internet had next to the audio file. Android may refuse that; then the text
+/// goes back, to be saved where the listener says.
+fn save_lyrics(app: &App, args: &Args) -> Answer {
+    let id = args.id("track")?;
+    let (_, path) = local_track(app, id)?;
+    let repo = app.library.repo();
+    let variants = repo.lyrics_variants(id).map_err(text_of)?;
+    let found = variants
+        .into_iter()
+        .find(|variant| variant.source == lyrics_source::WEB && !variant.not_found)
+        .ok_or_else(|| strings().lyrics_not_found.to_string())?;
+    let file = path.with_extension("lrc");
+    if let Err(error) = std::fs::write(&file, &found.text) {
+        log::warn!("no .lrc file beside the track: {error}");
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        return Ok(json!({ "name": name, "text": found.text }));
+    }
+    repo.upsert_lyrics(id, &found.text, lyrics_source::LRC, false)
+        .map_err(text_of)?;
+    Ok(json!({}))
 }
 
 /// Edit a copy, and pour the result into the file it came from. The media store lets the app
@@ -670,7 +740,7 @@ fn playlist(app: &App, action: &str, args: &Args) -> Answer {
         "add" => {
             let added = repo.add_tracks_to_playlist(id, &args.ids("tracks"));
             let added = added.map_err(text_of)?;
-            follow(app, id)?;
+            follow(&app.library, &app.player, id)?;
             return Ok(json!(added));
         }
         "remove" => repo.remove_track_from_playlist(id, args.id("track")?),
@@ -708,18 +778,17 @@ fn playlist(app: &App, action: &str, args: &Args) -> Answer {
     }
     .map_err(text_of)?;
     if matches!(action, "remove" | "move") {
-        follow(app, id)?;
+        follow(&app.library, &app.player, id)?;
     }
     Ok(Value::Null)
 }
 
 /// If this playlist is what plays, the queue takes over the change.
-fn follow(app: &App, playlist: i64) -> Result<(), String> {
-    if app.player.queue().source().kind != QueueSource::Playlist(playlist) {
+pub fn follow(library: &Library, player: &Player, playlist: i64) -> Result<(), String> {
+    if player.queue().source().kind != QueueSource::Playlist(playlist) {
         return Ok(());
     }
-    let tracks = app
-        .library
+    let tracks = library
         .repo()
         .tracks_for_playlist(playlist)
         .map_err(text_of)?;
@@ -728,7 +797,7 @@ fn follow(app: &App, playlist: i64) -> Result<(), String> {
         .filter(|t| t.available)
         .map(|t| t.id)
         .collect();
-    app.player.queue().refresh(&tracks, random_seed());
+    player.queue().refresh(&tracks, random_seed());
     Ok(())
 }
 
@@ -900,48 +969,6 @@ fn merge(app: &App, action: &str, args: &Args) -> Answer {
     }
 }
 
-fn history(app: &App, args: &Args) -> Answer {
-    let played = u64::try_from(args.id("seconds")?).unwrap_or(0);
-    let id = args.id("track")?;
-    let Some(listed) = app.library.find(id) else {
-        return Ok(Value::Null);
-    };
-    let track = &listed.track;
-    if played < HISTORY_MIN_SECS || listed.artists.is_empty() || track.title.is_empty() {
-        return Ok(Value::Null);
-    }
-    let length = track
-        .duration_ms
-        .map_or(0, |ms| u64::try_from(ms / 1_000).unwrap_or(0));
-    let album_artist = match track.album_id {
-        Some(album) => app
-            .library
-            .repo()
-            .album_artists(album)
-            .map_err(text_of)?
-            .join(", "),
-        None => String::new(),
-    };
-    let play = NewPlay {
-        track_id: Some(id).filter(|id| *id > 0),
-        artist: listed.artists.clone(),
-        title: track.title.clone(),
-        album: Some(listed.album.clone()).filter(|album| !album.is_empty()),
-        album_artist: Some(album_artist).filter(|artist| !artist.is_empty()),
-        track_number: track.track_number.and_then(|n| u32::try_from(n).ok()),
-        duration_secs: Some(length),
-        played_secs: Some(played),
-        started_at: u64::try_from(args.id("started")?).unwrap_or(0),
-        // The rule scrobbling services have: half of it, or four minutes.
-        qualified: length >= 30 && (played >= length / 2 || played >= 240),
-    };
-    app.library
-        .repo()
-        .record_play(&play, &[])
-        .map_err(text_of)?;
-    Ok(Value::Null)
-}
-
 fn ai(app: &App, action: &str, args: &Args) -> Answer {
     let repo = app.library.repo();
     let s = tools_strings();
@@ -1002,7 +1029,7 @@ fn ai(app: &App, action: &str, args: &Args) -> Answer {
     }
 }
 
-fn skip_text(skip: &plan::Skip) -> String {
+pub fn skip_text(skip: &plan::Skip) -> String {
     use plan::Skip;
     let s = tools_strings();
     match skip {
@@ -1011,7 +1038,7 @@ fn skip_text(skip: &plan::Skip) -> String {
         Skip::Scattered => s.covers_skip_scattered.to_string(),
         Skip::CoverExists(name) => s.covers_skip_cover_exists(name),
         Skip::ImageExists(name) => s.covers_skip_image_exists(name),
-        Skip::ReadOnly => s.covers_skip_read_only.to_string(),
+        Skip::ReadOnly => i18n::android_strings().only_music_here.to_string(),
         Skip::NotFound => s.covers_skip_not_found.to_string(),
         Skip::SearchFailed(error) => s.covers_skip_search_failed(error),
         Skip::DownloadFailed(error) => s.covers_skip_download_failed(error),
@@ -1025,28 +1052,43 @@ fn save_cover(app: &App, args: &Args) -> Answer {
     let album = args.id("album")?;
     let repo = app.library.repo();
     let bytes = std::fs::read(args.text("file")?).map_err(text_of)?;
-    let mut albums = repo.albums().map_err(text_of)?;
-    albums.retain(|summary| summary.id == album);
-    let all = repo.all_tracks().map_err(text_of)?;
-    let plan = plan::plan(&albums, &all);
+    let plan = cover_plan(repo, Some(album))?;
     if let Some((_, skip)) = plan.skipped.first() {
         return Err(skip_text(skip));
     }
     let Some(job) = plan.jobs.first() else {
         return Err(skip_text(&plan::Skip::NotFound));
     };
-    let written = folder::validate(&bytes)
-        .and_then(|extension| folder::write(&job.folder, &bytes, extension))
-        .map_err(|skip| skip_text(&skip))?;
-    for track in all
-        .iter()
-        .filter(|track| track.album_id == Some(album) && !track.is_cue)
-    {
-        app_core::tag_edit::reindex_one(repo, track.id, Path::new(&track.path)).map_err(text_of)?;
-    }
-    music_indexer::ingest::settle_derived_rows(repo, "cover");
+    let written = put_cover(&app.library, job, &bytes).map_err(|skip| skip_text(&skip))?;
     app.library.forget();
     Ok(json!(written.to_string_lossy()))
+}
+
+/// Where covers could be put: for one album, or all without any.
+pub fn cover_plan(repo: &SqliteLibrary, album: Option<i64>) -> Result<plan::Plan, String> {
+    let mut albums = repo.albums().map_err(text_of)?;
+    albums.retain(|summary| album.is_none_or(|album| summary.id == album));
+    let all = repo.all_tracks().map_err(text_of)?;
+    Ok(plan::plan(&albums, &all))
+}
+
+/// Write the picture and let the album's tracks have it.
+pub fn put_cover(library: &Library, job: &plan::Job, bytes: &[u8]) -> Result<PathBuf, plan::Skip> {
+    let written = folder::validate(bytes)
+        .and_then(|extension| folder::write(&job.folder, bytes, extension))?;
+    let repo = library.repo();
+    let failed = |error: String| plan::Skip::WriteFailed(error);
+    let tracks = repo
+        .tracks_for_album(job.album.album_id)
+        .map_err(|error| failed(error.to_string()))?;
+    for track in tracks.iter().filter(|track| !track.is_cue) {
+        if let Some(file) = track.local_file() {
+            app_core::tag_edit::reindex_one(repo, track.id, file)
+                .map_err(|error| failed(error.to_string()))?;
+        }
+    }
+    music_indexer::ingest::settle_derived_rows(repo, "cover");
+    Ok(written)
 }
 
 fn equalizer(app: &App, action: &str, args: &Args) -> Answer {
@@ -1139,26 +1181,37 @@ pub fn queue_rows(app: &App) -> music_library::Result<Vec<Row>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::library::{MediaFile, Scanned, View};
     use crate::prefs::Store;
     use crate::stream::tests::{scratch_dir, write_ramp};
     use std::sync::Arc;
 
-    struct Phone {
-        app: App,
-        root: PathBuf,
+    pub struct Phone {
+        /// Leaked: the app is one for the whole process.
+        pub app: &'static App,
+        pub root: PathBuf,
     }
 
     impl Phone {
-        fn new(name: &str, files: &[&str]) -> Self {
+        pub fn new(name: &str, files: &[&str]) -> Self {
             let root = scratch_dir(name);
             let _ = std::fs::remove_dir_all(&root);
-            std::fs::create_dir_all(root.join("app")).unwrap();
+            for part in ["app", "private", "cache"] {
+                std::fs::create_dir_all(root.join(part)).unwrap();
+            }
             let app = root.join("app");
             let phone = Self {
-                app: App::open(&app, Arc::new(Store::open(&app, "{}"))).unwrap(),
+                app: Box::leak(Box::new(
+                    App::open(
+                        &app,
+                        &root.join("private"),
+                        &root.join("cache"),
+                        Arc::new(Store::open(&app, "{}")),
+                    )
+                    .unwrap(),
+                )),
                 root,
             };
             for file in files {
@@ -1170,7 +1223,7 @@ mod tests {
             phone
         }
 
-        fn scan(&self, files: &[&str]) -> Scanned {
+        pub fn scan(&self, files: &[&str]) -> Scanned {
             let files = files
                 .iter()
                 .map(|file| self.root.join(file))
@@ -1184,21 +1237,21 @@ mod tests {
             self.app.library.scan(&[root], files)
         }
 
-        fn call(&self, name: &str, args: Value) -> Value {
-            serde_json::from_str(&call(&self.app, name, &args.to_string())).unwrap()
+        pub fn call(&self, name: &str, args: Value) -> Value {
+            serde_json::from_str(&call(self.app, name, &args.to_string())).unwrap()
         }
 
-        fn done(&self, name: &str, args: Value) -> Value {
+        pub fn done(&self, name: &str, args: Value) -> Value {
             let answer = self.call(name, args);
             assert_eq!(answer.get("error"), None, "{name}");
             answer
         }
 
-        fn rows(&self, view: &View) -> Vec<Row> {
+        pub fn rows(&self, view: &View) -> Vec<Row> {
             self.app.library.rows(view).unwrap()
         }
 
-        fn ids(&self) -> Vec<i64> {
+        pub fn ids(&self) -> Vec<i64> {
             self.rows(&View::Tracks).iter().map(|row| row.id).collect()
         }
     }
@@ -1328,10 +1381,6 @@ mod tests {
         let id = phone.ids()[0];
         let tags = json!({"track": id, "title": "Song", "artists": ["Band"], "genres": []});
         phone.done("tags.save_track", tags);
-        phone.done(
-            "history",
-            json!({"track": id, "seconds": 5, "started": 1_000}),
-        );
         let options = json!({"mode": 2, "period": 3, "count": 10, "detail": 0, "wishes": "calm"});
         let prompt = phone.done("ai.prompt", options.clone());
         assert!(
@@ -1340,10 +1389,19 @@ mod tests {
                 .unwrap()
                 .contains("No listening history")
         );
-        phone.done(
-            "history",
-            json!({"track": id, "seconds": 30, "started": 1_000}),
-        );
+        let play = music_library::models::NewPlay {
+            track_id: Some(id),
+            artist: "Band".into(),
+            title: "Song".into(),
+            album: None,
+            album_artist: None,
+            track_number: None,
+            duration_secs: Some(40),
+            played_secs: Some(30),
+            started_at: 1_000,
+            qualified: true,
+        };
+        phone.app.library.repo().record_play(&play, &[]).unwrap();
         let prompt = phone.done("ai.prompt", options);
         assert!(prompt["prompt"].as_str().unwrap().contains("Band — Song"));
         assert!(
@@ -1396,7 +1454,7 @@ mod tests {
             .queue()
             .replace(&ids[..2], 0, false, source);
         phone.app.player.queue().enqueue(&ids[2..], true, false);
-        let rows = queue_rows(&phone.app).unwrap();
+        let rows = queue_rows(phone.app).unwrap();
         let shown: Vec<&str> = rows.iter().map(|row| row.title.as_str()).collect();
         assert_eq!(shown[1], "Next in queue");
         assert_eq!(shown[3], "Next from: Mix");

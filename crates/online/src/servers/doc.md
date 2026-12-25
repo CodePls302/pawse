@@ -6,7 +6,7 @@ only as config types, DLNA discovery and torrent `resolve` in the settings.
 
 Not here: the protocols (`subsonic/src/doc.md`, `jellyfin/src/doc.md`, `dlna/src/doc.md`,
 `torrent/src/doc.md`); the sync, playlist import and connect forms (`pawse/src/doc.md`);
-the bytes of a track (`remote_media/doc.md`).
+the bytes of a track (`online/src/remote_media/doc.md`).
 
 ## Files
 

@@ -15,9 +15,9 @@ use crate::library_sources::{
     ConnectState, DlnaDiscovery, FoundDevice, LibrarySources, describe_error,
 };
 use crate::localization::tr;
-use crate::remote_settings::{ICON_SIZE, added, dlna_remote, server_list, set_connecting};
-use crate::servers::{RemoteConfig, ServerKind, describe_dlna};
-use crate::settings_store::{DlnaServer, SettingsStore, notify_save_error};
+use crate::remote_settings::{ICON_SIZE, added, server_list, set_connecting};
+use crate::servers::{ServerKind, describe_dlna};
+use crate::settings_store::{SettingsStore, dlna_remote, notify_save_error};
 use crate::theme_colors::Colors;
 
 enum Target {
@@ -83,13 +83,7 @@ fn add(
                 Target::Found(device) => device,
                 Target::Address(address) => describe_dlna(&address)?,
             };
-            let server = DlnaServer {
-                udn: device.udn,
-                location: device.location,
-                name: device.name,
-            };
-            RemoteConfig::Dlna(server.config()).client().ping()?;
-            Ok(server)
+            online::connect::dlna(device)
         })
         .await;
         cx.update(|cx| {

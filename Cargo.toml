@@ -27,6 +27,7 @@ members = [
     "crates/ui_components",
     "crates/ui_resources",
     "crates/i18n",
+    "crates/online",
     "crates/app_core",
     "crates/look",
     "crates/cue_parser",

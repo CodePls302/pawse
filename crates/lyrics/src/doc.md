@@ -7,7 +7,7 @@ everything else is pure.
 
 Not here: where lyrics come from and which source is shown — disk `.lrc` / embedded text
 (`music_indexer/src/doc.md`), per-source rows and the pick order (`music_library/src/doc.md`),
-server lyrics (`pawse/src/servers/doc.md`); turning `Lyrics` into rows and the karaoke fill
+server lyrics (`online/src/servers/doc.md`); turning `Lyrics` into rows and the karaoke fill
 (`pawse/src/doc.md`, "Lyrics karaoke fill").
 
 ## Files

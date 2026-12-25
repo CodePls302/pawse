@@ -7,7 +7,7 @@ here is an official API; both ends change without notice, so parsing is lenient 
 is kept up to date when installed.
 
 Not here: how tracks become library songs and how Spotify borrows the audio
-(`pawse/src/servers/doc.md`).
+(`online/src/servers/doc.md`).
 
 ## Files
 
@@ -18,6 +18,8 @@ Not here: how tracks become library songs and how Spotify borrows the audio
   the `SAPISIDHASH` authorization, the Netscape file handed to yt-dlp.
 - `ytdlp.rs` — `Tool`: installing, updating and running yt-dlp, importing a browser's
   sign-in, `Browser`.
+- `fallback.rs` — resolving through yt-dlp. It and `ytdlp.rs` are behind the default feature
+  `yt-dlp`; without it (Android) a video InnerTube refuses ends in `NO_DIRECT_STREAM`.
 - `streams.rs` — `Streams` / `streams()`: resolving a video to an audio URL, caching it, and
   serving byte ranges.
 - `fixtures/` — trimmed real responses (a song search, a playlist page and its

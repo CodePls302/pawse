@@ -39,6 +39,7 @@ import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
@@ -67,6 +68,14 @@ public final class MainActivity extends Activity {
     private static boolean scanAgain;
     @SuppressLint("StaticFieldLeak") // Only between onStart and onStop.
     private static MainActivity shown;
+    /** Something was told while the app was out of sight. */
+    private static boolean missed;
+
+    /** For who has something to tell from outside, if the app is in sight. Main thread. */
+    static void show(Consumer<MainActivity> use) {
+        if (shown != null) use.accept(shown);
+        else missed = true;
+    }
 
     Ui ui;
     Player player;
@@ -97,7 +106,7 @@ public final class MainActivity extends Activity {
     private Row playing;
     private final long[] state = new long[Player.STATE];
     private boolean visible, asked, bare;
-    private String looked = "", look = "";
+    private String looked = "", look = "", working = "";
     private Object back;
     private final List<Dialog> dialogs = new ArrayList<>();
 
@@ -179,10 +188,17 @@ public final class MainActivity extends Activity {
         player.watch(playerChanged);
         player.setOnScreen(true);
         playerChanged();
+        call("servers.catch_up", Json.of(), done -> { });
+        jobs();
+        if (missed) {
+            missed = false;
+            libraryChanged();
+            for (String what : new String[] {"servers", "scrobbling", "jobs"}) changed(what);
+        }
         if (Scanner.allowed(this)) {
             watchLibrary();
             for (Page page : pages) if (page instanceof SettingsPage) page.reload();
-        } else if (!asked && player.settings.on("onboarding_complete")) {
+        } else if (!asked && player.settings.on("onboarding_complete") && !player.online.hasServers()) {
             askForAccess();
         }
     }
@@ -239,23 +255,27 @@ public final class MainActivity extends Activity {
 
     /** Run a command and hand over what it says. What goes wrong is shown. */
     void call(String name, JSONObject arguments, Consumer<Object> done) {
-        player.load(() -> Json.read(Native.call(name, arguments.toString())), answer -> take(answer, done, null));
+        player.load(() -> Json.read(Native.call(name, arguments.toString())), answer -> take(answer, done, this::say));
     }
 
     /** For commands that take their time. */
     void callSlowly(String name, JSONObject arguments, Consumer<Object> done, Runnable failed) {
+        ask(name, arguments, done, error -> {
+            say(error);
+            if (failed != null) failed.run();
+        });
+    }
+
+    /** Like {@link #callSlowly}, for a page with a place of its own for what goes wrong. */
+    void ask(String name, JSONObject arguments, Consumer<Object> done, Consumer<String> failed) {
         player.loadSlowly(() -> Json.read(Native.call(name, arguments.toString())),
                 answer -> take(answer, done, failed));
     }
 
-    private void take(Object answer, Consumer<Object> done, Runnable failed) {
+    private void take(Object answer, Consumer<Object> done, Consumer<String> failed) {
         if (isDestroyed()) return;
-        if (answer instanceof JSONObject object && object.has("error")) {
-            say(object.optString("error"));
-            if (failed != null) failed.run();
-        } else {
-            done.accept(answer);
-        }
+        if (answer instanceof JSONObject object && !object.isNull("error")) failed.accept(object.optString("error"));
+        else done.accept(answer);
     }
 
     /** Change playlists or likes, then show it. */
@@ -266,7 +286,7 @@ public final class MainActivity extends Activity {
     /** The lists are out of date, and maybe the queue with a playlist it plays. */
     void libraryChanged() {
         for (Page page : pages) page.reload();
-        player.editQueue(() -> false);
+        player.libraryChanged();
         restyle();
     }
 
@@ -287,6 +307,23 @@ public final class MainActivity extends Activity {
             case "genres_enabled", "liked_enabled", "playlists_enabled", "tools_enabled" -> showTop();
             default -> restyle();
         }
+    }
+
+    void changed(String what) {
+        for (Page page : new ArrayList<>(pages)) page.changed(what);
+        if (what.equals("jobs")) jobs();
+    }
+
+    /** What the native side is busy with, which a tap on the line at the bottom stops. */
+    private void jobs() {
+        call("job.list", Json.of(), answer -> {
+            JSONArray first = ((JSONArray) answer).optJSONArray(0);
+            working = first == null ? "" : first.optString(1);
+            status.setOnClickListener(first == null ? null : v ->
+                    call("job.stop", Json.of("job", first.optString(0)), done -> { }));
+            status.setClickable(first != null);
+            progress();
+        });
     }
 
     // Access and scanning.
@@ -349,8 +386,9 @@ public final class MainActivity extends Activity {
     private void progress() {
         main.removeCallbacks(progress);
         int read = scanning && player.isOpen() ? Native.scanProgress() : 0;
-        status.setVisibility(read > 0 ? View.VISIBLE : View.GONE);
-        if (read > 0) status.setText(tr("library_updating") + " " + read);
+        String text = read > 0 ? tr("library_updating") + " " + read : working;
+        status.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+        status.setText(text);
         if (scanning) main.postDelayed(progress, 250);
     }
 
@@ -410,9 +448,13 @@ public final class MainActivity extends Activity {
         return TABS[0];
     }
 
+    /** Somebody whose music is all on a server has no need to let the app see files. */
+    private boolean welcomes() {
+        return !player.settings.on("onboarding_complete") || !Scanner.allowed(this) && !player.online.hasServers();
+    }
+
     void home() {
-        boolean welcome = !Scanner.allowed(this) || !player.settings.on("onboarding_complete");
-        Page page = welcome ? new WelcomePage(this) : first(this, tab());
+        Page page = welcomes() ? new WelcomePage(this) : first(this, tab());
         for (Page old : pages) old.closed();
         pages.clear();
         open(page);
@@ -426,7 +468,8 @@ public final class MainActivity extends Activity {
     void close(Page page) {
         if (pages.size() < 2 || !pages.remove(page)) return;
         page.closed();
-        showTop();
+        if (top() instanceof WelcomePage && !welcomes()) home();
+        else showTop();
     }
 
     /** It is about to be deleted. */
@@ -682,7 +725,7 @@ public final class MainActivity extends Activity {
         main.removeCallbacks(miniTick);
         if (playing == null || mini.getVisibility() != View.VISIBLE || !player.now(state)) return;
         miniProgress.setScaleX(Math.min(1, state[1] / Math.max(1f, Float.parseFloat(playing.trail))));
-        if (visible && player.isPlaying()) main.postDelayed(miniTick, 1000);
+        if (visible && player.isPlaying() && !player.isBuffering()) main.postDelayed(miniTick, 1000);
     }
 
     private void playerChanged() {
@@ -692,7 +735,6 @@ public final class MainActivity extends Activity {
             playing = row;
             if (row != null) {
                 miniTitle.setText(row.title);
-                miniArtist.setText(row.detail);
             }
             if (!sameCover) {
                 showCover(null);
@@ -701,6 +743,7 @@ public final class MainActivity extends Activity {
                 }
             }
         }
+        if (row != null) miniArtist.setText(player.isBuffering() ? tr("android.buffering") : row.detail);
         miniPlay.setImageResource(player.isPlaying() ? R.drawable.pause : R.drawable.play);
         miniPlay.setContentDescription(tr(player.isPlaying() ? "pause" : "play"));
         String error = player.takeError();

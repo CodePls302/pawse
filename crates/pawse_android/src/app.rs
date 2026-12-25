@@ -11,9 +11,14 @@ use look::palette::{CoverPalette, palette_from_image};
 use look::spectrum_layout::{Placement, placement};
 use look::themes::Theme;
 use music_library::LibraryRepository;
+use online::remote_media::{CacheStore, RemoteMedia};
 use serde_json::{Value, json};
 
+use crate::events;
+use crate::jobs::Jobs;
 use crate::library::Library;
+use crate::network::{Connection, Network};
+use crate::online_commands::Desk;
 use crate::player::Player;
 use crate::prefs::{DARK, LIGHT, Store};
 use crate::queue::Queue;
@@ -22,7 +27,11 @@ use crate::visual::{Visual, shown_style};
 
 pub struct App {
     pub library: Arc<Library>,
-    pub player: Player,
+    pub player: Arc<Player>,
+    pub network: Arc<Network>,
+    /// Long jobs: filling the cache, moving an album, looking for covers.
+    pub jobs: Jobs,
+    pub desk: Desk,
     pub settings: Arc<Store>,
     pub timer: Mutex<SleepTimer>,
     pub visual: Mutex<Visual>,
@@ -88,12 +97,23 @@ pub struct Scene {
 }
 
 impl App {
-    pub fn open(directory: &Path, settings: Arc<Store>) -> music_library::Result<Self> {
+    /// `private` is a folder that stays on this phone, `cache` one the system may empty.
+    pub fn open(
+        directory: &Path,
+        private: &Path,
+        cache: &Path,
+        settings: Arc<Store>,
+    ) -> music_library::Result<Self> {
+        online::paths::set(private.to_path_buf(), cache.to_path_buf());
+        let media = RemoteMedia::with_cache(CacheStore::in_app_cache(cache));
+        let connection = Connection::default();
         let library = Arc::new(Library::open(
             &directory.join("library.db"),
             Arc::clone(&settings),
+            media.clone(),
+            connection.clone(),
         )?);
-        let player = Player::new(library.clone());
+        let player = Arc::new(Player::new(library.clone(), Arc::new(events::audio)));
         if let Ok(saved) = std::fs::read_to_string(directory.join("session"))
             && let Some((queue, position)) = saved.split_once('\n')
             && let Some(queue) = Queue::restore(queue)
@@ -101,9 +121,20 @@ impl App {
             *player.queue() = queue;
             player.unload(position.trim().parse().unwrap_or(0));
         }
+        let network = Network::new(
+            Arc::clone(&library),
+            Arc::clone(&player),
+            Arc::clone(&settings),
+            media,
+            connection,
+            private,
+        );
         let app = Self {
             library,
             player,
+            network,
+            jobs: Jobs::default(),
+            desk: Desk::default(),
             settings,
             timer: Mutex::default(),
             visual: Mutex::default(),
@@ -130,6 +161,15 @@ impl App {
             "crossfade" => self
                 .player
                 .set_crossfade(self.settings.with(|s| s.crossfade)),
+            "network_cache_gb" => self.network.apply_cache_limit(),
+            "torrents_enabled" | "torrent_upload" | "torrents_metered" => {
+                self.network.apply_torrents();
+            }
+            "artist_info_from_internet" => {
+                self.jobs.stop("artists");
+                events::changed("artist");
+            }
+            "lyrics_from_internet" => self.network.apply_lyrics(),
             _ => {}
         }
     }

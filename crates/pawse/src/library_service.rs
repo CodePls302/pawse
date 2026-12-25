@@ -14,6 +14,9 @@ use app_core::playlist_files::FilesOutcome;
 use app_core::tag_edit::{self, TagEditFailure};
 
 pub use app_core::tag_edit::AlbumTagEdits;
+use online::lyrics_fetch::FetchGate;
+pub use online::lyrics_fetch::LyricsAccess;
+use online::sync::{ServerSync, SyncEvent};
 
 const SCAN_DEBOUNCE: Duration = Duration::from_secs(2);
 const WATCH_QUIET: Duration = Duration::from_secs(10);
@@ -121,6 +124,44 @@ pub enum LibraryEvent {
     },
 }
 
+impl From<SyncEvent> for LibraryEvent {
+    fn from(event: SyncEvent) -> Self {
+        match event {
+            SyncEvent::Started { key } => Self::RemoteSyncStarted { key },
+            SyncEvent::Progress { key, done, total } => {
+                Self::RemoteSyncProgress { key, done, total }
+            }
+            SyncEvent::Moved { config } => Self::RemoteMoved { config },
+            SyncEvent::Finished { key, outcome } => Self::RemoteSyncFinished { key, outcome },
+            SyncEvent::StarsImported { key, outcome } => Self::RemoteStarsImported { key, outcome },
+            SyncEvent::LikesImported { track_ids } => Self::LikesImported { track_ids },
+            SyncEvent::PlaylistsImported { key, outcome } => {
+                Self::RemotePlaylistsImported { key, outcome }
+            }
+            SyncEvent::PlaylistsTracked {
+                key,
+                manual,
+                outcome,
+            } => Self::RemotePlaylistsTracked {
+                key,
+                manual,
+                outcome,
+            },
+            SyncEvent::PlaylistRefreshed {
+                playlist_id,
+                outcome,
+            } => Self::PlaylistRefreshed {
+                playlist_id,
+                outcome,
+            },
+            SyncEvent::PlaylistsChanged => Self::PlaylistsChanged,
+            SyncEvent::PlaylistTracksChanged { playlist_id } => {
+                Self::PlaylistTracksChanged { playlist_id }
+            }
+        }
+    }
+}
+
 impl LibraryEvent {
     pub fn liked_update(&self) -> Option<(HashSet<i64>, bool)> {
         match self {
@@ -135,37 +176,8 @@ impl LibraryEvent {
     }
 }
 
-struct Claim<'a>(&'a Mutex<HashSet<String>>, String);
-
-impl<'a> Claim<'a> {
-    fn try_acquire(set: &'a Mutex<HashSet<String>>, key: String) -> Option<Self> {
-        set.lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(key.clone())
-            .then(|| Self(set, key))
-    }
-}
-
-impl Drop for Claim<'_> {
-    fn drop(&mut self) {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&self.1);
-    }
-}
-
-#[derive(Default)]
-struct RemoteSyncState {
-    running: AtomicBool,
-    queued: Mutex<Vec<(crate::servers::RemoteServer, bool)>>,
-    torrents: Mutex<HashSet<String>>,
-    active: Mutex<HashSet<String>>,
-    playlist_imports: Mutex<()>,
-}
-
 pub struct LibraryService {
-    remote_sync: Arc<RemoteSyncState>,
+    server_sync: ServerSync,
     repo: Arc<dyn LibraryRepository>,
     event_tx: flume::Sender<LibraryEvent>,
     lyrics_fetch_gate: Arc<FetchGate>,
@@ -189,33 +201,6 @@ fn load_grouping(cell: &AtomicU8) -> ArtistGrouping {
     }
 }
 
-/// A cloneable handle bundling the repo + event sender, so the lyrics view can run
-/// its DB reads/writes on a background thread instead of blocking the render thread.
-#[derive(Clone)]
-pub struct LyricsAccess {
-    repo: Arc<dyn LibraryRepository>,
-    event_tx: flume::Sender<LibraryEvent>,
-    fetch_gate: Arc<FetchGate>,
-}
-
-#[derive(Default)]
-struct FetchGate {
-    epoch: AtomicU64,
-    writes: Mutex<()>,
-    searching: Mutex<HashSet<i64>>,
-}
-
-pub struct SearchGuard {
-    gate: Arc<FetchGate>,
-    track_id: i64,
-}
-
-impl Drop for SearchGuard {
-    fn drop(&mut self) {
-        self.gate.searching.lock().unwrap().remove(&self.track_id);
-    }
-}
-
 #[derive(Default)]
 struct LyricsPrefs {
     online: AtomicBool,
@@ -229,16 +214,6 @@ pub struct LibraryAccess {
     lyrics_prefs: Arc<LyricsPrefs>,
     fetch_gate: Arc<FetchGate>,
     media: Option<crate::remote_media::RemoteMedia>,
-}
-
-fn read_lyrics_variants(
-    repo: &dyn LibraryRepository,
-    track_id: i64,
-) -> Vec<music_library::StoredLyrics> {
-    repo.lyrics_variants(track_id).unwrap_or_else(|e| {
-        log::error!("Failed to read lyrics for track {track_id}: {e}");
-        Vec::new()
-    })
 }
 
 impl LibraryAccess {
@@ -426,7 +401,7 @@ impl pawse_remote::LibraryReader for LibraryAccess {
         use music_library::lyrics_source;
         let online = self.lyrics_prefs.online.load(Ordering::Relaxed);
         let prefer_web = self.lyrics_prefs.prefer_web.load(Ordering::Relaxed);
-        let mut variants = read_lyrics_variants(&*self.repo, track_id);
+        let mut variants = online::lyrics_fetch::variants(&*self.repo, track_id);
         if !online {
             variants.retain(|v| v.source != lyrics_source::WEB);
         }
@@ -442,12 +417,7 @@ impl pawse_remote::LibraryReader for LibraryAccess {
             .flatten();
         let text = from_server.or(stored.map(|(text, _)| text));
         let searchable = online && web_unknown && (text.is_none() || prefer_web);
-        let searching = self
-            .fetch_gate
-            .searching
-            .lock()
-            .unwrap()
-            .contains(&track_id);
+        let searching = self.fetch_gate.searching(track_id);
         pawse_remote::TrackLyrics {
             text,
             searchable,
@@ -583,136 +553,6 @@ fn group_artist_albums(
     albums
 }
 
-impl LyricsAccess {
-    pub fn variants(&self, track_id: i64) -> Vec<music_library::StoredLyrics> {
-        read_lyrics_variants(&*self.repo, track_id)
-    }
-
-    pub fn first_artist(&self, track_id: i64) -> Option<String> {
-        self.repo
-            .track_artists(track_id)
-            .unwrap_or_default()
-            .into_iter()
-            .next()
-    }
-
-    pub fn album_title(&self, album_id: i64) -> Option<String> {
-        self.repo.album_title(album_id).ok().flatten()
-    }
-
-    pub fn fetch_epoch(&self) -> u64 {
-        self.fetch_gate.epoch.load(Ordering::SeqCst)
-    }
-
-    pub fn begin_search(&self, track_id: i64) -> Option<SearchGuard> {
-        self.fetch_gate
-            .searching
-            .lock()
-            .unwrap()
-            .insert(track_id)
-            .then(|| SearchGuard {
-                gate: self.fetch_gate.clone(),
-                track_id,
-            })
-    }
-
-    pub fn look_up(
-        &self,
-        track_id: i64,
-        title: String,
-        album_id: Option<i64>,
-        duration_secs: Option<u64>,
-        epoch: u64,
-    ) -> bool {
-        let query = lyrics::LyricsQuery {
-            artist: self.first_artist(track_id).unwrap_or_default(),
-            title,
-            album: album_id.and_then(|id| self.album_title(id)),
-            duration_secs,
-        };
-        match lyrics::fetch(&query) {
-            Ok(Some(found)) => {
-                log::info!("lyrics for track {track_id} from {}", found.provider);
-                self.save_fetched(track_id, &found.text, epoch)
-            }
-            Ok(None) => self.mark_not_found(track_id, epoch),
-            Err(e) => {
-                log::warn!("lyrics fetch failed for track {}: {}", track_id, e);
-                false
-            }
-        }
-    }
-
-    pub fn forget_fetched(&self, executor: &gpui::BackgroundExecutor) {
-        self.void_fetches();
-        let access = self.clone();
-        executor
-            .spawn(async move { access.delete_fetched() })
-            .detach();
-    }
-
-    fn void_fetches(&self) {
-        self.fetch_gate.epoch.fetch_add(1, Ordering::SeqCst);
-    }
-
-    fn delete_fetched(&self) {
-        let _writes = self.fetch_gate.writes.lock().unwrap();
-        match self
-            .repo
-            .delete_lyrics_source(music_library::lyrics_source::WEB)
-        {
-            Ok(0) => {}
-            Ok(n) => log::info!("Forgot {n} web lyrics rows"),
-            Err(e) => log::error!("Failed to forget web lyrics: {e}"),
-        }
-    }
-
-    /// Returns whether the row was written and a `LyricsChanged` emitted, so the
-    /// caller knows a reload will render (vs. a write failure it must handle).
-    pub fn save_fetched(&self, track_id: i64, text: &str, epoch: u64) -> bool {
-        let _writes = self.fetch_gate.writes.lock().unwrap();
-        if self.fetch_epoch() != epoch {
-            return false;
-        }
-        if let Err(e) =
-            self.repo
-                .upsert_lyrics(track_id, text, music_library::lyrics_source::WEB, false)
-        {
-            log::error!("Failed to save lyrics for track {}: {}", track_id, e);
-            return false;
-        }
-        let _ = self.event_tx.send(LibraryEvent::LyricsChanged { track_id });
-        true
-    }
-
-    pub fn mark_not_found(&self, track_id: i64, epoch: u64) -> bool {
-        let _writes = self.fetch_gate.writes.lock().unwrap();
-        if self.fetch_epoch() != epoch {
-            return false;
-        }
-        if self
-            .variants(track_id)
-            .iter()
-            .any(|v| v.source == music_library::lyrics_source::WEB && !v.not_found)
-        {
-            return true;
-        }
-        if let Err(e) =
-            self.repo
-                .upsert_lyrics(track_id, "", music_library::lyrics_source::WEB, true)
-        {
-            log::error!(
-                "Failed to mark lyrics not-found for track {}: {}",
-                track_id,
-                e
-            );
-            return false;
-        }
-        let _ = self.event_tx.send(LibraryEvent::LyricsChanged { track_id });
-        true
-    }
-}
-
 impl LibraryService {
     pub fn new(
         event_tx: flume::Sender<LibraryEvent>,
@@ -720,18 +560,43 @@ impl LibraryService {
         artists_grouping: ArtistGrouping,
         folder_playlists: bool,
     ) -> Self {
-        let repo = Arc::new(SqliteLibrary::open().expect("open library db"));
+        let repo: Arc<dyn LibraryRepository> =
+            Arc::new(SqliteLibrary::open().expect("open library db"));
         let scan_state = ScanState {
             folder_playlists: AtomicBool::new(folder_playlists),
             ..ScanState::default()
         };
+        let scan_state = Arc::new(scan_state);
+        let server_sync = {
+            let events = event_tx.clone();
+            let (repo_, event_tx, executor, scan_state) = (
+                repo.clone(),
+                event_tx.clone(),
+                executor.clone(),
+                scan_state.clone(),
+            );
+            ServerSync::new(
+                repo.clone(),
+                move |event| {
+                    let _ = events.send(event.into());
+                },
+                move || {
+                    Self::rescan_after_sync(
+                        repo_.clone(),
+                        event_tx.clone(),
+                        executor.clone(),
+                        scan_state.clone(),
+                    )
+                },
+            )
+        };
         Self {
-            remote_sync: Arc::new(RemoteSyncState::default()),
+            server_sync,
             repo,
             event_tx,
             lyrics_fetch_gate: Arc::default(),
             executor,
-            scan_state: Arc::new(scan_state),
+            scan_state,
             artists_grouping: Arc::new(AtomicU8::new(grouping_to_u8(artists_grouping))),
             lyrics_prefs: Arc::default(),
         }
@@ -945,11 +810,14 @@ impl LibraryService {
     }
 
     pub fn lyrics_access(&self) -> LyricsAccess {
-        LyricsAccess {
-            repo: self.repo.clone(),
-            event_tx: self.event_tx.clone(),
-            fetch_gate: self.lyrics_fetch_gate.clone(),
-        }
+        let event_tx = self.event_tx.clone();
+        LyricsAccess::new(
+            self.repo.clone(),
+            self.lyrics_fetch_gate.clone(),
+            move |track_id| {
+                let _ = event_tx.send(LibraryEvent::LyricsChanged { track_id });
+            },
+        )
     }
 
     pub fn library_access(&self) -> LibraryAccess {
@@ -1438,169 +1306,38 @@ impl LibraryService {
     }
 
     pub fn remote_syncing(&self) -> HashSet<String> {
-        self.remote_sync.active.lock().unwrap().clone()
+        self.server_sync.syncing()
     }
 
     pub fn sync_remote(&self, servers: Vec<crate::servers::RemoteServer>) {
-        self.enqueue_remote(servers, false);
+        self.server_sync.sync(servers);
     }
 
-    fn enqueue_remote(&self, servers: Vec<crate::servers::RemoteServer>, probe: bool) {
-        let (torrents, servers): (Vec<_>, Vec<_>) = servers
-            .into_iter()
-            .partition(|server| server.kind().syncs_alone());
-        for torrent in torrents {
-            self.sync_torrent(torrent, probe);
-        }
-        if servers.is_empty() {
-            return;
-        }
-        {
-            let mut queued = self.remote_sync.queued.lock().unwrap();
-            for server in servers {
-                if probe
-                    && queued
-                        .iter()
-                        .any(|(existing, _)| existing.key() == server.key())
-                {
-                    continue;
-                }
-                queued.retain(|(existing, _)| existing.key() != server.key());
-                queued.push((server, probe));
-            }
-        }
-        if self.remote_sync.running.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let repo = self.repo.clone();
-        let event_tx = self.event_tx.clone();
-        let rescan = self.rescanner();
-        let remote_sync = self.remote_sync.clone();
-        net_runtime::handle().spawn_blocking(move || {
-            let mut changed = false;
-            loop {
-                let batch = std::mem::take(&mut *remote_sync.queued.lock().unwrap());
-                if batch.is_empty() {
-                    remote_sync.running.store(false, Ordering::Release);
-                    let late = !remote_sync.queued.lock().unwrap().is_empty();
-                    if late && !remote_sync.running.swap(true, Ordering::AcqRel) {
-                        continue;
-                    }
-                    break;
-                }
-                for (server, probe) in batch {
-                    changed |=
-                        Self::sync_one(&*repo, &event_tx, &remote_sync, &server, probe, &rescan);
-                }
-            }
-            if changed {
-                rescan();
-            }
-        });
+    pub fn sync_offline_remote(&self, servers: Vec<crate::servers::RemoteServer>) {
+        self.server_sync.sync_offline(servers);
     }
 
-    fn sync_torrent(&self, server: crate::servers::RemoteServer, probe: bool) {
-        let key = server.key();
-        if !self
-            .remote_sync
-            .torrents
-            .lock()
-            .unwrap()
-            .insert(key.clone())
-        {
-            return;
-        }
-        let repo = self.repo.clone();
-        let event_tx = self.event_tx.clone();
-        let rescan = self.rescanner();
-        let remote_sync = self.remote_sync.clone();
-        net_runtime::handle().spawn_blocking(move || {
-            let claim = Claim(&remote_sync.torrents, key);
-            let changed = Self::sync_one(&*repo, &event_tx, &remote_sync, &server, probe, &rescan);
-            drop(claim);
-            if changed {
-                rescan();
-            }
-        });
+    pub fn import_remote_stars(&self, server: crate::servers::RemoteServer) {
+        self.server_sync.import_stars(server);
     }
 
-    fn sync_one(
-        repo: &dyn LibraryRepository,
-        event_tx: &flume::Sender<LibraryEvent>,
-        remote_sync: &RemoteSyncState,
-        server: &crate::servers::RemoteServer,
-        probe: bool,
-        rescan: &dyn Fn(),
-    ) -> bool {
-        let key = server.key();
-        let Some(&source_id) = crate::remote_sync::source_ids(repo).get(&key) else {
-            return false;
-        };
-        if probe && server.config.client().ping().is_err() {
-            return false;
-        }
-        let Some(claim) = Claim::try_acquire(&remote_sync.active, key.clone()) else {
-            return false;
-        };
-        let _ = event_tx.send(LibraryEvent::RemoteSyncStarted { key: key.clone() });
-        let mut outcome = crate::remote_sync::sync_server(repo, source_id, &server.config);
-        match &outcome.result {
-            Ok(report) => log::info!(
-                "{} {}: {} songs, {} new, {} matched, {} gone, {} updated",
-                server.kind().title(),
-                server.uri,
-                report.total,
-                report.added,
-                report.adopted,
-                report.retired,
-                report.updated
-            ),
-            Err(e) => {
-                log::warn!(
-                    "{} {} sync failed: {e:?}",
-                    server.kind().title(),
-                    server.uri
-                )
-            }
-        }
-        let mut changed = outcome.changed;
-        if let Some(covers) = outcome.covers.take() {
-            if changed {
-                rescan();
-            }
-            let progress = |done, total| {
-                let _ = event_tx.send(LibraryEvent::RemoteSyncProgress {
-                    key: key.clone(),
-                    done,
-                    total,
-                });
-            };
-            changed = crate::remote_sync::fetch_covers(repo, covers, &progress);
-        }
-        drop(claim);
-        if let Some(config) = outcome.moved {
-            let _ = event_tx.send(LibraryEvent::RemoteMoved { config });
-        }
-        let _ = event_tx.send(LibraryEvent::RemoteSyncFinished {
-            key,
-            outcome: outcome.result,
-        });
-        changed
+    pub fn import_remote_playlists(
+        &self,
+        server: crate::servers::RemoteServer,
+        scope: crate::servers::PlaylistScope,
+    ) {
+        self.server_sync.import_playlists(server, scope);
     }
 
-    fn rescanner(&self) -> impl Fn() + Send + 'static {
-        let repo = self.repo.clone();
-        let event_tx = self.event_tx.clone();
-        let executor = self.executor.clone();
-        let scan_state = self.scan_state.clone();
-        move || {
-            Self::rescan_after_sync(
-                repo.clone(),
-                event_tx.clone(),
-                executor.clone(),
-                scan_state.clone(),
-            )
-        }
+    pub fn sync_tracked_playlists(
+        &self,
+        server: crate::servers::RemoteServer,
+        scope: crate::servers::PlaylistScope,
+        sync_catalog_first: bool,
+        manual: bool,
+    ) {
+        self.server_sync
+            .sync_tracked_playlists(server, scope, sync_catalog_first, manual);
     }
 
     fn rescan_after_sync(
@@ -1613,16 +1350,6 @@ impl LibraryService {
             log::error!("Failed to invalidate scan fingerprint: {e}");
         }
         Self::spawn_scan(repo, event_tx, executor, scan_state);
-    }
-
-    pub fn sync_offline_remote(&self, servers: Vec<crate::servers::RemoteServer>) {
-        if self.remote_sync.running.load(Ordering::Acquire) {
-            return;
-        }
-        self.enqueue_remote(
-            crate::remote_sync::offline_servers(&self.sources(), servers),
-            true,
-        );
     }
 
     pub fn mark_source_offline(&self, source_id: i64) {
@@ -1645,40 +1372,13 @@ impl LibraryService {
         );
     }
 
-    pub fn import_remote_stars(&self, server: crate::servers::RemoteServer) {
-        let repo = self.repo.clone();
-        let event_tx = self.event_tx.clone();
-        net_runtime::handle().spawn_blocking(move || {
-            let outcome = synced_source(&*repo, &server).and_then(|source_id| {
-                crate::remote_sync::import_stars(&*repo, source_id, &server.config)
-            });
-            let outcome = outcome.and_then(|(items, total)| {
-                repo.like_many(&items)?;
-                let found = items.len();
-                let _ = event_tx.send(LibraryEvent::LikesImported {
-                    track_ids: Arc::new(items),
-                });
-                Ok((found, total))
-            });
-            let _ = event_tx.send(LibraryEvent::RemoteStarsImported {
-                key: server.key(),
-                outcome,
-            });
-        });
-    }
-
     pub fn import_playlist_files(&self, paths: Vec<PathBuf>) {
         let repo = self.repo.clone();
+        let server_sync = self.server_sync.clone();
         let event_tx = self.event_tx.clone();
-        let state = self.remote_sync.clone();
         net_runtime::handle().spawn_blocking(move || {
-            let outcome = {
-                let _one_at_a_time = state
-                    .playlist_imports
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                app_core::playlist_files::import_files(&*repo, &paths)
-            };
+            let outcome = server_sync
+                .one_import_at_a_time(|| app_core::playlist_files::import_files(&*repo, &paths));
             let outcome = match outcome {
                 Ok((outcome, touched)) => {
                     if matches!(outcome, FilesOutcome::Imported(_)) {
@@ -1747,125 +1447,6 @@ impl LibraryService {
         }
     }
 
-    pub fn import_remote_playlists(
-        &self,
-        server: crate::servers::RemoteServer,
-        scope: crate::servers::PlaylistScope,
-    ) {
-        let repo = self.repo.clone();
-        let event_tx = self.event_tx.clone();
-        let state = self.remote_sync.clone();
-        net_runtime::handle().spawn_blocking(move || {
-            let outcome = import_playlists_unless_syncing(&*repo, &state, &server, scope);
-            let _ = event_tx.send(LibraryEvent::PlaylistsChanged);
-            let outcome = outcome.map(|(report, touched)| {
-                for playlist_id in touched {
-                    let _ = event_tx.send(LibraryEvent::PlaylistTracksChanged { playlist_id });
-                }
-                report
-            });
-            let _ = event_tx.send(LibraryEvent::RemotePlaylistsImported {
-                key: server.key(),
-                outcome,
-            });
-        });
-    }
-
-    /// Sync tracked playlists for one server. When `sync_catalog_first` is true,
-    /// refreshes the server's catalog before syncing its playlists so newly added
-    /// songs are discovered without re-entering `RemoteSyncFinished`.
-    pub fn sync_tracked_playlists(
-        &self,
-        server: crate::servers::RemoteServer,
-        scope: crate::servers::PlaylistScope,
-        sync_catalog_first: bool,
-        manual: bool,
-    ) {
-        let repo = self.repo.clone();
-        let event_tx = self.event_tx.clone();
-        let state = self.remote_sync.clone();
-        let rescan = self.rescanner();
-        net_runtime::handle().spawn_blocking(move || {
-            let key = server.key();
-            let Some(&source_id) = crate::remote_sync::source_ids(&*repo).get(&key) else {
-                if manual {
-                    let _ = event_tx.send(LibraryEvent::RemotePlaylistsTracked {
-                        key,
-                        manual,
-                        outcome: Err(crate::servers::RemoteError::NotSynced),
-                    });
-                }
-                return;
-            };
-            let Some(claim) = Claim::try_acquire(&state.active, key.clone()) else {
-                if manual {
-                    let _ = event_tx.send(LibraryEvent::RemotePlaylistsTracked {
-                        key,
-                        manual,
-                        outcome: Err(crate::servers::RemoteError::Syncing),
-                    });
-                }
-                return;
-            };
-            let mut catalog_changed = false;
-            if sync_catalog_first {
-                let mut sync_out =
-                    crate::remote_sync::sync_server(&*repo, source_id, &server.config);
-                if let Some(config) = sync_out.moved {
-                    let _ = event_tx.send(LibraryEvent::RemoteMoved { config });
-                }
-                if let Err(err) = sync_out.result {
-                    log::warn!("Tracked playlists: catalog sync for {key} failed: {err:?}");
-                    drop(claim);
-                    let _ = event_tx.send(LibraryEvent::RemotePlaylistsTracked {
-                        key,
-                        manual,
-                        outcome: Err(err),
-                    });
-                    return;
-                }
-                catalog_changed |= sync_out.changed;
-                if let Some(covers) = sync_out.covers.take() {
-                    catalog_changed |= crate::remote_sync::fetch_covers(&*repo, covers, &|_, _| {});
-                }
-            }
-            let outcome = server.config.client().playlists(scope).and_then(|remote| {
-                let _one_at_a_time = state
-                    .playlist_imports
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                Ok(crate::remote_sync::sync_tracked_playlists(
-                    &*repo, source_id, remote,
-                )?)
-            });
-            drop(claim);
-            let outcome = match outcome {
-                Ok((report, touched)) => {
-                    if !touched.is_empty() {
-                        let _ = event_tx.send(LibraryEvent::PlaylistsChanged);
-                        for playlist_id in touched {
-                            let _ =
-                                event_tx.send(LibraryEvent::PlaylistTracksChanged { playlist_id });
-                        }
-                    }
-                    Ok(report)
-                }
-                Err(err) => {
-                    log::warn!("Tracked playlists: syncing playlists for {key} failed: {err:?}");
-                    Err(err)
-                }
-            };
-            if catalog_changed {
-                rescan();
-            }
-            let _ = event_tx.send(LibraryEvent::RemotePlaylistsTracked {
-                key,
-                manual,
-                outcome,
-            });
-        });
-    }
-
     /// Refresh a single playlist: re-sync folder playlist if file-backed, sync
     /// its linked remote server + tracks if linked, or search candidate servers
     /// by name if unlinked.
@@ -1876,9 +1457,8 @@ impl LibraryService {
     ) {
         let repo = self.repo.clone();
         let event_tx = self.event_tx.clone();
-        let state = self.remote_sync.clone();
         let scan_state = self.scan_state.clone();
-        let rescan = self.rescanner();
+        let server_sync = self.server_sync.clone();
         net_runtime::handle().spawn_blocking(move || {
             let Some(summary) = repo
                 .playlists()
@@ -1888,9 +1468,8 @@ impl LibraryService {
             else {
                 return;
             };
-            let playlist_name = summary.name.clone();
-
             if let Some(file_path) = summary.file_path {
+                let playlist_name = summary.name;
                 {
                     let _one_at_a_time = scan_state
                         .folder_sync
@@ -1925,72 +1504,7 @@ impl LibraryService {
                 });
                 return;
             }
-
-            let claim_server = |key: &str| {
-                Claim::try_acquire(&state.active, key.to_string())
-                    .ok_or(crate::servers::RemoteError::Syncing)
-            };
-            let on_moved = |config| {
-                let _ = event_tx.send(LibraryEvent::RemoteMoved { config });
-            };
-
-            let result = if let (Some(source_id), Some(remote_id)) =
-                (summary.source_id, summary.remote_id)
-            {
-                let ids = crate::remote_sync::source_ids(&*repo);
-                let linked_server = candidate_servers
-                    .iter()
-                    .find(|s| ids.get(&s.key()).copied() == Some(source_id));
-                match linked_server {
-                    Some(server) => crate::remote_sync::refresh_linked_playlist(
-                        &*repo,
-                        crate::remote_sync::LinkedPlaylist {
-                            id: playlist_id,
-                            name: playlist_name,
-                            source_id,
-                            remote_id: &remote_id,
-                        },
-                        server,
-                        claim_server,
-                        on_moved,
-                    ),
-                    None => Err(crate::servers::RemoteError::NotSynced),
-                }
-            } else {
-                crate::remote_sync::refresh_unlinked_playlist(
-                    &*repo,
-                    playlist_id,
-                    playlist_name,
-                    &candidate_servers,
-                    claim_server,
-                    on_moved,
-                )
-            };
-
-            match result {
-                Ok((outcome, catalog_changed)) => {
-                    if matches!(
-                        outcome,
-                        crate::remote_sync::PlaylistRefreshOutcome::Updated { .. }
-                    ) {
-                        let _ = event_tx.send(LibraryEvent::PlaylistsChanged);
-                        let _ = event_tx.send(LibraryEvent::PlaylistTracksChanged { playlist_id });
-                    }
-                    if catalog_changed {
-                        rescan();
-                    }
-                    let _ = event_tx.send(LibraryEvent::PlaylistRefreshed {
-                        playlist_id,
-                        outcome: Ok(outcome),
-                    });
-                }
-                Err(err) => {
-                    let _ = event_tx.send(LibraryEvent::PlaylistRefreshed {
-                        playlist_id,
-                        outcome: Err(err),
-                    });
-                }
-            }
+            server_sync.refresh_playlist(summary, &candidate_servers);
         });
     }
 
@@ -2329,39 +1843,6 @@ impl LibraryService {
             Self::sync_folder_playlists(&*repo, &event_tx, state, true);
         }
     }
-}
-
-fn synced_source(
-    repo: &dyn LibraryRepository,
-    server: &crate::servers::RemoteServer,
-) -> Result<i64, crate::servers::RemoteError> {
-    crate::remote_sync::source_ids(repo)
-        .get(&server.key())
-        .copied()
-        .ok_or(crate::servers::RemoteError::NotSynced)
-}
-
-fn import_playlists_unless_syncing(
-    repo: &dyn LibraryRepository,
-    state: &RemoteSyncState,
-    server: &crate::servers::RemoteServer,
-    scope: crate::servers::PlaylistScope,
-) -> Result<(crate::remote_sync::PlaylistImport, Vec<i64>), crate::servers::RemoteError> {
-    let _one_at_a_time = state
-        .playlist_imports
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if state
-        .active
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .contains(&server.key())
-    {
-        return Err(crate::servers::RemoteError::Syncing);
-    }
-    synced_source(repo, server).and_then(|source_id| {
-        crate::remote_sync::import_playlists(repo, source_id, &server.config, scope)
-    })
 }
 
 fn folder_unavailable(path: &Path, had_media: impl Fn(&Path) -> bool) -> bool {
@@ -4061,12 +3542,7 @@ mod tests {
             fetch_gate: gate.clone(),
             media: None,
         };
-        let (event_tx, _event_rx) = flume::unbounded();
-        let searches = LyricsAccess {
-            repo,
-            event_tx,
-            fetch_gate: gate,
-        };
+        let searches = LyricsAccess::new(repo, gate, |_| {});
         let prefs = |online: bool, prefer_web: bool| {
             access.lyrics_prefs.online.store(online, Ordering::Relaxed);
             access
@@ -4163,118 +3639,5 @@ mod tests {
         assert!(access.album_detail(older.max(newer) + 1).is_none());
 
         let _ = std::fs::remove_dir_all(&folder);
-    }
-
-    #[test]
-    fn a_playlist_import_is_refused_until_the_server_is_synced_and_while_it_syncs() {
-        let ws = Workspace::new();
-        let url = "http://127.0.0.1:9";
-        let server = crate::servers::RemoteServer {
-            uri: format!("me@{url}"),
-            name: url.to_string(),
-            config: crate::servers::RemoteConfig::Subsonic(subsonic::Config {
-                url: url.to_string(),
-                username: "me".into(),
-                password: "pw".into(),
-            }),
-        };
-        let state = RemoteSyncState::default();
-        let import = || {
-            import_playlists_unless_syncing(
-                &ws.repo,
-                &state,
-                &server,
-                crate::servers::PlaylistScope::All,
-            )
-        };
-
-        assert_eq!(import(), Err(crate::servers::RemoteError::NotSynced));
-
-        crate::remote_sync::reconcile(&ws.repo, std::slice::from_ref(&server));
-        state.active.lock().unwrap().insert(server.key());
-        assert_eq!(import(), Err(crate::servers::RemoteError::Syncing));
-        assert!(ws.repo.playlists().unwrap().is_empty());
-    }
-
-    #[test]
-    fn forgetting_fetched_lyrics_voids_the_fetches_already_running() {
-        let ws = Workspace::new();
-        let repo: Arc<dyn LibraryRepository> =
-            Arc::new(SqliteLibrary::open_at(ws.folder.join("lyrics.db")).unwrap());
-        let track = |path: &str| {
-            repo.upsert_track(
-                &NewTrack {
-                    path: path.into(),
-                    title: Some(path.into()),
-                    ..Default::default()
-                },
-                None,
-                &[],
-            )
-            .unwrap()
-        };
-        let (a, b) = (track("/m/a.flac"), track("/m/b.flac"));
-        let (event_tx, _event_rx) = flume::unbounded();
-        let access = LyricsAccess {
-            repo: repo.clone(),
-            event_tx,
-            fetch_gate: Arc::default(),
-        };
-        let fetched = |id: i64| {
-            repo.lyrics_variants(id)
-                .unwrap()
-                .into_iter()
-                .filter(|v| v.source == music_library::lyrics_source::WEB)
-                .count()
-        };
-
-        let before = access.fetch_epoch();
-        assert!(access.save_fetched(a, "la la", before));
-        assert!(access.mark_not_found(b, before));
-        access.void_fetches();
-        access.delete_fetched();
-        assert_eq!((fetched(a), fetched(b)), (0, 0));
-
-        assert!(!access.save_fetched(a, "la la", before));
-        assert!(!access.mark_not_found(b, before));
-        assert_eq!((fetched(a), fetched(b)), (0, 0));
-
-        assert!(access.save_fetched(a, "la la", access.fetch_epoch()));
-        assert_eq!(fetched(a), 1);
-        assert!(access.mark_not_found(a, access.fetch_epoch()));
-        assert!(
-            repo.lyrics_variants(a)
-                .unwrap()
-                .iter()
-                .any(|v| v.source == music_library::lyrics_source::WEB && v.text == "la la"),
-            "a search that found nothing never replaces one that found"
-        );
-    }
-
-    #[test]
-    fn active_claim_prevents_overlapping_claims_and_preserves_first_holder() {
-        let state = RemoteSyncState::default();
-        let key = "subsonic:me@http://nas".to_string();
-
-        let first = Claim::try_acquire(&state.active, key.clone());
-        assert!(first.is_some());
-        assert!(state.active.lock().unwrap().contains(&key));
-
-        // A second caller cannot acquire the same key and dropping its None
-        // result must leave the first caller's claim intact.
-        let second = Claim::try_acquire(&state.active, key.clone());
-        assert!(second.is_none());
-        drop(second);
-        assert!(state.active.lock().unwrap().contains(&key));
-
-        // Different server keys can be claimed concurrently.
-        let other_key = "jellyfin:me@http://jf".to_string();
-        let other = Claim::try_acquire(&state.active, other_key.clone());
-        assert!(other.is_some());
-
-        drop(first);
-        assert!(!state.active.lock().unwrap().contains(&key));
-        assert!(state.active.lock().unwrap().contains(&other_key));
-        assert!(Claim::try_acquire(&state.active, key).is_some());
     }
 }

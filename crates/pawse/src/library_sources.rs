@@ -432,8 +432,8 @@ impl LibrarySources {
             .to_vec();
         self.summaries = cx.global::<Services>().library.sources();
         self.syncing = cx.global::<Services>().library.remote_syncing();
-        self.servers = crate::remote_settings::configured_servers(
-            crate::remote_settings::Configured {
+        self.servers = crate::settings_store::configured_servers(
+            crate::settings_store::Configured {
                 subsonic: &self.subsonic,
                 jellyfin: &self.jellyfin,
                 dlna: &self.dlna,

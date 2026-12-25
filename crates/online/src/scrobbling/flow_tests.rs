@@ -11,10 +11,10 @@ use scrobble::{
 };
 
 use super::*;
+use crate::accounts::ScrobbleSettings;
 use crate::scrobble_store::LibraryScrobbleStore;
 use crate::server_scrobble::ServerTarget;
 use crate::servers::{RemoteError, ServerClient, ServerKind};
-use crate::settings_store::ScrobbleSettings;
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -472,9 +472,9 @@ fn a_like_goes_out_rewritten_and_imports_back_onto_the_same_track() {
     let tracks = library.repo.all_tracks().unwrap();
     let ids: Vec<i64> = tracks.iter().map(|t| t.id).collect();
     let artists = library.repo.track_artists_map(&ids).unwrap();
-    let index = crate::scrobble_import::build_index(&tracks, &artists, &rules(&rules_json));
+    let index = crate::loved::build_index(&tracks, &artists, &rules(&rules_json));
     let matched = index
-        .get(&crate::scrobble_import::key("Beatles, The", "Let It Be"))
+        .get(&crate::loved::key("Beatles, The", "Let It Be"))
         .expect("the service's loved track must find its way back");
     assert_eq!(matched, &vec![(library.item("song-1"), false)]);
 }
@@ -531,7 +531,7 @@ fn the_settings_preview_counts_exactly_what_delivery_changes() {
         "rules":[{"field":"artist","pattern":"Unknown Artist"}]}}"#,
     );
     let rewriter = rules(&rules_json);
-    let samples = crate::scrobble_rules_settings::library_samples(&*library.repo, true);
+    let samples = library_samples(&*library.repo, true);
     assert_eq!(samples.len(), 4);
 
     let preview = rewrite::preview(&rewriter, &samples, 10);

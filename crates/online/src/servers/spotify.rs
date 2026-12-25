@@ -33,11 +33,7 @@ pub fn account_dir(user_id: &str) -> PathBuf {
             }
         })
         .collect();
-    dirs::data_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("pawse")
-        .join("spotify")
-        .join(safe)
+    crate::paths::data().join("spotify").join(safe)
 }
 
 pub fn token_file(user_id: &str) -> PathBuf {

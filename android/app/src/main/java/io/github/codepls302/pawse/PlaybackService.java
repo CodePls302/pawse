@@ -159,8 +159,9 @@ public final class PlaybackService extends Service {
                         | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_STOP
                         | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS
                         | PlaybackState.ACTION_SEEK_TO)
-                .setState(playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
-                        state[1], playing ? 1 : 0)
+                .setState(!playing ? PlaybackState.STATE_PAUSED
+                        : player.isBuffering() ? PlaybackState.STATE_BUFFERING : PlaybackState.STATE_PLAYING,
+                        state[1], playing && !player.isBuffering() ? 1 : 0)
                 .build());
 
         Notification notification = notification(playing);

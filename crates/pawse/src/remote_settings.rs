@@ -14,15 +14,10 @@ use ui_components::settings::{SettingField, SettingGroup, SettingItem};
 
 use crate::library_sources::{ConnectState, LibrarySources, ServerStatus};
 use crate::localization::tr;
-use std::sync::Arc;
 
-use crate::servers::torrent::TorrentHost;
 use crate::servers::{RemoteConfig, RemoteServer, ServerKind};
 use crate::services::Services;
-use crate::settings_store::{
-    DlnaServer, JellyfinServer, SettingsStore, SpotifyAccount, SubsonicServer, TorrentSource,
-    YouTubeMusicAccount, notify_save_error,
-};
+use crate::settings_store::{Configured, SettingsStore, configured_servers, notify_save_error};
 use crate::theme_colors::Colors;
 
 const OFFLINE_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
@@ -60,11 +55,7 @@ impl ServerInputs {
         if url.is_empty() || username.is_empty() {
             return None;
         }
-        let url = if url.contains("://") {
-            url
-        } else {
-            format!("http://{url}")
-        };
+        let url = online::connect::server_url(&url);
         Some((url, username, password))
     }
 
@@ -77,104 +68,15 @@ impl ServerInputs {
 
 pub type Connect = fn(Entity<LibrarySources>, ServerInputs, &mut Window, &mut App);
 
-pub fn subsonic_remote(server: &SubsonicServer) -> RemoteServer {
-    RemoteServer {
-        uri: server.source_uri(),
-        name: server.normalized_url(),
-        config: RemoteConfig::Subsonic(server.config()),
+fn configured(store: &SettingsStore) -> Configured<'_> {
+    Configured {
+        subsonic: store.subsonic_servers(),
+        jellyfin: store.jellyfin_servers(),
+        dlna: store.dlna_servers(),
+        torrents: store.torrent_sources(),
+        spotify: store.spotify_accounts(),
+        youtube_music: store.youtube_music_accounts(),
     }
-}
-
-pub fn jellyfin_remote(server: &JellyfinServer) -> RemoteServer {
-    RemoteServer {
-        uri: server.source_uri(),
-        name: server.normalized_url(),
-        config: RemoteConfig::Jellyfin(server.config()),
-    }
-}
-
-pub fn dlna_remote(server: &DlnaServer) -> RemoteServer {
-    RemoteServer {
-        uri: server.source_uri(),
-        name: server.name.clone(),
-        config: RemoteConfig::Dlna(server.config()),
-    }
-}
-
-pub fn torrent_remote(source: &TorrentSource, host: &Arc<TorrentHost>) -> RemoteServer {
-    RemoteServer {
-        uri: source.source_uri(),
-        name: source.name.clone(),
-        config: RemoteConfig::Torrent(source.config(host)),
-    }
-}
-
-pub fn spotify_remote(account: &SpotifyAccount, youtube: &[YouTubeMusicAccount]) -> RemoteServer {
-    let youtube = youtube
-        .first()
-        .map(YouTubeMusicAccount::config)
-        .unwrap_or_default();
-    RemoteServer {
-        uri: account.source_uri(),
-        name: account.title(),
-        config: RemoteConfig::Spotify(account.config(youtube)),
-    }
-}
-
-pub fn youtube_music_remote(account: &YouTubeMusicAccount) -> RemoteServer {
-    RemoteServer {
-        uri: account.source_uri(),
-        name: account.title(),
-        config: RemoteConfig::YouTubeMusic(account.config()),
-    }
-}
-
-pub struct Configured<'a> {
-    pub subsonic: &'a [SubsonicServer],
-    pub jellyfin: &'a [JellyfinServer],
-    pub dlna: &'a [DlnaServer],
-    pub torrents: &'a [TorrentSource],
-    pub spotify: &'a [SpotifyAccount],
-    pub youtube_music: &'a [YouTubeMusicAccount],
-}
-
-impl<'a> Configured<'a> {
-    pub fn from_store(store: &'a SettingsStore) -> Self {
-        Self {
-            subsonic: store.subsonic_servers(),
-            jellyfin: store.jellyfin_servers(),
-            dlna: store.dlna_servers(),
-            torrents: store.torrent_sources(),
-            spotify: store.spotify_accounts(),
-            youtube_music: store.youtube_music_accounts(),
-        }
-    }
-}
-
-pub fn configured_servers(
-    configured: Configured<'_>,
-    host: &Arc<TorrentHost>,
-) -> Vec<RemoteServer> {
-    configured
-        .subsonic
-        .iter()
-        .map(subsonic_remote)
-        .chain(configured.jellyfin.iter().map(jellyfin_remote))
-        .chain(configured.dlna.iter().map(dlna_remote))
-        .chain(
-            configured
-                .torrents
-                .iter()
-                .map(|source| torrent_remote(source, host)),
-        )
-        .chain(
-            configured
-                .spotify
-                .iter()
-                .map(|account| spotify_remote(account, configured.youtube_music)),
-        )
-        .chain(configured.youtube_music.iter().map(youtube_music_remote))
-        .collect()
 }
 
 pub fn has_servers(store: &SettingsStore) -> bool {
@@ -202,10 +104,7 @@ pub fn playlist_import_servers(cx: &App) -> Vec<RemoteServer> {
 
 pub fn remote_servers(cx: &App) -> Vec<RemoteServer> {
     let store = cx.global::<SettingsStore>();
-    configured_servers(
-        Configured::from_store(store),
-        &cx.global::<Services>().torrents,
-    )
+    configured_servers(configured(store), &cx.global::<Services>().torrents)
 }
 
 pub fn reconcile_sources(cx: &mut App) -> bool {

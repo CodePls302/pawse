@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 const PREFIX: &str = "pawse:v1:";
 const NONCE_LEN: usize = 12;
-pub(crate) const KEY_LEN: usize = 32;
+pub const KEY_LEN: usize = 32;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
