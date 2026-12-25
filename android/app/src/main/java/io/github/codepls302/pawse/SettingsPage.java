@@ -233,6 +233,12 @@ final class SettingsPage extends Page {
         form.action(tr("tools.tools_timer"), null, () -> app.open(ToolsPage.timer(app)));
         form.toggle("volume_normalization", tr("normalization.setting"), tr("android.normalization_desc"));
         form.toggle("queue_deduplication", tr("queue_deduplication"), tr("queue_deduplication_desc"));
+        form.toggle(tr("phone.exact_title"), tr("phone.exact_desc"), settings.on("exact_usb"), on -> {
+            settings.set("exact_usb", on);
+            app.settingChanged("exact_usb");
+            app.player.rethinkOutput();
+        });
+        form.action(tr("bit_perfect.about_title"), null, app.menus::exact);
         form.section(tr("cast.streaming"));
         form.toggle(tr("cast.cast_enabled"), tr("phone.cast_devices_desc"), settings.on("cast_enabled"), on -> {
             if (!on && app.player.isCasting()) app.player.comeHome();

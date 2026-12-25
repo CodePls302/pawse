@@ -23,13 +23,22 @@ final class Form {
     final ScrollView view;
 
     Form(MainActivity app) {
+        this(app, app.ui.column(), new ScrollView(app));
+        column.setPadding(0, 0, 0, ui.px(28));
+        view.addView(column);
+    }
+
+    /** A part of another one, which goes into {@code column}. */
+    Form(MainActivity app, LinearLayout column) {
+        this(app, column, null);
+    }
+
+    private Form(MainActivity app, LinearLayout column, ScrollView view) {
         this.app = app;
+        this.column = column;
+        this.view = view;
         ui = app.ui;
         settings = app.player.settings;
-        column = ui.column();
-        column.setPadding(0, 0, 0, ui.px(28));
-        view = new ScrollView(app);
-        view.addView(column);
     }
 
     private <V extends View> V add(V view, float above, float below) {

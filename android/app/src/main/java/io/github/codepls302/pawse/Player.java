@@ -5,8 +5,11 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -42,7 +45,7 @@ import java.util.function.Supplier;
  */
 final class Player {
     private static final int FRAME = Output.FRAME;
-    private static final int CHUNK_FRAMES = 8192;
+    static final int CHUNK_FRAMES = 8192;
     private static final int RELEASE_AFTER_MS = 30_000;
     private static final int WAKE_MS = 10 * 60_000;
     /** A device that cannot play this many tracks in a row is not asked for another. */
@@ -162,6 +165,26 @@ final class Player {
             changed();
         });
         reader.execute(this::awaitOpen);
+        audio.registerAudioDeviceCallback(new AudioDeviceCallback() {
+            @Override
+            public void onAudioDevicesAdded(AudioDeviceInfo[] added) {
+                plugged(added);
+            }
+
+            @Override
+            public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) {
+                plugged(removed);
+            }
+
+            private void plugged(AudioDeviceInfo[] devices) {
+                for (AudioDeviceInfo device : devices) {
+                    if (!Exact.isUsb(device)) continue;
+                    rethinkOutput();
+                    tellWatchers();
+                    return;
+                }
+            }
+        }, main);
     }
 
     boolean isOpen() {
@@ -224,6 +247,7 @@ final class Player {
             if (output instanceof Output.Phone phone) phone.prefer(outputs.preferred());
             comeBack(playing);
         });
+        rethinkOutput();
         tellWatchers();
     }
 
@@ -652,8 +676,44 @@ final class Player {
     private void open(int rate) {
         if (output != null && output.rate() == rate) return;
         closeOutput();
-        output = casting ? new Output.Speaker(rate) : new Output.Phone(rate, onScreen, outputs.preferred());
+        output = casting ? new Output.Speaker(rate) : phone(rate);
         output.setVolume(volume);
+    }
+
+    private Output.Phone phone(int rate) {
+        Exact exact = null;
+        if (Build.VERSION.SDK_INT >= 34 && settings.on("exact_usb")) {
+            exact = Exact.open(audio, Exact.dac(audio, outputs), rate);
+        }
+        if (exact != null) {
+            try {
+                return new Output.Phone(rate, onScreen, null, exact);
+            } catch (UnsupportedOperationException refused) {
+                exact.close();
+            }
+        }
+        return new Output.Phone(rate, onScreen, outputs.preferred(), null);
+    }
+
+    /** Another output is right now: a DAC came or went, or shall be used in another way. */
+    void rethinkOutput() {
+        worker.post(() -> {
+            if (!(output instanceof Output.Phone phone)) return;
+            boolean exact = Build.VERSION.SDK_INT >= 34 && settings.on("exact_usb") && Exact.dac(audio, outputs) != null;
+            if (exact || phone.exact != null) {
+                long at = position();
+                closeOutput();
+                restart(at);
+            }
+        });
+    }
+
+    /** What {@code exact.state} answers: whether the music reaches a DAC unchanged. */
+    void exactState(Consumer<JSONObject> done) {
+        load(() -> {
+            Output.Phone phone = output instanceof Output.Phone now ? now : null;
+            return Json.object(Native.call("exact.state", Exact.state(this, audio, phone).toString()));
+        }, done);
     }
 
     private void closeOutput() {

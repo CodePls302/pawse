@@ -35,7 +35,7 @@ final class NowPlayingPage extends Page {
     private final ImageView cover;
     private final TextView title, artist, third, elapsed, length;
     private final SeekBar seek;
-    private final ImageView like, shuffle, repeat, play;
+    private final ImageView exact, like, shuffle, repeat, play;
     private final SpectrumView spectrum;
     private final Stack stack;
     private final LinearLayout layout, controls, names, times, transport;
@@ -73,7 +73,9 @@ final class NowPlayingPage extends Page {
         artist.setOnClickListener(v -> app.menus.openRelated(state[0], true));
         third = ui.text("", 12, Theme.MUTED, false);
         like = ui.icon(R.drawable.heart, "", Theme.MUTED, v -> toggleLike());
-        names = ui.row(ui.column(title, artist, third), like);
+        exact = ui.icon(R.drawable.exact, tr("bit_perfect.not_bit_perfect"), Theme.MUTED, v -> app.menus.exact());
+        exact.setLayoutParams(ui.size(ui.px(48), ui.px(48)));
+        names = ui.row(ui.column(title, artist, third), exact, like);
         names.getChildAt(0).setLayoutParams(ui.rest());
         like.setLayoutParams(ui.size(ui.px(48), ui.px(48)));
 
@@ -269,6 +271,7 @@ final class NowPlayingPage extends Page {
         boolean modes = !coverView && settings.on("show_repeat_shuffle");
         artist.setVisibility(!coverView || settings.on("cover_show_artist") ? View.VISIBLE : View.GONE);
         third.setVisibility(coverView || settings.text("now_playing_details").equals("hidden") ? View.GONE : View.VISIBLE);
+        exact.setVisibility(!coverView && settings.on("exact_usb") ? View.VISIBLE : View.GONE);
         like.setVisibility(!coverView && settings.on("liked_enabled") ? View.VISIBLE : View.GONE);
         seek.setVisibility(progress ? View.VISIBLE : View.GONE);
         times.setVisibility(progress && !coverView && settings.on("show_time_labels") ? View.VISIBLE : View.GONE);
@@ -362,6 +365,14 @@ final class NowPlayingPage extends Page {
         if (cast != null) Ui.colored(cast, player.isCasting() ? Theme.ACCENT : Theme.MUTED);
     }
 
+    private void showExact(JSONObject now) {
+        boolean perfect = now.optBoolean("perfect");
+        Ui.colored(exact, perfect ? Theme.ACCENT : Theme.MUTED);
+        exact.setAlpha(perfect ? 1f : 0.55f);
+        exact.setContentDescription(now.optString("title"));
+        exact.setTooltipText(now.optString("title"));
+    }
+
     private void showModes() {
         Ui.colored(shuffle, state[4] != 0 ? Theme.ACCENT : Theme.MUTED);
         shuffle.setAlpha(state[4] != 0 ? 1f : 0.55f);
@@ -443,6 +454,8 @@ final class NowPlayingPage extends Page {
         String line = player.isBuffering() ? tr("android.buffering") : player.format();
         // Which speaker it is matters more than the numbers of the file.
         if (player.isCasting() && !player.isBuffering()) line = player.deviceName();
+        // The volume says nothing when it changes.
+        if (exact.getVisibility() == View.VISIBLE) player.exactState(this::showExact);
         if (line != null && !line.contentEquals(third.getText())) third.setText(line);
         if (player.isPlaying() && !player.isBuffering() && app.visible()) view.postDelayed(tick, 1005 - state[1] % 1000);
     }

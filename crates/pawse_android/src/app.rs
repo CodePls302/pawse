@@ -15,6 +15,7 @@ use online::remote_media::{CacheStore, RemoteMedia};
 use serde_json::{Value, json};
 
 use crate::casting::Casting;
+use crate::chords::Chords;
 use crate::events;
 use crate::jobs::Jobs;
 use crate::library::Library;
@@ -34,6 +35,7 @@ pub struct App {
     pub network: Arc<Network>,
     pub casting: Arc<Casting>,
     pub similar: Similar,
+    pub chords: Chords,
     pub remote: WebRemote,
     /// Long jobs: filling the cache, moving an album, looking for covers.
     pub jobs: Jobs,
@@ -156,12 +158,14 @@ impl App {
             private,
             cache,
         );
+        let chords = Chords::new(jobs.clone(), private);
         let app = Self {
             library,
             player,
             network,
             casting,
             similar,
+            chords,
             remote,
             jobs,
             desk: Desk::default(),

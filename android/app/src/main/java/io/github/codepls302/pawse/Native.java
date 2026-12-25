@@ -83,6 +83,7 @@ final class Native {
     static native void hearing(boolean on);
 
     // The device that is played on instead of the phone.
+    static native int pack(ByteBuffer buffer, int offset, int bytes, int width, ByteBuffer out);
     static native int castWrite(ByteBuffer buffer, int offset, int bytes);
     static native long castHead();
     static native void castOrder(int order);

@@ -30,6 +30,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -91,6 +92,17 @@ final class Files {
         }));
     }
 
+    /** The same with the name the file has, without its ending. */
+    void pickNamed(String type, String stem, BiConsumer<String, String> use) {
+        start(open(type), data -> app.player.load(() -> {
+            String copy = copy(data.getData(), stem);
+            return copy == null ? null : new String[] {copy, name(data.getData()).replaceFirst("\\.[^.]*$", "")};
+        }, file -> {
+            if (file == null) app.say(tr("tag_cover_unreadable"));
+            else use.accept(file[0], file[1]);
+        }));
+    }
+
     /** A folder of the shared storage, as a path. */
     void pickFolder(Consumer<String> use) {
         start(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), data -> {
@@ -127,12 +139,33 @@ final class Files {
     }
 
     void writeText(String type, String name, String text) {
+        write(type, name, text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** What is in {@code file}, which is gone after that. */
+    void write(String name, File file) {
+        app.player.load(() -> {
+            try {
+                byte[] bytes = java.nio.file.Files.readAllBytes(file.toPath());
+                file.delete();
+                return bytes;
+            } catch (IOException e) {
+                return null;
+            }
+        }, bytes -> {
+            if (bytes == null) app.say(tr("android.not_saved"));
+            // By its real type Android calls a .mid file .rtx.
+            else write("application/octet-stream", name, bytes);
+        });
+    }
+
+    private void write(String type, String name, byte[] bytes) {
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType(type).putExtra(Intent.EXTRA_TITLE, name);
         start(intent, data -> app.player.load(() -> {
             try (OutputStream out = app.getContentResolver().openOutputStream(data.getData(), "wt")) {
                 if (out == null) return false;
-                out.write(text.getBytes(StandardCharsets.UTF_8));
+                out.write(bytes);
                 return true;
             } catch (IOException | SecurityException e) {
                 return false;

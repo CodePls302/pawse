@@ -27,6 +27,7 @@ spectrum = { path = "../spectrum", default-features = false }
 artist_info = { path = "../artist_info" }
 autoeq = { path = "../autoeq" }
 cast = { path = "../cast" }
+chord_notes = { path = "../chord_notes", default-features = false }
 cover_art_3d = { path = "../cover_art_3d", default-features = false }
 cover_search = { path = "../cover_search" }
 dlna = { path = "../dlna" }
@@ -56,6 +57,7 @@ serde_json = "1"
 # What listens to the music itself is too big for a 32-bit phone, see `similar_none.rs`.
 [target.'cfg(target_pointer_width = "64")'.dependencies]
 audio_embedding = { path = "../audio_embedding" }
+chord_notes = { path = "../chord_notes" }
 similar_tracks = { path = "../similar_tracks" }
 
 # Both HTTP clients check certificates against the phone's own as well, which takes a call into

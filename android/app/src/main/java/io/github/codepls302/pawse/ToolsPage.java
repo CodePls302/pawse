@@ -11,7 +11,7 @@ import org.json.JSONObject;
 
 import java.util.function.Consumer;
 
-/** The tools: equalizer, sleep timer, the AI prompt and covers. */
+/** The tools: equalizer, sleep timer, the AI prompt, covers and chords. */
 final class ToolsPage extends Page {
     private static final int[] MINUTES = {15, 30, 45, 60, 90, 120};
     private static final int[] FADES = {5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 600};
@@ -27,6 +27,7 @@ final class ToolsPage extends Page {
         tool(R.drawable.sparkles, tr("tools.tools_ai_prompt"), () -> app.open(prompt(app)));
         tool(R.drawable.image, tr("tools.tools_covers"), () -> app.open(new ListPage(app, Native.COVERLESS)));
         tool(R.drawable.search, tr("tools.covers_find"), () -> app.open(FindPage.covers(app)));
+        tool(R.drawable.chords, tr("phone.chords_title"), () -> app.open(new ChordsPage(app)));
     }
 
     private ToolsPage(MainActivity app, String title) {

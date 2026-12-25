@@ -112,6 +112,8 @@ pub struct Preferences {
     pub cast_enabled: bool,
     pub cast_device_volume: bool,
 
+    /// Hand the music to a USB DAC past the mixer, where Android can.
+    pub exact_usb: bool,
     pub remote_enabled: bool,
     pub remote_port: u16,
 
@@ -209,6 +211,7 @@ impl Default for Preferences {
             torrents_metered: false,
             cast_enabled: true,
             cast_device_volume: true,
+            exact_usb: false,
             remote_enabled: false,
             remote_port: pawse_remote::DEFAULT_PORT,
             similar_tracks_enabled: false,

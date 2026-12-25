@@ -319,6 +319,17 @@ pub struct Now {
     pub format: SourceFormat,
 }
 
+/// What is done to the sound on its way out.
+#[derive(Debug, Clone)]
+pub struct Signal {
+    pub format: SourceFormat,
+    /// What leaves here.
+    pub rate: u32,
+    pub equalized: bool,
+    pub normalized: bool,
+    pub crossfades: bool,
+}
+
 pub struct Player {
     tracks: Arc<dyn Tracks>,
     queue: Mutex<Queue>,
@@ -381,6 +392,19 @@ impl Player {
             wake,
             wanted_rate: AtomicU32::new(0),
         }
+    }
+
+    /// Of the track that is being decoded. `None` without one.
+    pub fn signal(&self) -> Option<Signal> {
+        let engine = lock(&self.engine);
+        let playing = engine.playing.as_ref()?;
+        Some(Signal {
+            format: playing.format,
+            rate: playing.rate,
+            equalized: engine.equalizer.is_active() || self.equalizer.is_on(),
+            normalized: self.normalize.is_on(),
+            crossfades: !lock(&self.crossfade).fade().is_zero() || engine.outgoing.is_some(),
+        })
     }
 
     /// From the next start on, everything comes at this rate; `None` for each track's own.

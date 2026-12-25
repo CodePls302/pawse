@@ -259,6 +259,7 @@ name = "app_core"
 version = "1.0.0"
 dependencies = [
  "anyhow",
+ "audio_sink",
  "chrono",
  "equalizer",
  "i18n",
@@ -6767,6 +6768,7 @@ dependencies = [
  "audio_sink",
  "autoeq",
  "cast",
+ "chord_notes",
  "chrono",
  "cover_art_3d",
  "cover_search",

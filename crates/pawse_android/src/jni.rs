@@ -630,6 +630,42 @@ pub extern "system" fn cast_write<'local>(
     })
 }
 
+/// Turn stereo `float` frames into integers of `width` bytes, from the start of `out` on. Returns
+/// the bytes written there.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn pack<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    buffer: JByteBuffer<'local>,
+    offset: jint,
+    bytes: jint,
+    width: jint,
+    out: JByteBuffer<'local>,
+) -> jint {
+    with(env, |env, _| {
+        let address = env.get_direct_buffer_address(&buffer)?.cast::<f32>();
+        let all = env.get_direct_buffer_capacity(&buffer)? / size_of::<f32>();
+        if !address.is_aligned() {
+            return Err(Error::ParseFailed("misaligned audio buffer".into()));
+        }
+        let target = env.get_direct_buffer_address(&out)?;
+        let room = env.get_direct_buffer_capacity(&out)?;
+        // SAFETY: as in `render`, for two buffers that `Output.java` made and that only the
+        // playback thread, which is in here, uses.
+        let (samples, target) = unsafe {
+            (
+                std::slice::from_raw_parts(address, all),
+                std::slice::from_raw_parts_mut(target, room),
+            )
+        };
+        let first = usize::try_from(offset).unwrap_or(0) / size_of::<f32>();
+        let last = first + usize::try_from(bytes).unwrap_or(0) / size_of::<f32>();
+        let samples = samples.get(first..last).unwrap_or_default();
+        let width = usize::try_from(width).unwrap_or(4);
+        Ok(crate::exact::pack(samples, width, target) as jint)
+    })
+}
+
 /// The playback head of the device that is played on: frames on a speaker, milliseconds on
 /// a renderer.
 #[jni_mangle("io.github.codepls302.pawse.Native")]
