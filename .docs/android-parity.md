@@ -15,7 +15,7 @@ testing went is in the pull request that set it.
 
 ![Pawse on Android online: servers, an album from one, playing it, its lyrics, scrobbling](screenshots/android-online.jpg)
 
-![Pawse on Android, the rest: where to play, a 3D cover, recommendations, chords and notes, the web remote, updates](screenshots/android-extras.jpg)
+![Pawse on Android, the rest: a 3D cover, where to play, recommendations, chords and notes, the web remote](screenshots/android-extras.jpg)
 
 ## Library
 
