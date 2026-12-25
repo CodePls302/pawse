@@ -55,11 +55,7 @@ impl ServerInputs {
         if url.is_empty() || username.is_empty() {
             return None;
         }
-        let url = if url.contains("://") {
-            url
-        } else {
-            format!("http://{url}")
-        };
+        let url = online::connect::server_url(&url);
         Some((url, username, password))
     }
 

@@ -21,10 +21,10 @@ use crate::localization::tr;
 use crate::remote_settings::{added, server_list, set_connecting};
 use crate::servers::{RemoteError, ServerKind};
 use crate::settings_store::{
-    SettingsStore, SpotifyAccount, YouTubeMusicAccount, notify_save_error, spotify_remote,
-    youtube_music_remote,
+    SettingsStore, YouTubeMusicAccount, notify_save_error, spotify_remote, youtube_music_remote,
 };
 use crate::theme_colors::Colors;
+use online::connect::{confirms_youtube_choice, valid_client_id};
 
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
@@ -85,13 +85,7 @@ fn spotify_error(error: spotify::Error) -> SharedString {
 
 fn prepare_playback(cookie: Option<String>) {
     net_runtime::handle().spawn_blocking(move || {
-        let jar = cookie
-            .as_deref()
-            .map(youtube_music::Jar::parse)
-            .unwrap_or_default();
-        if let Err(e) = youtube_music::streams().prepare_for(&jar) {
-            log::warn!("YouTube Music playback warmup failed: {e}");
-        }
+        online::connect::warm_up(cookie.as_deref());
     });
 }
 
@@ -104,10 +98,6 @@ pub fn prepare_on_start(cx: &App) {
             .map(|account| account.cookie.clone());
         prepare_playback(cookie);
     }
-}
-
-fn valid_client_id(text: &str) -> bool {
-    (16..=64).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 fn connect_spotify(
@@ -149,13 +139,12 @@ fn connect_spotify(
                     "Spotify sign-in was cancelled".into(),
                 ));
             }
-            let token_file = crate::servers::spotify::token_file(&account.user_id);
-            spotify::save_account(&account, &token_file).map(|()| account)
+            online::connect::spotify(client_id, &account)
         })
         .await;
         cx.update(|cx| {
-            let account = match result {
-                Ok(account) => account,
+            let stored = match result {
+                Ok(stored) => stored,
                 Err(_) if SPOTIFY_CANCEL.load(Ordering::Relaxed) => {
                     set_connecting(&sources, ServerKind::Spotify, ConnectState::default(), cx);
                     return;
@@ -166,11 +155,6 @@ fn connect_spotify(
                 }
             };
             set_connecting(&sources, ServerKind::Spotify, ConnectState::default(), cx);
-            let stored = SpotifyAccount {
-                client_id,
-                user_id: account.user_id.clone(),
-                display_name: account.display_name.clone(),
-            };
             if let Err(e) = cx
                 .global_mut::<SettingsStore>()
                 .add_spotify_account(stored.clone())
@@ -294,16 +278,7 @@ fn finish_youtube(
     cx.spawn(async move |cx| {
         let checked = net_runtime::unblock(move || {
             let jar = jar?;
-            if !jar.signed_in() {
-                return Err(youtube_music::Error::Auth);
-            }
-            let cookie = jar.header();
-            let accounts = youtube_music::Client::new(&youtube_music::Config {
-                cookie: cookie.clone(),
-                ..Default::default()
-            })
-            .accounts()?;
-            Ok((accounts, cookie))
+            online::connect::youtube_accounts(&jar)
         })
         .await;
         cx.update(|cx| {
@@ -337,19 +312,6 @@ fn finish_youtube(
         });
     })
     .detach();
-}
-
-fn confirms_youtube_choice(
-    picked: &youtube_music::Account,
-    verified: &youtube_music::Account,
-    choices: &[youtube_music::Account],
-) -> bool {
-    // The Music menu may omit both handle and email. A shared display name
-    // alone cannot tell us which of two Google accounts answered.
-    picked.matches_identity(verified)
-        && !choices
-            .iter()
-            .any(|other| !picked.matches_identity(other) && other.matches_identity(verified))
 }
 
 fn select_youtube_account(
@@ -689,39 +651,4 @@ pub fn youtube_music_group(
             }))
             .description(strings.youtube_desc.clone()),
         )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn youtube_selection_rejects_another_account_and_ambiguous_names() {
-        let unnamed = youtube_music::Account {
-            name: "Alex".into(),
-            ..Default::default()
-        };
-        let primary = youtube_music::Account {
-            handle: Some("@first".into()),
-            ..unnamed.clone()
-        };
-        let second = youtube_music::Account {
-            auth_user: 1,
-            handle: Some("@second".into()),
-            ..unnamed.clone()
-        };
-        let choices = [primary.clone(), second.clone()];
-        assert!(confirms_youtube_choice(&second, &second, &choices));
-        assert!(!confirms_youtube_choice(&second, &primary, &choices));
-        assert!(!confirms_youtube_choice(&second, &unnamed, &choices));
-    }
-
-    #[test]
-    fn client_ids_are_plain_alphanumeric_tokens() {
-        assert!(valid_client_id("0123456789abcdef0123456789abcdef"));
-        assert!(!valid_client_id(""));
-        assert!(!valid_client_id("short"));
-        assert!(!valid_client_id("0123456789abcdef 0123456789abcdef"));
-        assert!(!valid_client_id("https://open.spotify.com/x"));
-    }
 }

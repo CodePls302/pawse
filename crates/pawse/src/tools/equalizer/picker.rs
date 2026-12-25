@@ -1,6 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::io;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,6 +25,7 @@ use ui_resources::i18n::equalizer_strings;
 use crate::localization::tr;
 use crate::theme_colors::Colors;
 use app_core::fuzzy::fuzzy_sorted;
+use online::headphones::{cache_file, load_profile, rank};
 
 use super::{EqualizerView, graph};
 
@@ -41,8 +40,6 @@ const PREVIEW_INSET: f32 = 8.;
 const PREVIEW_LABELS: f32 = 20.;
 const PREVIEW_TICKS: [(f64, &str); 3] = [(100., "100"), (1_000., "1k"), (10_000., "10k")];
 const PREVIEW_DELAY: Duration = Duration::from_millis(150);
-const SOURCE_ORDER: [&str; 2] = ["oratory1990", "crinacle"];
-const CACHE_FOLDER: &str = "autoeq";
 
 struct Measurement {
     entry: Entry,
@@ -693,45 +690,6 @@ impl Render for HeadphonePicker {
     }
 }
 
-fn cache_file(entry: &Entry) -> Option<PathBuf> {
-    Some(
-        dirs::cache_dir()?
-            .join("pawse")
-            .join(CACHE_FOLDER)
-            .join(entry.cache_name()?),
-    )
-}
-
-fn load_profile(
-    client: &Client,
-    entry: &Entry,
-    cached: Option<&Path>,
-) -> Result<Vec<Band>, String> {
-    let hit = cached
-        .and_then(|file| std::fs::read_to_string(file).ok())
-        .and_then(|text| equalizer::parse(&text).ok());
-    if let Some(bands) = hit {
-        return Ok(bands);
-    }
-    let text = client.parametric_eq(entry).map_err(|e| e.to_string())?;
-    let bands = equalizer::parse(&text).map_err(|e| e.to_string())?;
-    if let Some(file) = cached
-        && let Err(e) = store(file, &text)
-    {
-        log::warn!("equalizer: AutoEq cache {}: {e}", file.display());
-    }
-    Ok(bands)
-}
-
-fn store(file: &Path, text: &str) -> io::Result<()> {
-    if let Some(folder) = file.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    let tmp = file.with_extension("tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, file)
-}
-
 fn find(models: &[Model], source: &str) -> Option<Pick> {
     models.iter().enumerate().find_map(|(model, entry)| {
         let measurement = entry
@@ -740,13 +698,6 @@ fn find(models: &[Model], source: &str) -> Option<Pick> {
             .position(|measurement| measurement.source.as_ref() == source)?;
         Some(Pick { model, measurement })
     })
-}
-
-fn rank(source: &str) -> usize {
-    SOURCE_ORDER
-        .iter()
-        .position(|preferred| *preferred == source)
-        .unwrap_or(SOURCE_ORDER.len())
 }
 
 fn group(entries: Vec<Entry>) -> Arc<[Model]> {
@@ -820,19 +771,6 @@ mod tests {
             })
         );
         assert_eq!(find(&models, "HD 600"), None);
-    }
-
-    #[test]
-    fn a_cached_profile_is_read_without_the_network() {
-        let folder =
-            std::env::temp_dir().join(format!("pawse-autoeq-cache-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        let entry = autoeq::parse_index("- [HD 600](./a/b/HD%20600) by a").remove(0);
-        let file = folder.join(entry.cache_name().unwrap());
-        store(&file, "Filter 1: ON PK Fc 1000 Hz Gain 3.0 dB Q 1.00\n").unwrap();
-        let bands = load_profile(&Client::new(), &entry, Some(&file)).unwrap();
-        assert_eq!(bands.len(), 1);
-        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

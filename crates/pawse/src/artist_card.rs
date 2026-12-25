@@ -2,13 +2,13 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use artist_info::{ArtistFacts, Error, Kind, Lookup, Membership, Query};
+use artist_info::{ArtistFacts, Kind, Lookup, Membership};
 use gpui::{
     App, AppContext, Context, Div, Entity, FontWeight, Hsla, ParentElement, RenderImage,
     SharedString, Styled, Subscription, div, px,
 };
 use gpui_component::{h_flex, v_flex};
-use music_library::ArtistInfoRow;
+use online::artists::{self, Indexed};
 use ui_components::cover_thumb::artist_tile;
 use ui_resources::i18n::{ArtistCardStrings, active, artist_card_strings_for};
 
@@ -48,18 +48,6 @@ fn slot_photo(slot: &Slot) -> Option<Arc<RenderImage>> {
         } => card.photo.clone(),
         _ => None,
     }
-}
-
-enum Step {
-    Lookup(i64, String),
-    Photo(i64, String, ArtistInfoRow),
-}
-
-enum Indexed {
-    Saved(String),
-    Skipped,
-    Offline,
-    Scanning,
 }
 
 pub struct ArtistCards {
@@ -301,7 +289,7 @@ impl ArtistCards {
         cx.spawn(async move |this, cx| {
             let steps = {
                 let library = library.clone();
-                cx.background_spawn(async move { pending_steps(&library) })
+                cx.background_spawn(async move { artists::pending(&*library.repo()) })
                     .await
             };
             if !steps.is_empty() {
@@ -313,7 +301,10 @@ impl ArtistCards {
                 }
                 let library = library.clone();
                 let lookup = lookup.clone();
-                let indexed = net_runtime::unblock(move || run_step(&lookup, &library, step)).await;
+                let indexed = net_runtime::unblock(move || {
+                    artists::run(&lookup, &*library.repo(), &|| library.is_scanning(), step)
+                })
+                .await;
                 match indexed {
                     Indexed::Saved(name) => {
                         if this.update(cx, |this, cx| this.refresh(name, cx)).is_err() {
@@ -338,113 +329,6 @@ impl ArtistCards {
 
 fn strings() -> &'static ArtistCardStrings {
     artist_card_strings_for(active())
-}
-
-fn pending_steps(library: &LibraryService) -> Vec<Step> {
-    let lookups = library
-        .artists_without_info()
-        .into_iter()
-        .map(|(artist_id, name)| Step::Lookup(artist_id, name));
-    let photos = library
-        .artists_pending_photo()
-        .into_iter()
-        .map(|(artist_id, name, row)| Step::Photo(artist_id, name, row));
-    lookups.chain(photos).collect()
-}
-
-fn run_step(lookup: &Lookup, library: &LibraryService, step: Step) -> Indexed {
-    match step {
-        Step::Lookup(artist_id, name) => index_one(lookup, library, artist_id, name),
-        Step::Photo(artist_id, name, row) => retry_photo(lookup, library, artist_id, name, row),
-    }
-}
-
-fn index_one(lookup: &Lookup, library: &LibraryService, artist_id: i64, name: String) -> Indexed {
-    let titles = library.artist_titles(artist_id);
-    if library.is_scanning() {
-        return Indexed::Scanning;
-    }
-    if titles.albums.is_empty() && titles.tracks.is_empty() {
-        return Indexed::Skipped;
-    }
-    let query = Query {
-        name: &name,
-        albums: &titles.albums,
-        tracks: &titles.tracks,
-    };
-    let row = match lookup.find(&query) {
-        Ok(Some(found)) => ArtistInfoRow {
-            facts: serde_json::to_string(&found.facts).ok(),
-            photo: found.photo,
-            photo_pending: found.photo_pending,
-            fetched_at: titles.read_at,
-        },
-        Ok(None) => ArtistInfoRow {
-            fetched_at: titles.read_at,
-            ..ArtistInfoRow::default()
-        },
-        Err(Error::Transport(e)) => {
-            log::warn!("artist info: offline, stopping at {name}: {e}");
-            return Indexed::Offline;
-        }
-        Err(e) => {
-            log::warn!("artist info: lookup failed for {name}: {e}");
-            return Indexed::Skipped;
-        }
-    };
-    library.save_artist_info(&name, &row);
-    Indexed::Saved(name)
-}
-
-fn retry_photo(
-    lookup: &Lookup,
-    library: &LibraryService,
-    artist_id: i64,
-    name: String,
-    mut row: ArtistInfoRow,
-) -> Indexed {
-    let facts = row
-        .facts
-        .as_deref()
-        .and_then(|json| serde_json::from_str::<ArtistFacts>(json).ok());
-    if let Some(mut facts) = facts {
-        let titles = library.artist_titles(artist_id);
-        if library.is_scanning() {
-            return Indexed::Scanning;
-        }
-        if titles.albums.is_empty() && titles.tracks.is_empty() {
-            return Indexed::Skipped;
-        }
-        let query = Query {
-            name: &name,
-            albums: &titles.albums,
-            tracks: &titles.tracks,
-        };
-        match lookup.photo(&query, &mut facts) {
-            Ok(photo) => {
-                row.photo = photo;
-                row.facts = serde_json::to_string(&facts).ok();
-            }
-            Err(Error::Status(code)) if is_permanent(code) => {
-                log::info!("artist info: giving up on the photo of {name}: HTTP {code}");
-            }
-            Err(Error::Transport(e)) => {
-                log::warn!("artist info: offline, photo retry stopped at {name}: {e}");
-                return Indexed::Offline;
-            }
-            Err(e) => {
-                log::warn!("artist info: photo retry failed for {name}: {e}");
-                return Indexed::Skipped;
-            }
-        }
-    }
-    row.photo_pending = false;
-    library.save_artist_info(&name, &row);
-    Indexed::Saved(name)
-}
-
-fn is_permanent(status: u16) -> bool {
-    (400..500).contains(&status) && status != 429
 }
 
 fn read_card(
@@ -691,14 +575,6 @@ mod tests {
         let mut band = facts(Kind::Group, None, None, false);
         band.genres = vec!["a".into(), "b".into(), "c".into(), "d".into()];
         assert_eq!(genres_line(&band).as_deref(), Some("a, b, c"));
-    }
-
-    #[test]
-    fn client_errors_except_throttling_are_permanent() {
-        assert!(is_permanent(404));
-        assert!(is_permanent(410));
-        assert!(!is_permanent(429));
-        assert!(!is_permanent(503));
     }
 
     #[test]

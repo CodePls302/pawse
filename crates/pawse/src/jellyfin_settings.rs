@@ -4,32 +4,8 @@ use ui_components::settings::SettingGroup;
 use crate::library_sources::{ConnectState, LibrarySources, describe_error};
 use crate::localization::tr;
 use crate::remote_settings::{ServerInputs, added, server_group, set_connecting};
-use crate::servers::{RemoteConfig, RemoteError, ServerKind};
-use crate::settings_store::{JellyfinServer, SettingsStore, jellyfin_remote, notify_save_error};
-
-fn new_device_id(url: &str, username: &str) -> String {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_nanos());
-    let seed = format!("{url}\n{username}\n{nanos}\n{}", std::process::id());
-    format!(
-        "pawse-{}",
-        &music_library::sha256_hex(seed.as_bytes())[..32]
-    )
-}
-
-fn login(url: &str, username: &str, password: &str) -> Result<JellyfinServer, RemoteError> {
-    let device_id = new_device_id(url, username);
-    let config = crate::servers::authenticate_jellyfin(url, username, password, &device_id)?;
-    RemoteConfig::Jellyfin(config.clone()).client().ping()?;
-    Ok(JellyfinServer {
-        url: config.url,
-        username: username.to_string(),
-        user_id: config.user_id,
-        token: config.token,
-        device_id: config.device_id,
-    })
-}
+use crate::servers::ServerKind;
+use crate::settings_store::{SettingsStore, jellyfin_remote, notify_save_error};
 
 fn connect(
     sources: Entity<LibrarySources>,
@@ -60,7 +36,9 @@ fn connect(
     );
     let handle = window.window_handle();
     cx.spawn(async move |cx| {
-        let result = net_runtime::unblock(move || login(&url, &username, &password)).await;
+        let result =
+            net_runtime::unblock(move || online::connect::jellyfin(&url, &username, &password))
+                .await;
         cx.update(|cx| {
             let server = match result {
                 Ok(server) => server,

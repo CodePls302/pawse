@@ -15,8 +15,8 @@ artist_info = { path = "../artist_info" }
 audio_common = { path = "../audio_common" }
 audio_decoder = { path = "../audio_decoder" }
 autoeq = { path = "../autoeq" }
-cover_search = { path = "../cover_search" }
 dlna = { path = "../dlna" }
+equalizer = { path = "../equalizer" }
 jellyfin = { path = "../jellyfin" }
 lyrics = { path = "../lyrics" }
 media_stream = { path = "../media_stream" }
@@ -28,12 +28,10 @@ secret_store = { path = "../secret_store" }
 server_http = { path = "../server_http" }
 spotify = { path = "../spotify" }
 subsonic = { path = "../subsonic" }
-tag_writer = { path = "../tag_writer" }
 torrent = { path = "../torrent" }
 youtube_music = { path = "../youtube_music", default-features = false }
 anyhow = { workspace = true }
 log = { workspace = true }
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
 dirs = "6"
 flume = "0.12.0"
 serde = { version = "1", features = ["derive"] }

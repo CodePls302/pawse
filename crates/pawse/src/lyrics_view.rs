@@ -394,7 +394,11 @@ impl LyricsView {
     }
 
     fn forget_fetched(&mut self, cx: &mut Context<Self>) {
-        self.access.forget_fetched(cx.background_executor());
+        self.access.void_fetches();
+        let access = self.access.clone();
+        cx.background_executor()
+            .spawn(async move { access.delete_fetched() })
+            .detach();
         self.fetching = false;
         self._fetch_task = None;
         let variants = std::mem::take(&mut self.variants);

@@ -241,6 +241,9 @@ pub trait LibraryRepository: Send + Sync {
     fn remote_file_sizes(&self, source_id: i64, keys: &[String]) -> Result<HashMap<String, i64>>;
     fn playback_locators(&self, item_id: i64) -> Result<Vec<(String, i64)>>;
     fn invalidate_scan_fingerprint(&self) -> Result<()>;
+    /// Bring the catalogue in line with the server listings stored since the last scan, without
+    /// reading a local file. The caller settles the derived rows, as after a scan.
+    fn project_remote(&self) -> Result<()>;
     fn refresh_item_snapshots(&self) -> Result<()>;
 
     /// Open a batched scan-write session on a dedicated connection.
