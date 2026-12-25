@@ -13,7 +13,7 @@ use std::time::Duration;
 use i18n::{playlist_features_strings, playlist_import_strings, strings};
 use music_library::{LibraryRepository, PlaylistSummary, StoredLyrics, lyrics_source};
 use online::accounts::configured_servers;
-use online::lyrics_fetch::LyricsAccess;
+use online::lyrics_fetch::{FetchGate, LyricsAccess};
 use online::remote_media::RemoteMedia;
 use online::remote_sync::{self, PlaylistRefreshOutcome};
 use online::scrobbling::{self, Listener, captured_meta, love_meta, unix_now};
@@ -114,6 +114,8 @@ pub struct Network {
     /// Answers of imports the listener asked for, by server.
     pub notes: Mutex<HashMap<String, String>>,
     pub lyrics: LyricsAccess,
+    /// Which tracks lyrics are being looked for, for whoever else does.
+    pub lyrics_gate: Arc<FetchGate>,
     server_lyrics: Mutex<VecDeque<ServerLyrics>>,
     asking: Mutex<HashSet<i64>>,
     listener: OnceLock<Mutex<Listener>>,
@@ -164,7 +166,9 @@ impl Network {
                     }
                 },
             );
-            let lyrics = LyricsAccess::new(library.shared_repo(), Arc::default(), |_| {
+            let lyrics_gate: Arc<FetchGate> = Arc::default();
+            let gate = Arc::clone(&lyrics_gate);
+            let lyrics = LyricsAccess::new(library.shared_repo(), gate, |_| {
                 events::changed("lyrics");
             });
             Self {
@@ -179,6 +183,7 @@ impl Network {
                 conditions: Mutex::default(),
                 notes: Mutex::default(),
                 lyrics,
+                lyrics_gate,
                 server_lyrics: Mutex::default(),
                 asking: Mutex::default(),
                 listener: OnceLock::new(),

@@ -112,6 +112,9 @@ pub struct Preferences {
     pub cast_enabled: bool,
     pub cast_device_volume: bool,
 
+    pub remote_enabled: bool,
+    pub remote_port: u16,
+
     pub similar_tracks_enabled: bool,
     /// `familiar`, `any` or `new`.
     pub similar_familiarity: String,
@@ -206,6 +209,8 @@ impl Default for Preferences {
             torrents_metered: false,
             cast_enabled: true,
             cast_device_volume: true,
+            remote_enabled: false,
+            remote_port: pawse_remote::DEFAULT_PORT,
             similar_tracks_enabled: false,
             similar_familiarity: "any".to_string(),
             similar_autoplay: true,

@@ -41,6 +41,8 @@ final class SettingsPage extends Page {
         open(R.drawable.swap, "import.servers_title", ServersPage::new);
         open(R.drawable.share, "server_scrobbling_link", ScrobblePage::new);
         group(R.drawable.queue, "settings_top_bar", SettingsPage::sections);
+        remote = open(R.drawable.remote, "remote_control", SettingsPage::remote);
+        showRemote();
         group(R.drawable.info, "menu_help", SettingsPage::about);
     }
 
@@ -56,18 +58,22 @@ final class SettingsPage extends Page {
         open(icon, name, page);
     }
 
-    private void open(int icon, String name, Function<MainActivity, ? extends Page> page) {
+    /** Returns an empty line below the name. */
+    private TextView open(int icon, String name, Function<MainActivity, ? extends Page> page) {
         ImageView image = Ui.colored(new ImageView(app), Theme.MUTED);
         image.setImageResource(icon);
         LinearLayout row = ui.row();
         LinearLayout.LayoutParams square = ui.size(ui.px(22), ui.px(22));
         square.rightMargin = ui.px(18);
         row.addView(image, square);
-        row.addView(ui.text(tr(name), 16, Theme.TEXT, false), ui.rest());
+        TextView below = ui.text("", 13, Theme.MUTED, false);
+        below.setVisibility(android.view.View.GONE);
+        row.addView(ui.column(ui.text(tr(name), 16, Theme.TEXT, false), below), ui.rest());
         row.setPadding(ui.px(20), 0, ui.px(20), 0);
         row.setMinimumHeight(ui.px(58));
         Ui.pressable(row, v -> app.open(page.apply(app)));
         form.column.addView(row);
+        return below;
     }
 
     // Look.
@@ -312,6 +318,51 @@ final class SettingsPage extends Page {
         page.form.toggle("playlists_enabled", tr("tab_playlists"), tr("playlists_desc"));
         page.form.toggle("tools_enabled", tr("tools.tools"), tr("tools.tools_desc"));
         return page;
+    }
+
+    // The web remote.
+
+    private TextView remote;
+
+    private static SettingsPage remote(MainActivity app) {
+        SettingsPage page = new SettingsPage(app, "remote_control");
+        WebRemote remote = app.player.webRemote;
+        page.form.toggle(tr("remote_control"), tr("remote_control_desc"), remote.isOn(), on -> {
+            page.settings.set("remote_enabled", on);
+            remote.update();
+        });
+        page.remote = page.form.note("");
+        page.remote.setTextIsSelectable(true);
+        TextView[] port = new TextView[1];
+        port[0] = page.form.action(tr("remote_port"), page.settings.text("remote_port"), () -> Sheet.askText(app,
+                tr("remote_port"), tr("remote_port_desc"), page.settings.text("remote_port"), tr("tag_save"), entered -> {
+                    // Below that, Android gives no app a port.
+                    if (!entered.matches("[0-9]{4,5}") || Integer.parseInt(entered) < 1024
+                            || Integer.parseInt(entered) > 65535) return;
+                    page.settings.set("remote_port", Integer.parseInt(entered));
+                    port[0].setText(entered);
+                    remote.update();
+                }));
+        page.form.note(tr("phone.remote_open"));
+        page.showRemote();
+        return page;
+    }
+
+    /** Whether it can be reached, and where. */
+    private void showRemote() {
+        if (remote == null) return;
+        WebRemote server = app.player.webRemote;
+        String text = String.join("\n", server.addresses());
+        if (!server.isOn()) text = "";
+        else if (!server.problem().isEmpty()) text = server.problem();
+        else if (text.isEmpty()) text = tr("phone.remote_no_network");
+        remote.setText(text);
+        remote.setVisibility(text.isEmpty() ? android.view.View.GONE : android.view.View.VISIBLE);
+    }
+
+    @Override
+    void changed(String what) {
+        if (what.equals("remote")) showRemote();
     }
 
     // About.

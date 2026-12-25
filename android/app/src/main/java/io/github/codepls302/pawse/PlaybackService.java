@@ -50,6 +50,7 @@ public final class PlaybackService extends Service {
     private Row shown;
     private Bitmap cover;
     private Boolean wasPlaying;
+    private Boolean wasNeeded;
 
     static void start(Context context) {
         context.startForegroundService(new Intent(context, PlaybackService.class));
@@ -100,6 +101,12 @@ public final class PlaybackService extends Service {
                 this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE));
         session.setActive(true);
         player.watch(watcher);
+        player.webRemote.setService(true);
+    }
+
+    /** Playing, or there for the web remote, which could want it to. */
+    private boolean isNeeded() {
+        return player.isPlaying() || player.webRemote.isServing();
     }
 
     @Override
@@ -116,7 +123,7 @@ public final class PlaybackService extends Service {
                 }
             }
         }
-        wasPlaying = null;
+        wasPlaying = wasNeeded = null;
         update();
         return START_NOT_STICKY;
     }
@@ -129,13 +136,14 @@ public final class PlaybackService extends Service {
     /** Swiped out of recents: go on playing, but do not linger if there is nothing to hear. */
     @Override
     public void onTaskRemoved(Intent root) {
-        if (!player.isPlaying()) stopSelf();
+        if (!isNeeded()) stopSelf();
     }
 
     @Override
     public void onDestroy() {
         main.removeCallbacks(quit);
         player.unwatch(watcher);
+        player.webRemote.setService(false);
         player.letGo();
         session.release();
     }
@@ -184,10 +192,12 @@ public final class PlaybackService extends Service {
         }
         // Stay for a while after a pause so that the headset can resume, then leave. A paused
         // service does no work; this is about not occupying the notification shade for good.
-        if (wasPlaying == null || wasPlaying != playing) {
+        boolean needed = isNeeded();
+        if (wasNeeded == null || wasNeeded != needed) {
             main.removeCallbacks(quit);
-            if (!playing) main.postDelayed(quit, KEEP_AFTER_PAUSE_MS);
+            if (!needed) main.postDelayed(quit, KEEP_AFTER_PAUSE_MS);
         }
+        wasNeeded = needed;
         wasPlaying = playing;
     }
 
@@ -237,6 +247,7 @@ public final class PlaybackService extends Service {
                 .setContentTitle(shown == null ? "Pawse" : shown.title)
                 .setContentText(shown == null ? null : shown.detail)
                 .setLargeIcon(cover)
+                .setSubText(player.webRemote.isServing() ? tr("remote_control") : null)
                 .setContentIntent(session.getController().getSessionActivity())
                 .setDeleteIntent(intent(QUIT))
                 .setVisibility(Notification.VISIBILITY_PUBLIC)

@@ -30,6 +30,13 @@ pub fn cast() {
     send(&json!({ "event": "cast" }));
 }
 
+/// A browser wants the player to do something, see `WebRemote::hear`.
+pub fn remote(order: &Value) {
+    let mut event = order.clone();
+    event["event"] = json!("remote");
+    send(&event);
+}
+
 /// Tracks, likes or playlists are different now.
 pub fn library() {
     send(&json!({ "event": "library" }));

@@ -27,3 +27,4 @@ mod stream;
 mod timeline;
 mod timer;
 mod visual;
+mod web_remote;

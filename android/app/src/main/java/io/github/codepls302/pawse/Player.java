@@ -73,6 +73,7 @@ final class Player {
     final Settings settings;
     final Online online;
     final Outputs outputs;
+    final WebRemote webRemote;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Handler worker;
     private final AudioManager audio;
@@ -138,6 +139,7 @@ final class Player {
         this.context = context;
         settings = new Settings(context, reader);
         online = new Online(context, this);
+        webRemote = new WebRemote(context, this);
         slow.allowCoreThreadTimeOut(true);
         audio = context.getSystemService(AudioManager.class);
         outputs = new Outputs(audio, settings.kept);
@@ -199,7 +201,8 @@ final class Player {
     void deviceChanged() {
         load(() -> Json.object(Native.call("cast.state", "{}")), now -> {
             device = now;
-            for (Runnable watcher : new ArrayList<>(watchers)) watcher.run();
+            publish();
+            tellWatchers();
         });
     }
 
@@ -221,7 +224,7 @@ final class Player {
             if (output instanceof Output.Phone phone) phone.prefer(outputs.preferred());
             comeBack(playing);
         });
-        for (Runnable watcher : new ArrayList<>(watchers)) watcher.run();
+        tellWatchers();
     }
 
     /** The audible track, its length in milliseconds in {@code trail}; null without one. */
@@ -265,8 +268,45 @@ final class Player {
             current = Row.parse(Native.track(state[0]));
         }
         currentSlot = state[7];
-        main.post(() -> {
-            for (Runnable watcher : new ArrayList<>(watchers)) watcher.run();
+        tellBrowsers(null);
+        main.post(this::tellWatchers);
+    }
+
+    /** Main thread. */
+    void tellWatchers() {
+        for (Runnable watcher : new ArrayList<>(watchers)) watcher.run();
+    }
+
+    /** For the web remote, whose page counts the seconds itself. */
+    void publish() {
+        news(null);
+    }
+
+    /** {@code what} is {@code library} or {@code lyrics}, should those have changed. */
+    void news(String what) {
+        if (webRemote.isServing()) worker.post(() -> tellBrowsers(what));
+    }
+
+    private void tellBrowsers(String what) {
+        if (!webRemote.isServing()) return;
+        Row track = current;
+        JSONObject now = Json.of("playing", playing, "buffering", playing && buffering, "position", position(),
+                "duration", track == null ? 0 : Long.parseLong(track.trail),
+                "volume", webRemote.volume(), "volume_locked", webRemote.isVolumeLocked());
+        if (what != null) Json.put(now, what, true);
+        Native.call("remote.publish", now.toString());
+    }
+
+    /** Do to the queue what somebody at the web remote asked for. */
+    void grantWish() {
+        boolean[] play = new boolean[1];
+        editQueue(() -> {
+            JSONObject wish = Json.object(Native.call("remote.wish", "{}"));
+            play[0] = wish.optBoolean("play");
+            return wish.optBoolean("restart");
+        });
+        worker.post(() -> {
+            if (play[0]) main.post(this::play);
         });
     }
 
@@ -446,6 +486,7 @@ final class Player {
             current = null;
             return false;
         });
+        news("library");
     }
 
     /** Close a list, behind any command that still uses it. */
@@ -455,6 +496,7 @@ final class Player {
 
     void setOnScreen(boolean visible) {
         onScreen = visible;
+        webRemote.setOnScreen(visible);
         worker.post(() -> {
             online.watch(onScreen || playing);
             if (output != null) output.setOnScreen(visible);

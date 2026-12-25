@@ -26,6 +26,7 @@ use crate::queue::Queue;
 use crate::similar::Similar;
 use crate::timer::SleepTimer;
 use crate::visual::{Visual, shown_style};
+use crate::web_remote::WebRemote;
 
 pub struct App {
     pub library: Arc<Library>,
@@ -33,6 +34,7 @@ pub struct App {
     pub network: Arc<Network>,
     pub casting: Arc<Casting>,
     pub similar: Similar,
+    pub remote: WebRemote,
     /// Long jobs: filling the cache, moving an album, looking for covers.
     pub jobs: Jobs,
     pub desk: Desk,
@@ -138,6 +140,12 @@ impl App {
             Arc::clone(&player),
             Arc::clone(&settings),
         );
+        let remote = WebRemote::new(
+            Arc::clone(&library),
+            Arc::clone(&player),
+            Arc::clone(&network),
+            Arc::clone(&settings),
+        );
         let jobs = Jobs::default();
         let similar = Similar::new(
             Arc::clone(&library),
@@ -154,6 +162,7 @@ impl App {
             network,
             casting,
             similar,
+            remote,
             jobs,
             desk: Desk::default(),
             settings,
@@ -195,7 +204,11 @@ impl App {
             }
             "cast_device_volume" => self.casting.apply_volume_mode(),
             "cast_enabled" if !self.settings.with(|s| s.cast_enabled) => self.casting.close(),
-            "lyrics_from_internet" => self.network.apply_lyrics(),
+            "lyrics_from_internet" => {
+                self.network.apply_lyrics();
+                self.remote.apply();
+            }
+            "lyrics_prefer_web" | "artists_grouping" => self.remote.apply(),
             _ => {}
         }
     }

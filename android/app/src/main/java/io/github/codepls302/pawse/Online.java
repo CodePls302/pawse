@@ -122,6 +122,7 @@ final class Online {
             });
             case "files" -> index(new File(Json.text(event, "folder")));
             case "cast" -> player.castHappened();
+            case "remote" -> player.webRemote.happened(event);
             case "say" -> say(text);
             default -> changed(what);
         }
@@ -134,6 +135,7 @@ final class Online {
     void changed(String what) {
         main.post(() -> {
             if (what.equals("cast") || what.equals("volume")) player.deviceChanged();
+            if (what.startsWith("lyrics")) player.news("lyrics");
             MainActivity.show(app -> app.changed(what));
         });
     }
