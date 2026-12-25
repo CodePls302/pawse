@@ -107,5 +107,12 @@ final class Native {
             float[] corners, int[] colors);
     static native String labels();
     static native void glyphs(float[] widths);
+    // The cover as an object.
+    static native String artShader(int which);
+    static native byte[] artModel(int style);
+    static native byte[] artCover(int[] pixels, int width);
+    static native int artFrame(int style, float seconds, boolean playing, int size, float[] globals);
+    static native void artTouch(int what, float x, float y, float seconds);
+
     static native void glow(float width, float height, int columns, int[] pixels);
 }

@@ -173,6 +173,10 @@ final class SettingsPage extends Page {
         form.toggle("show_repeat_shuffle", tr("repeat_shuffle"), tr("repeat_shuffle_desc"));
         form.toggle("show_time_labels", tr("time_labels"), tr("time_labels_desc"));
         form.toggle("show_track_duration", tr("track_duration"), tr("android.track_duration_desc"));
+        form.section(tr("phone.art_title"));
+        form.toggle("cover_art_3d_enabled", tr("phone.art_title"), tr("phone.art_desc"));
+        form.choice("cover_art_3d_style", tr("phone.art_object"), null, ArtView.STYLES.toArray(new String[0]),
+                Menus.artNames());
         form.section(tr("cover_mode"));
         form.note(tr("android.cover_view_hint"));
         form.toggle("cover_show_artist", tr("artist_name"), tr("cover_artist_desc"));

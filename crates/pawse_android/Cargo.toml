@@ -27,6 +27,7 @@ spectrum = { path = "../spectrum", default-features = false }
 artist_info = { path = "../artist_info" }
 autoeq = { path = "../autoeq" }
 cast = { path = "../cast" }
+cover_art_3d = { path = "../cover_art_3d", default-features = false }
 cover_search = { path = "../cover_search" }
 dlna = { path = "../dlna" }
 music_library = { path = "../music_library" }
@@ -61,6 +62,9 @@ similar_tracks = { path = "../similar_tracks" }
 verifier_reqwest = { package = "rustls-platform-verifier", version = "0.7.0" }
 verifier_ureq = { package = "rustls-platform-verifier", version = "0.6.2" }
 verifier_ureq_jni = { package = "jni", version = "0.21.1", default-features = false }
+
+[build-dependencies]
+naga = { version = "30.0.2", default-features = false, features = ["glsl-out", "wgsl-in"] }
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }

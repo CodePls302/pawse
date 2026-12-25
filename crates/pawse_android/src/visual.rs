@@ -3,7 +3,7 @@
 //! on screen computes nothing.
 
 use app_core::playlist_look::EffectiveSpectrumSettings;
-use app_core::settings::{SpectrumColor, SpectrumGain, SpectrumStyle};
+use app_core::settings::{CoverArt3DStyle, SpectrumColor, SpectrumGain, SpectrumStyle};
 use i18n::SharedString;
 use look::backdrop::{self, Glow};
 use look::canvas::{Bounds, point, size};
@@ -15,6 +15,7 @@ use look::themes::Theme;
 use look::wavetrain::WavetrainHistory;
 use spectrum::{Analyzer, Settings, ZONES};
 
+use crate::art::{Art, Surroundings, Touch};
 use crate::mesh::Mesh;
 use crate::player::Player;
 
@@ -42,6 +43,9 @@ pub struct Visual {
     backdrop: (f32, f32),
     bars: Vec<f32>,
     glows: Vec<Glow>,
+    /// Built when the first 3D cover shows.
+    art: Option<Art>,
+    primary: Hsla,
     pub mesh: Mesh,
 }
 
@@ -101,6 +105,8 @@ impl Default for Visual {
             backdrop: (0., 0.),
             bars: Vec::new(),
             glows: Vec::new(),
+            art: None,
+            primary: theme.primary,
             mesh: Mesh::default(),
         }
     }
@@ -119,6 +125,7 @@ impl Visual {
         self.color = settings.color;
         self.gain = settings.gain;
         self.palette = palette(settings.color, theme);
+        self.primary = theme.primary;
         self.cover_luma = cover_luma;
         self.still = still;
         self.backdrop = (settings.backdrop_blur, settings.backdrop_opacity / 100.);
@@ -235,6 +242,40 @@ impl Visual {
             }
         }
         self.mesh = mesh;
+    }
+
+    /// The next frame of the 3D cover, see [`Art::frame`].
+    pub fn art(
+        &mut self,
+        style: CoverArt3DStyle,
+        seconds: f32,
+        playing: bool,
+        size: u32,
+    ) -> (&[f32], i32) {
+        let around = Surroundings {
+            analyzer: &self.analyzer,
+            accent: self.primary,
+            is_dark: self.palette.is_dark,
+            still: self.still,
+        };
+        let art = self.art.get_or_insert_with(|| Art::new(style));
+        art.frame(style, around, seconds, playing, size)
+    }
+
+    pub fn touch_art(&mut self, touch: Touch) {
+        if let Some(art) = &mut self.art {
+            art.touch(touch);
+        }
+    }
+
+    /// The 3D cover is no longer to be seen.
+    pub fn drop_art(&mut self) {
+        self.art = None;
+    }
+
+    /// The theme's own colour, and whether it is a dark one.
+    pub fn colors(&self) -> (Hsla, bool) {
+        (self.primary, self.palette.is_dark)
     }
 
     /// The glow for a screen of `width` by `height`, in a picture `columns` wide that is then

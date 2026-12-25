@@ -2,6 +2,7 @@
 
 mod accounts;
 mod app;
+mod art;
 mod casting;
 mod commands;
 mod events;

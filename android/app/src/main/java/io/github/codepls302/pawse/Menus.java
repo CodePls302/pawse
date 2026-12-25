@@ -230,8 +230,28 @@ final class Menus {
         Sheet sheet = new Sheet(app, track.title, track.detail);
         sheet.item(R.drawable.moon, tr("tools.tools_timer"), () -> app.open(ToolsPage.timer(app)));
         sheet.item(R.drawable.equalizer, tr("equalizer.title"), () -> app.open(new EqualizerPage(app)));
+        boolean art = settings.on("cover_art_3d_enabled");
+        sheet.item(R.drawable.cube, tr(art ? "phone.art_off" : "phone.art_title"), () -> change("cover_art_3d_enabled", !art));
         track(sheet, track, liked, ListPage.QUEUE);
         sheet.show();
+    }
+
+    /** What the 3D cover can be, and what to do with it. */
+    void art(ArtView art) {
+        Sheet sheet = new Sheet(app, tr("phone.art_title"), tr("phone.art_hint"));
+        sheet.item(R.drawable.repeat, tr("phone.art_spin"), () -> art.touch(4));
+        sheet.item(R.drawable.previous, tr("phone.art_reset"), () -> art.touch(3));
+        sheet.item(R.drawable.image, tr("phone.art_off"), () -> change("cover_art_3d_enabled", false));
+        sheet.section(tr("phone.art_object"));
+        String[] names = artNames();
+        for (int i = 0; i < names.length; i++) pick(sheet, "cover_art_3d_style", ArtView.STYLES.get(i), names[i]);
+        sheet.show();
+    }
+
+    /** In the order of {@link ArtView#STYLES}. */
+    static String[] artNames() {
+        return new String[] {tr("phone.art_cd"), tr("phone.art_vinyl"), tr("phone.art_floppy"), tr("phone.art_cube"),
+            tr("phone.art_cassette")};
     }
 
     private void track(Sheet sheet, Row track, boolean liked, int where) {

@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use app_core::queue::QueueSource;
-use app_core::settings::NowPlayingDetails;
+use app_core::settings::{CoverArt3DStyle, NowPlayingDetails};
 use jni::errors::{Error, LogErrorAndDefault};
 use jni::objects::{
     JByteArray, JByteBuffer, JClass, JFloatArray, JIntArray, JLongArray, JObject, JString,
@@ -22,6 +22,7 @@ use jni::{Env, EnvUnowned, jni_mangle, jni_sig, jni_str};
 use music_library::LibraryRepository;
 
 use crate::app::{App, lock, speak};
+use crate::art::{self, Touch};
 use crate::casting::Order;
 use crate::commands;
 use crate::events;
@@ -1108,6 +1109,103 @@ pub extern "system" fn glow<'local>(
         pixels.set_region(env, 0, &out)?;
         Ok(())
     });
+}
+
+/// A shader of the 3D cover, see [`art::SHADERS`].
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn art_shader<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    which: jint,
+) -> JString<'local> {
+    with(env, |env, _| {
+        let text = usize::try_from(which)
+            .ok()
+            .and_then(|i| art::SHADERS.get(i));
+        JString::from_str(env, text.copied().unwrap_or(""))
+    })
+}
+
+/// See [`art::model_bytes`].
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn art_model<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    style: jint,
+) -> JByteArray<'local> {
+    with(env, |env, _| {
+        env.byte_array_from_slice(&art::model_bytes(art_style(style)))
+    })
+}
+
+/// See [`art::cover_bytes`]. No pixels are for no cover.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn art_cover<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    pixels: JIntArray<'local>,
+    width: jint,
+) -> JByteArray<'local> {
+    with(env, |env, app| {
+        let mut argb = vec![0; pixels.len(env)?];
+        pixels.get_region(env, 0, &mut argb)?;
+        let (accent, is_dark) = lock(&app.visual).colors();
+        let width = u32::try_from(width).unwrap_or(0);
+        env.byte_array_from_slice(&art::cover_bytes(&argb, width, accent, is_dark))
+    })
+}
+
+/// Move the 3D cover on by `seconds` and fill in the uniforms for a picture of `size` pixels.
+/// Returns [`art::MOVING`] and [`art::CHANGED`].
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn art_frame<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    style: jint,
+    seconds: jfloat,
+    playing: jboolean,
+    size: jint,
+    globals: JFloatArray<'local>,
+) -> jint {
+    with(env, |env, app| {
+        let mut visual = lock(&app.visual);
+        let size = u32::try_from(size).unwrap_or(0);
+        let (floats, flags) = visual.art(art_style(style), seconds, playing, size);
+        globals.set_region(env, 0, floats)?;
+        Ok(flags)
+    })
+}
+
+/// 0 a finger takes hold, 1 it moved by `x` and `y` in `seconds`, 2 it lets go, 3 back to the
+/// front, 4 spin, 5 nobody looks any more.
+#[jni_mangle("io.github.codepls302.pawse.Native")]
+pub extern "system" fn art_touch<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    what: jint,
+    x: jfloat,
+    y: jfloat,
+    seconds: jfloat,
+) {
+    with(env, |_, app| {
+        let mut visual = lock(&app.visual);
+        match what {
+            0 => visual.touch_art(Touch::Begin),
+            1 => visual.touch_art(Touch::Drag(x, y, seconds)),
+            2 => visual.touch_art(Touch::End),
+            3 => visual.touch_art(Touch::Reset),
+            4 => visual.touch_art(Touch::Spin),
+            _ => visual.drop_art(),
+        }
+        Ok(())
+    });
+}
+
+fn art_style(index: jint) -> CoverArt3DStyle {
+    usize::try_from(index)
+        .ok()
+        .and_then(|i| CoverArt3DStyle::ALL.get(i).copied())
+        .unwrap_or_default()
 }
 
 #[cfg(target_os = "android")]

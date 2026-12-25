@@ -39,6 +39,8 @@ pub struct Preferences {
     pub cover_show_artist: bool,
     pub cover_show_progress: bool,
     pub cover_show_controls: bool,
+    pub cover_art_3d_enabled: bool,
+    pub cover_art_3d_style: CoverArt3DStyle,
     pub full_screen_mode: FullScreenMode,
 
     pub spectrum_visible: bool,
@@ -140,6 +142,8 @@ impl Default for Preferences {
             cover_show_artist: true,
             cover_show_progress: true,
             cover_show_controls: true,
+            cover_art_3d_enabled: false,
+            cover_art_3d_style: CoverArt3DStyle::default(),
             full_screen_mode: FullScreenMode::default(),
             // On, as in the first version of this app.
             spectrum_visible: true,
