@@ -38,22 +38,18 @@ final class SimilarPage extends Page {
         notes = ui.prose("", 13, Theme.MUTED);
         bar = new ProgressBar(app, null, android.R.attr.progressBarStyleHorizontal);
         start = ui.button("", false, v -> AnalysisJob.pause(player, isRunning()));
-        forget = ui.button("", false, v -> app.call("similar.forget", Json.of(), done -> look()));
-        LinearLayout buttons = ui.row();
-        buttons.addView(start, ui.rest());
-        LinearLayout.LayoutParams second = ui.rest();
-        second.leftMargin = ui.px(10);
-        buttons.addView(forget, second);
         status = ui.column(count);
         status.addView(bar, ui.below(6));
         status.addView(phase, ui.below(4));
         status.addView(notes, ui.below(4));
-        status.addView(buttons, ui.below(12));
+        status.addView(start, ui.below(12));
         status.setVisibility(View.GONE);
         form.custom(status);
 
         form.toggle("similar_autoplay", tr("similar.autoplay"), tr("similar.autoplay_desc"));
-        form.toggle("sound_genres_shown", tr("similar.genres"), tr("similar.genres_desc"));
+        form.toggle("sound_genres_shown", tr("similar.genres"), tr("phone.similar_genres_desc"));
+        forget = form.action(tr("phone.model_delete"), "",
+                () -> app.call("similar.forget", Json.of(), done -> look()));
         styled();
         view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override
@@ -73,6 +69,7 @@ final class SimilarPage extends Page {
     }
 
     private void enable(boolean on) {
+        if (on == settings.on("similar_tracks_enabled")) return;
         if (on && !state.optBoolean("model")) {
             // Off again until the listener has seen what it takes.
             toggle.setChecked(false);
@@ -81,7 +78,7 @@ final class SimilarPage extends Page {
                 toggle.setChecked(true);
                 app.call("similar.fetch", Json.of(), done -> look());
             });
-        } else if (on != settings.on("similar_tracks_enabled")) {
+        } else {
             turn(on);
         }
     }
@@ -101,10 +98,14 @@ final class SimilarPage extends Page {
     }
 
     private void show(JSONObject now) {
+        // Without the model there was nothing to do for the job.
+        if (state.optBoolean("fetching") && now.optBoolean("model")) AnalysisJob.plan(player, false);
         state = now;
         boolean on = settings.on("similar_tracks_enabled"), fetching = now.optBoolean("fetching");
         status.setVisibility(on ? View.VISIBLE : View.GONE);
         view.removeCallbacks(look);
+        forget.setText(now.optString("size"));
+        ((View) forget.getParent()).setVisibility(now.optBoolean("model") ? View.VISIBLE : View.GONE);
         if (!on) return;
         String refusal = Json.text(now, "refusal");
         boolean usable = refusal.isEmpty(), left = now.optBoolean("left");
@@ -125,8 +126,6 @@ final class SimilarPage extends Page {
         boolean running = isRunning();
         start.setText(tr(running ? "pause" : "phone.similar_start"));
         start.setVisibility(usable && !fetching && (running || left) ? View.VISIBLE : View.GONE);
-        forget.setText(tr("phone.model_delete") + " (" + now.optString("size") + ")");
-        forget.setVisibility(now.optBoolean("model") && !running ? View.VISIBLE : View.GONE);
         view.postDelayed(look, LOOK_EVERY_MS);
     }
 
