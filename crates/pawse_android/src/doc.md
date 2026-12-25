@@ -117,7 +117,7 @@ Java, in `android/app/src/main/java/io/github/codepls302/pawse/`:
 - **Accounts** are the desktop's structures in `accounts.json`, in `noBackupFilesDir`, with
   every secret sealed by `secret_store`. Its key is random, wrapped by a key in the Android
   Keystore that never leaves it (`Keys`). `settings.json` holds no account. A new
-  secret belongs there, never in the settings; the clients strip addresses of their
+  secret belongs there, never in the settings (Spotify's tokens have a sealed file beside it); the clients strip addresses of their
   queries (`server_http::redact`) before an error can be logged or shown.
 - **Certificates** are checked by Android (`rustls-platform-verifier`), which includes
   authorities the listener installed (`res/xml/network.xml`). There is no way to skip the

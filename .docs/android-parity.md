@@ -15,6 +15,8 @@ testing went is in the pull request that set it.
 
 `python3 scripts/android-parity.py` prints the counts and checks the format.
 
+![Pawse on Android online: servers, an album from one, playing it, its lyrics, scrobbling](screenshots/android-online.jpg)
+
 ## Library
 
 | Feature | Status | On Android |
