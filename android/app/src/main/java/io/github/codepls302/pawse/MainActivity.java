@@ -68,10 +68,13 @@ public final class MainActivity extends Activity {
     private static boolean scanAgain;
     @SuppressLint("StaticFieldLeak") // Only between onStart and onStop.
     private static MainActivity shown;
+    /** Something was told while the app was out of sight. */
+    private static boolean missed;
 
     /** For who has something to tell from outside, if the app is in sight. Main thread. */
     static void show(Consumer<MainActivity> use) {
         if (shown != null) use.accept(shown);
+        else missed = true;
     }
 
     Ui ui;
@@ -187,6 +190,11 @@ public final class MainActivity extends Activity {
         playerChanged();
         call("servers.catch_up", Json.of(), done -> { });
         jobs();
+        if (missed) {
+            missed = false;
+            libraryChanged();
+            for (String what : new String[] {"servers", "scrobbling", "jobs"}) changed(what);
+        }
         if (Scanner.allowed(this)) {
             watchLibrary();
             for (Page page : pages) if (page instanceof SettingsPage) page.reload();
