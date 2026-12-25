@@ -126,6 +126,7 @@ pub fn streams() -> &'static Streams {
 }
 
 impl Streams {
+    #[cfg_attr(not(feature = "yt-dlp"), allow(clippy::new_without_default))]
     pub fn new(#[cfg(feature = "yt-dlp")] tool: Arc<Tool>) -> Self {
         Self {
             #[cfg(feature = "yt-dlp")]

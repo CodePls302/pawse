@@ -230,7 +230,7 @@ final class ServersPage extends Page {
             JSONObject state = (JSONObject) answer;
             if (job == null || state.optBoolean("running")) return;
             job = null;
-            String error = Json.text(state, "error");
+            String error = Json.text(state, "failure");
             status.setText(error);
             if (error.isEmpty()) added();
         });

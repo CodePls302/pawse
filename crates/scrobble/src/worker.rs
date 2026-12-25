@@ -27,6 +27,7 @@ enum Msg {
     Rewriter(Arc<Rewriter>),
     NowPlaying(NowPlaying, Option<i64>),
     Flush,
+    Reconnected,
 }
 
 #[derive(Clone)]
@@ -132,6 +133,11 @@ impl ScrobbleHandle {
     pub fn flush(&self) {
         let _ = self.tx.send(Msg::Flush);
     }
+
+    /// The network is back: what failed without it is worth another try at once.
+    pub fn reconnected(&self) {
+        let _ = self.tx.send(Msg::Reconnected);
+    }
 }
 
 struct Worker {
@@ -187,6 +193,10 @@ impl Worker {
                 Some(Msg::Rewriter(rewriter)) => self.rewriter = rewriter,
                 Some(Msg::NowPlaying(now_playing, track_id)) => {
                     self.send_now_playing(&now_playing, track_id)
+                }
+                Some(Msg::Reconnected) => {
+                    self.backoff.clear();
+                    self.flush();
                 }
                 Some(Msg::Flush) | None => self.flush(),
             }
@@ -901,6 +911,23 @@ mod tests {
         worker.disabled.clear();
         worker.backoff.clear();
         worker.flush();
+
+        assert!(store.pending_ids(TargetId::Lastfm).is_empty());
+    }
+
+    #[test]
+    fn a_new_network_ends_the_wait_after_a_failure() {
+        let (mut worker, store, _rx) = worker(vec![Box::new(Fake::new(
+            TargetId::Lastfm,
+            vec![Err(SubmitError::Transient("offline".to_string())), Ok(())],
+        ))]);
+        push_play(&worker, &store, 1);
+        let (tx, rx) = flume::unbounded::<Msg>();
+        tx.send(Msg::Flush).unwrap();
+        tx.send(Msg::Reconnected).unwrap();
+        drop(tx);
+
+        worker.run(rx);
 
         assert!(store.pending_ids(TargetId::Lastfm).is_empty());
     }

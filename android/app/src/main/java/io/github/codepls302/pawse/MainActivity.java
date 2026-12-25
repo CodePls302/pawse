@@ -274,7 +274,7 @@ public final class MainActivity extends Activity {
 
     private void take(Object answer, Consumer<Object> done, Consumer<String> failed) {
         if (isDestroyed()) return;
-        if (answer instanceof JSONObject object && object.has("error")) failed.accept(object.optString("error"));
+        if (answer instanceof JSONObject object && !object.isNull("error")) failed.accept(object.optString("error"));
         else done.accept(answer);
     }
 

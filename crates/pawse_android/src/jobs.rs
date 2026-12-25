@@ -108,7 +108,7 @@ impl Jobs {
     pub fn state(&self, name: &str) -> Value {
         json!({
             "running": self.progress(name).is_some(),
-            "error": self.failure(name),
+            "failure": self.failure(name),
         })
     }
 }

@@ -410,7 +410,7 @@ impl Network {
         self.player.nudge();
         self.catch_up();
         if let Some(listener) = self.listener.get() {
-            lock(listener).handle().flush();
+            lock(listener).handle().reconnected();
         }
     }
 
